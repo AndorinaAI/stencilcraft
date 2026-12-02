@@ -149,17 +149,13 @@ impl StencilApp {
             self.toggle_profile_colour_popup(index, anchor);
         }
         if extract {
-            let found =
-                operations::extract_profiles(&mut self.prefs.profiles, &self.engine.doc.operations);
+            let found = operations::extract_profiles(
+                &mut self.prefs.profiles,
+                &mut self.prefs.definitions,
+                &self.engine.doc.operations,
+            );
             self.save_prefs();
-            self.status = if found.ids_exhausted {
-                format!(
-                    "extracted {} profile(s); no profile id is left for more",
-                    found.added
-                )
-            } else {
-                format!("extracted {} profile(s)", found.added)
-            };
+            self.status = extraction_status(&found);
         }
         if import {
             self.import_profiles();
@@ -328,37 +324,24 @@ impl StencilApp {
             .and_then(|text| serde_json::from_str::<Vec<operations::Profile>>(&text).ok());
         match parsed {
             Some(profiles) => {
-                let mut added = 0;
-                let mut skipped = 0;
-                for mut profile in profiles {
-                    let key = operations::profile_key(profile.kind, &profile.settings);
-                    if self
-                        .prefs
-                        .profiles
-                        .iter()
-                        .any(|p| operations::profile_key(p.kind, &p.settings) == key)
-                    {
-                        continue;
-                    }
-                    if profile.id == 0 || self.prefs.profiles.iter().any(|p| p.id == profile.id) {
-                        let Some(id) = operations::next_profile_id(&self.prefs.profiles) else {
-                            skipped += 1;
-                            continue;
-                        };
-                        profile.id = id;
-                    }
-                    if profile.color.is_empty() {
-                        profile.color = "#9aa0a6".to_string();
-                    }
-                    self.prefs.profiles.push(profile);
-                    added += 1;
-                }
+                let outcome = import_profile_list(
+                    profiles,
+                    &mut self.prefs.definitions,
+                    &mut self.prefs.profiles,
+                );
                 self.save_prefs();
-                self.status = if skipped > 0 {
-                    format!("imported {added} profile(s); {skipped} skipped, no profile id left")
+                let mut status = if outcome.refused {
+                    format!(
+                        "not imported: more than {} profiles in the file",
+                        operations::MAX_SAVED_PROFILES
+                    )
                 } else {
-                    format!("imported {added} profile(s)")
+                    format!("imported {} profile(s)", outcome.added)
                 };
+                if outcome.skipped > 0 {
+                    status.push_str(&format!("; {} skipped", outcome.skipped));
+                }
+                self.status = status;
             }
             None => self.status = "could not import profiles".to_string(),
         }
@@ -373,6 +356,86 @@ impl StencilApp {
     fn export_profiles(&mut self) {
         self.status = "exporting profiles needs the desktop app".to_string();
     }
+}
+
+/// What importing a profile list did.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ImportOutcome {
+    pub added: usize,
+    pub skipped: usize,
+    pub refused: bool,
+}
+
+/// Merge a parsed profile list into the library. A file over the saved-profile
+/// cap is refused whole, so a huge import changes nothing. Each profile needs a
+/// real `(process, strategy)` pair; a Guide or unknown kind is skipped. Existing
+/// kind+settings are skipped, a missing or duplicate id gets the next free one,
+/// and the definition is reused or created by pair.
+pub fn import_profile_list(
+    imported: Vec<operations::Profile>,
+    definitions: &mut operations::Lenient<operations::Definition>,
+    profiles: &mut operations::Lenient<operations::Profile>,
+) -> ImportOutcome {
+    let mut outcome = ImportOutcome::default();
+    if imported.len() > operations::MAX_SAVED_PROFILES {
+        outcome.refused = true;
+        return outcome;
+    }
+    for mut profile in imported {
+        let Some((process, strategy)) = operations::pair_for_kind(profile.kind) else {
+            outcome.skipped += 1;
+            continue;
+        };
+        if profiles.iter().any(|p| {
+            operations::profile_key(p.kind, &p.settings)
+                == operations::profile_key(profile.kind, &profile.settings)
+        }) {
+            outcome.skipped += 1;
+            continue;
+        }
+        if profile.id == 0 || profiles.iter().any(|p| p.id == profile.id) {
+            let Some(id) = operations::next_profile_id(&profiles[..]) else {
+                outcome.skipped += 1;
+                continue;
+            };
+            profile.id = id;
+        }
+        profile.definition =
+            operations::ensure_definition(definitions, profiles, process, strategy);
+        if profile.color.is_empty() {
+            profile.color = "#9aa0a6".to_string();
+        }
+        profiles.push(profile);
+        outcome.added += 1;
+    }
+    outcome
+}
+
+/// The status line for an extraction: what was added, what was reused, and
+/// anything the user should know (skipped operations, used-up ids).
+pub fn extraction_status(found: &operations::Extraction) -> String {
+    let mut parts = Vec::new();
+    if found.added == 0 {
+        parts.push("no new profiles".to_string());
+    } else {
+        parts.push(format!("extracted {} profile(s)", found.added));
+    }
+    if found.created_definitions > 0 {
+        parts.push(format!("{} new definition(s)", found.created_definitions));
+    }
+    if found.reused_definitions > 0 {
+        parts.push(format!("{} reused definition(s)", found.reused_definitions));
+    }
+    if found.skipped_non_finite > 0 {
+        parts.push(format!(
+            "{} skipped (non-finite settings)",
+            found.skipped_non_finite
+        ));
+    }
+    if found.ids_exhausted {
+        parts.push("no profile id is left for more".to_string());
+    }
+    parts.join("; ")
 }
 
 #[cfg(test)]
@@ -411,5 +474,103 @@ pub(crate) mod tests {
             assert!(!app.color_popup_dirty);
             assert_ne!(app.color_popup_value, RED);
         });
+    }
+
+    fn imported(
+        name: &str,
+        kind: stencilcraft_doc::OperationKind,
+        power: f64,
+    ) -> operations::Profile {
+        let mut profile = operations::Profile::new(0, 0, name, kind, "");
+        profile.settings = stencilcraft_doc::OperationSettings {
+            power,
+            ..Default::default()
+        };
+        profile
+    }
+
+    #[test]
+    fn import_profiles_skips_existing_and_fills_ids() {
+        let mut definitions = operations::Lenient::default();
+        let mut profiles = operations::Lenient::default();
+        let outcome = import_profile_list(
+            vec![
+                imported("A", stencilcraft_doc::OperationKind::Cut, 10.0),
+                imported("B", stencilcraft_doc::OperationKind::Cut, 10.0),
+                imported("C", stencilcraft_doc::OperationKind::Cut, 11.0),
+                imported("D", stencilcraft_doc::OperationKind::Engrave, 20.0),
+            ],
+            &mut definitions,
+            &mut profiles,
+        );
+        assert_eq!(outcome.added, 3);
+        assert_eq!(outcome.skipped, 1);
+        assert!(!outcome.refused);
+        assert_eq!(profiles.len(), 3);
+        assert_eq!(definitions.len(), 2);
+        for profile in profiles.iter() {
+            assert_ne!(profile.id, 0);
+            assert_ne!(profile.definition, 0);
+            assert_eq!(profile.color, "#9aa0a6", "missing colour gets the default");
+            assert!(definitions.iter().any(|d| d.id == profile.definition));
+        }
+        assert_eq!(
+            profiles[0].definition, profiles[1].definition,
+            "two Cut profiles share one definition"
+        );
+        assert_ne!(profiles[0].definition, profiles[2].definition);
+    }
+
+    #[test]
+    fn import_profiles_skips_guide_and_unknown_kinds() {
+        let mut definitions = operations::Lenient::default();
+        let mut profiles = operations::Lenient::default();
+        let outcome = import_profile_list(
+            vec![imported(
+                "Guide",
+                stencilcraft_doc::OperationKind::Guide,
+                10.0,
+            )],
+            &mut definitions,
+            &mut profiles,
+        );
+        assert_eq!(outcome.added, 0);
+        assert_eq!(outcome.skipped, 1);
+        assert!(profiles.is_empty());
+        assert!(definitions.is_empty());
+    }
+
+    #[test]
+    fn import_profiles_refuses_an_oversized_list_without_changing_anything() {
+        let mut definitions = operations::Lenient::default();
+        let mut profiles = operations::Lenient::default();
+        let huge = (0..=operations::MAX_SAVED_PROFILES)
+            .map(|n| imported("P", stencilcraft_doc::OperationKind::Cut, n as f64))
+            .collect();
+        let outcome = import_profile_list(huge, &mut definitions, &mut profiles);
+        assert!(outcome.refused);
+        assert_eq!(outcome.added, 0);
+        assert!(profiles.is_empty());
+        assert!(definitions.is_empty());
+    }
+
+    #[test]
+    fn extraction_status_reports_what_happened() {
+        assert_eq!(
+            extraction_status(&operations::Extraction::default()),
+            "no new profiles"
+        );
+        let status = extraction_status(&operations::Extraction {
+            added: 2,
+            reused_definitions: 1,
+            created_definitions: 1,
+            skipped_non_finite: 1,
+            ids_exhausted: true,
+        });
+        assert!(status.contains("extracted 2 profile(s)"));
+        assert!(status.contains("1 new definition(s)"));
+        assert!(status.contains("1 reused definition(s)"));
+        assert!(status.contains("non-finite"));
+        assert!(status.contains("no profile id is left"));
     }
 }
