@@ -4,7 +4,7 @@ use craft_behavior::IconId;
 use craft_theme::{ControlSize, Srgba, Variant};
 use craft_ui::buttons::{Button, IconButton};
 use craft_ui::choice::Swatch;
-use craft_ui::contract::{Props as _, Show as _, ShowContainer as _};
+use craft_ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
 use craft_ui::display::{Shade, Text};
 use craft_ui::primitives::IconSpec;
 use craft_ui::sections::{Panel, Section};
@@ -24,6 +24,10 @@ impl StencilApp {
         let mut extract = false;
         let mut import = false;
         let mut export = false;
+        let open_id = egui::Id::unique("stencilcraft-new-profile-open");
+        let mut new_profile_open = ui.data(|data| data.get_temp::<bool>(open_id).unwrap_or(false));
+        let mut new_profile_anchor: Option<egui::Response> = None;
+        let mut toggle_new_profile = false;
 
         Panel::new("Profiles")
             .footer(|ui, _| {
@@ -39,6 +43,16 @@ impl StencilApp {
                     {
                         extract = true;
                     }
+                    let new_profile = IconButton::new(IconId::new("plus"))
+                        .label("New profile")
+                        .size(ControlSize::Sm)
+                        .show(ui)
+                        .response
+                        .on_hover_text("Create a profile from a tool and strategy");
+                    if new_profile.clicked() {
+                        toggle_new_profile = true;
+                    }
+                    new_profile_anchor = Some(new_profile);
                     #[cfg(not(target_arch = "wasm32"))]
                     {
                         if IconButton::new(IconId::new("folder_open"))
@@ -76,7 +90,19 @@ impl StencilApp {
                                 &self.detached_ops,
                             );
                             let color = operations::profile_color(profile);
-                            let summary = profile.summary();
+                            let summary = match self
+                                .prefs
+                                .definitions
+                                .iter()
+                                .find(|definition| definition.id == profile.definition)
+                            {
+                                Some(definition) => format!(
+                                    "{} · {}",
+                                    operations::definition_label(definition),
+                                    profile.summary()
+                                ),
+                                None => format!("needs review · {}", profile.summary()),
+                            };
                             ui.horizontal(|ui| {
                                 let linked_label = if count == 0 {
                                     format!("No operations linked to Profile {name}")
@@ -145,6 +171,18 @@ impl StencilApp {
                     });
             });
 
+        if toggle_new_profile {
+            new_profile_open = !new_profile_open;
+        }
+        if new_profile_open {
+            if let Some(anchor) = new_profile_anchor {
+                self.new_profile_popup(ui, anchor, &mut new_profile_open);
+            } else {
+                new_profile_open = false;
+            }
+        }
+        ui.data_mut(|data| data.insert_temp(open_id, new_profile_open));
+
         if let Some((index, anchor)) = recolor_click {
             self.toggle_profile_colour_popup(index, anchor);
         }
@@ -169,6 +207,136 @@ impl StencilApp {
         if let Some((index, anchor)) = edit {
             self.profile_edit = Some((index, anchor));
             self.profile_edit_open = true;
+        }
+    }
+
+    /// The New profile picker (OUT-07): "In use" reuses every definition already
+    /// in the registry, "Other" offers a pair whose definition is created once.
+    /// Arrow keys move between entries, Enter chooses, Escape closes.
+    fn new_profile_popup(&mut self, ui: &mut egui::Ui, anchor: egui::Response, open: &mut bool) {
+        let definitions: Vec<(u64, String)> = self
+            .prefs
+            .definitions
+            .iter()
+            .map(|definition| (definition.id, operations::definition_label(definition)))
+            .collect();
+        let other: Vec<(
+            stencilcraft_doc::Process,
+            stencilcraft_doc::Strategy,
+            String,
+        )> = operations::selectable_pairs(&self.prefs.definitions)
+            .into_iter()
+            .filter(|pair| !pair.defined)
+            .map(|pair| {
+                (
+                    pair.process,
+                    pair.strategy,
+                    operations::pair_label(pair.process, pair.strategy),
+                )
+            })
+            .collect();
+        let mut choice: Option<operations::DefinitionChoice> = None;
+        let mut entry_ids: Vec<egui::Id> = Vec::new();
+
+        let _ = craft_ui::popover::Popover::new("New profile", Bind::bound(open))
+            .opened_by(&anchor)
+            .show(ui, |ui, _| {
+                Text::new("In use").shade(Shade::Muted).show(ui);
+                for (id, label) in &definitions {
+                    let response = Button::new(format!("{label} profile"))
+                        .painted(label.clone())
+                        .variant(Variant::GHOST)
+                        .size(ControlSize::Sm)
+                        .show(ui)
+                        .response;
+                    entry_ids.push(response.id);
+                    if response.clicked() {
+                        choice = Some(operations::DefinitionChoice::Existing(*id));
+                    }
+                }
+                Text::new("Other").shade(Shade::Muted).show(ui);
+                if other.is_empty() {
+                    Text::new("Every tool and strategy is in use")
+                        .shade(Shade::Muted)
+                        .show(ui);
+                }
+                for (process, strategy, label) in &other {
+                    let response = Button::new(format!("{label} profile"))
+                        .painted(label.clone())
+                        .variant(Variant::GHOST)
+                        .size(ControlSize::Sm)
+                        .show(ui)
+                        .response;
+                    entry_ids.push(response.id);
+                    if response.clicked() {
+                        choice = Some(operations::DefinitionChoice::Pair(*process, *strategy));
+                    }
+                }
+            });
+
+        if let Some(focused) = ui.memory(|memory| memory.focused())
+            && let Some(index) = entry_ids.iter().position(|id| *id == focused)
+        {
+            let down = ui
+                .input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown));
+            let up =
+                ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp));
+            if down || up {
+                let len = entry_ids.len();
+                let next = if down {
+                    (index + 1) % len
+                } else {
+                    (index + len - 1) % len
+                };
+                if let Some(id) = entry_ids.get(next) {
+                    ui.memory_mut(|memory| memory.request_focus(*id));
+                }
+            }
+        }
+
+        if let Some(choice) = choice {
+            self.status = self.create_profile_from_choice(choice);
+            *open = false;
+            anchor.request_focus();
+        }
+    }
+
+    /// Create one profile from the picker and report the outcome on the status
+    /// line. An existing definition is reused untouched.
+    fn create_profile_from_choice(&mut self, choice: operations::DefinitionChoice) -> String {
+        let kind = match choice {
+            operations::DefinitionChoice::Existing(id) => self
+                .prefs
+                .definitions
+                .iter()
+                .find(|definition| definition.id == id)
+                .and_then(|definition| {
+                    operations::kind_for(definition.process, definition.strategy)
+                }),
+            operations::DefinitionChoice::Pair(process, strategy) => {
+                operations::kind_for(process, strategy)
+            }
+        };
+        let color = kind
+            .map(operations::default_profile_color)
+            .unwrap_or("#9aa0a6");
+        match operations::new_profile_from_definition(
+            &mut self.prefs.definitions,
+            &mut self.prefs.profiles,
+            choice,
+            color,
+        ) {
+            Ok(index) => {
+                let name = self
+                    .prefs
+                    .profiles
+                    .get(index)
+                    .map(|profile| profile.name.clone())
+                    .unwrap_or_default();
+                self.save_prefs();
+                format!("created profile {name}")
+            }
+            Err(error) => format!("could not create profile: {error}"),
         }
     }
 
@@ -461,6 +629,33 @@ pub(crate) mod tests {
             }
         });
         output.textures_delta.clear();
+    }
+
+    #[test]
+    fn picking_an_existing_definition_adds_one_profile_and_reuses_the_registry() {
+        let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx).unwrap();
+        let mut app = StencilApp::new(None);
+        let definition = app
+            .prefs
+            .definitions
+            .first()
+            .map(|definition| definition.id)
+            .expect("the base profiles seed at least one definition");
+        let definitions_before = app.prefs.definitions.len();
+        let profiles_before = app.prefs.profiles.len();
+
+        let status =
+            app.create_profile_from_choice(operations::DefinitionChoice::Existing(definition));
+
+        assert!(status.starts_with("created profile"));
+        assert_eq!(app.prefs.profiles.len(), profiles_before + 1);
+        assert_eq!(
+            app.prefs.definitions.len(),
+            definitions_before,
+            "In use keeps its length"
+        );
+        assert_eq!(app.prefs.profiles[profiles_before].definition, definition);
     }
 
     #[test]
