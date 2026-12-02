@@ -6388,6 +6388,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "stencilcraft-dispatch"
+version = "0.1.0"
+
+[[package]]
 name = "stencilcraft-doc"
 version = "0.1.0"
 dependencies = [

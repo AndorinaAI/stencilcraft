@@ -73,6 +73,7 @@ stencilcraft-raster = { path = "crates/raster" }
 stencilcraft-import = { path = "crates/import" }
 stencilcraft-pdf = { path = "crates/pdf" }
 stencilcraft-gcode = { path = "crates/gcode" }
+stencilcraft-dispatch = { path = "crates/dispatch" }
 stencilcraft-generate = { path = "crates/generate" }
 stencilcraft-engine = { path = "crates/engine" }
 stencilcraft-machine = { path = "crates/machine" }

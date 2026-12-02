@@ -1,0 +1,10 @@
+[package]
+name = "stencilcraft-dispatch"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Std-only two-axis tool and strategy dispatch for output"
+
+[lints]
+workspace = true
