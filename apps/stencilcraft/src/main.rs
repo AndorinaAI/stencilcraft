@@ -233,8 +233,34 @@ pub struct UserPrefs {
     /// ("Create N operations? Continue?") (D-07; default 10).
     pub bulk_confirm_threshold: u32,
     /// Operation profiles (OP-03), shared across documents. An operation is
-    /// linked to a profile when its kind and settings match it.
-    pub profiles: Vec<operations::Profile>,
+    /// linked to a profile when its definition and settings match it.
+    pub profiles: operations::Lenient<operations::Profile>,
+    /// The tool+strategy registry the profiles share (OUT-07).
+    pub definitions: operations::Lenient<operations::Definition>,
+    /// The profile-model version written by the last save; 0 means legacy.
+    #[serde(default)]
+    pub profiles_version: u32,
+}
+
+/// The current profile-model version (OUT-07: profiles carry definition ids).
+const PROFILE_MODEL_VERSION: u32 = 2;
+
+/// The seed library: one definition per base profile and the profiles using it.
+fn default_profiles() -> (
+    operations::Lenient<operations::Definition>,
+    operations::Lenient<operations::Profile>,
+) {
+    let mut definitions = operations::Lenient::default();
+    let mut profiles = operations::Lenient::default();
+    for (id, kind, name, color) in operations::BASE_PROFILES {
+        let Some((process, strategy)) = operations::pair_for_kind(kind) else {
+            continue;
+        };
+        let definition =
+            operations::ensure_definition(&mut definitions, &mut profiles, process, strategy);
+        profiles.push(operations::Profile::new(id, definition, name, kind, color));
+    }
+    (definitions, profiles)
 }
 
 fn default_language() -> String {
@@ -264,6 +290,7 @@ impl OpPopupModifier {
 
 impl Default for UserPrefs {
     fn default() -> Self {
+        let (definitions, profiles) = default_profiles();
         Self {
             dark_theme: true,
             show_rulers: true,
@@ -319,10 +346,9 @@ impl Default for UserPrefs {
             op_popup_modifier: OpPopupModifier::default(),
             import_legacy_style_operations: false,
             bulk_confirm_threshold: 10,
-            profiles: operations::BASE_PROFILES
-                .iter()
-                .map(|(id, kind, name, color)| operations::Profile::new(*id, *name, *kind, *color))
-                .collect(),
+            profiles,
+            definitions,
+            profiles_version: PROFILE_MODEL_VERSION,
         }
     }
 }
@@ -2407,8 +2433,31 @@ impl StencilApp {
             } else {
                 Location::Auto
             };
-            let (store, _report) = SettingsStore::<UserPrefs>::open(location);
+            let (mut store, _report) = SettingsStore::<UserPrefs>::open(location);
             self.prefs = store.get().clone();
+            let mut migration = operations::Migration::default();
+            if self.prefs.profiles_version < PROFILE_MODEL_VERSION {
+                migration = operations::migrate_profiles(
+                    &mut self.prefs.definitions,
+                    &mut self.prefs.profiles,
+                );
+                self.prefs.profiles_version = PROFILE_MODEL_VERSION;
+            }
+            operations::enforce_raw_cap(&mut self.prefs.definitions, &mut self.prefs.profiles);
+            if migration.changed() {
+                let p = self.prefs.clone();
+                store.update(|val| *val = p);
+                let _ = store.flush();
+            }
+            let unreadable =
+                self.prefs.definitions.unreadable_len() + self.prefs.profiles.unreadable_len();
+            let ignored = self.prefs.definitions.ignored() + self.prefs.profiles.ignored();
+            if unreadable > 0 || ignored > 0 || migration.unmigrated > 0 {
+                self.status = format!(
+                    "profiles: {unreadable} unreadable, {ignored} over the saved limit, {} without a definition",
+                    migration.unmigrated
+                );
+            }
             self.stores = library_panel::FileStores::open();
             // A fresh install or unavailable saved profile has no identified machine.
             self.send.model = machine_catalog::DESIGN_ONLY;
@@ -12601,6 +12650,154 @@ mod tests {
             serde_json::from_str(r#"{"dark_theme": false}"#).expect("partial JSON deserializes");
         assert!(!partial.dark_theme);
         assert_eq!(partial.language, crate::i18n::SYSTEM);
+    }
+
+    fn prefs_from_toml(text: &str) -> UserPrefs {
+        let doc = craft_settings::document::parse(text).expect("valid TOML");
+        let (prefs, errors) = craft_settings::document::deserialize_sections::<UserPrefs>(&doc);
+        assert!(errors.is_empty(), "lenient prefs read cleanly: {errors:?}");
+        prefs
+    }
+
+    #[test]
+    fn prefs_missing_profiles_seeds_base_and_version() {
+        let prefs = prefs_from_toml("dark_theme = false\n");
+        assert!(!prefs.dark_theme);
+        assert_eq!(prefs.profiles.len(), 3);
+        assert_eq!(prefs.definitions.len(), 3);
+        // A file without a version is legacy: 0 triggers migration on load.
+        assert_eq!(prefs.profiles_version, 0);
+        for profile in prefs.profiles.iter() {
+            assert!(
+                prefs.definitions.iter().any(|d| d.id == profile.definition),
+                "every seeded profile points at a seeded definition"
+            );
+        }
+    }
+
+    #[test]
+    fn prefs_bad_definition_preserves_neighbours() {
+        let prefs = prefs_from_toml(
+            r##"
+profiles_version = 2
+definitions = [
+  { id = 1, process = "laser", strategy = "line" },
+  { id = 2, process = "warp", strategy = "line" },
+]
+profiles = [
+  { id = 1, definition = 1, name = "A", kind = "cut", settings = {}, color = "#111111" },
+  { id = 2, definition = 999, name = "B", kind = "engrave", settings = {}, color = "#222222" },
+  "hostile",
+]
+"##,
+        );
+        assert_eq!(prefs.definitions.len(), 1);
+        assert_eq!(prefs.definitions.unreadable_len(), 1);
+        assert_eq!(prefs.profiles.len(), 2);
+        assert_eq!(prefs.profiles.unreadable_len(), 1);
+        assert_eq!(prefs.profiles[1].name, "B");
+        assert_eq!(prefs.profiles[1].definition, 999);
+    }
+
+    #[test]
+    fn prefs_duplicate_definition_ids_repaired() {
+        let mut definitions = crate::operations::Lenient::default();
+        definitions.push(crate::operations::Definition {
+            id: 1,
+            process: stencilcraft_doc::Process::Laser,
+            strategy: stencilcraft_doc::Strategy::Line,
+        });
+        definitions.push(crate::operations::Definition {
+            id: 1,
+            process: stencilcraft_doc::Process::Laser,
+            strategy: stencilcraft_doc::Strategy::Fill,
+        });
+        let mut profiles = crate::operations::Lenient::default();
+        profiles.push(crate::operations::Profile::new(
+            1,
+            1,
+            "A",
+            stencilcraft_doc::OperationKind::Cut,
+            "#111111",
+        ));
+        profiles.push(crate::operations::Profile::new(
+            2,
+            1,
+            "B",
+            stencilcraft_doc::OperationKind::Engrave,
+            "#222222",
+        ));
+
+        let report = crate::operations::migrate_profiles(&mut definitions, &mut profiles);
+        assert!(report.rekeyed > 0);
+        let ids: std::collections::BTreeSet<_> = definitions.iter().map(|d| d.id).collect();
+        assert_eq!(ids.len(), definitions.len(), "ids are unique");
+        assert_eq!(profiles.len(), 2, "no profile is lost");
+        for profile in profiles.iter() {
+            assert!(definitions.iter().any(|d| d.id == profile.definition));
+        }
+    }
+
+    #[test]
+    fn prefs_migration_is_idempotent() {
+        let mut definitions = crate::operations::Lenient::default();
+        let mut profiles = crate::operations::Lenient::default();
+        profiles.push(crate::operations::Profile::new(
+            1,
+            0,
+            "Legacy",
+            stencilcraft_doc::OperationKind::Cut,
+            "#111111",
+        ));
+        let first = crate::operations::migrate_profiles(&mut definitions, &mut profiles);
+        assert!(first.changed());
+        let before = (definitions.clone(), profiles.clone());
+        let second = crate::operations::migrate_profiles(&mut definitions, &mut profiles);
+        assert!(!second.changed(), "a second migration changes nothing");
+        assert_eq!((definitions, profiles), before);
+    }
+
+    #[test]
+    fn prefs_version_zero_triggers_migration() {
+        let mut prefs = prefs_from_toml(
+            r##"
+profiles = [
+  { id = 1, definition = 0, name = "Legacy", kind = "cut", settings = {}, color = "#111111" },
+]
+"##,
+        );
+        assert_eq!(prefs.profiles_version, 0);
+        if prefs.profiles_version < PROFILE_MODEL_VERSION {
+            crate::operations::migrate_profiles(&mut prefs.definitions, &mut prefs.profiles);
+            prefs.profiles_version = PROFILE_MODEL_VERSION;
+        }
+        assert_eq!(prefs.profiles_version, PROFILE_MODEL_VERSION);
+        assert_eq!(prefs.profiles.len(), 1);
+        assert_ne!(prefs.profiles[0].definition, 0);
+        assert!(
+            prefs
+                .definitions
+                .iter()
+                .any(|d| d.id == prefs.profiles[0].definition)
+        );
+    }
+
+    #[test]
+    fn prefs_oversized_raw_entries_are_capped() {
+        let mut text = String::from("definitions = [\n");
+        for _ in 0..(crate::operations::MAX_RAW_ENTRIES + 5) {
+            text.push_str("\"hostile\",\n");
+        }
+        text.push_str("]\nprofiles = [\"hostile\"]\n");
+        let prefs = prefs_from_toml(&text);
+        let mut definitions = prefs.definitions;
+        let mut profiles = prefs.profiles;
+        crate::operations::enforce_raw_cap(&mut definitions, &mut profiles);
+        assert!(
+            definitions.unreadable_len() + profiles.unreadable_len()
+                <= crate::operations::MAX_RAW_ENTRIES
+        );
+        assert!(definitions.ignored() + profiles.ignored() > 0);
     }
 
     #[test]
