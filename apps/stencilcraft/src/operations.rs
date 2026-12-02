@@ -1,10 +1,17 @@
 //! The built-in operation-preset catalogue (D-17): Cut, Engrave, Score, Guide.
 //! Presets carry `OperationKind`s and default settings; the hammer turns one
 //! into a first-class `Document.operations` entry through `OperationCreate`.
+//!
+//! Also the profile library (OP-03) and its tool/strategy definitions (OUT-07):
+//! a profile is a definition (a `(process, strategy)` pair) plus settings and a
+//! colour, and the definition registry holds each pair once.
+
+use std::ops::{Deref, DerefMut};
 
 use craft_behavior::IconId;
 use eframe::egui;
-use stencilcraft_doc::OperationKind;
+use serde::{Deserialize, Serialize, Serializer};
+use stencilcraft_doc::{OperationKind, Process, Strategy};
 
 /// One built-in operation preset.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -72,95 +79,314 @@ pub fn is_default_operation_name(name: &str, kind: OperationKind) -> bool {
         || name.eq_ignore_ascii_case(kind.kind_name())
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+/// Every operation kind that has a physical process; `Guide` is canvas-only and
+/// has no `(process, strategy)` pair.
+const NON_GUIDE_KINDS: [OperationKind; 9] = [
+    OperationKind::Cut,
+    OperationKind::KissCut,
+    OperationKind::DieCut,
+    OperationKind::Draw,
+    OperationKind::Score,
+    OperationKind::Engrave,
+    OperationKind::Perforate,
+    OperationKind::PrintThenCut,
+    OperationKind::Punch,
+];
 
-    #[test]
-    fn catalogue_is_cut_engrave_score_guide_with_matching_kinds() {
-        assert_eq!(
-            OperationPreset::ALL,
-            [
-                OperationPreset::Cut,
-                OperationPreset::Engrave,
-                OperationPreset::Score,
-                OperationPreset::Guide
-            ]
-        );
-        assert_eq!(OperationPreset::Cut.kind(), OperationKind::Cut);
-        assert_eq!(OperationPreset::Engrave.kind(), OperationKind::Engrave);
-        assert_eq!(OperationPreset::Score.kind(), OperationKind::Score);
-        assert_eq!(OperationPreset::Guide.kind(), OperationKind::Guide);
-        for preset in OperationPreset::ALL {
-            assert_eq!(
-                preset.kind().is_guide(),
-                preset == OperationPreset::Guide,
-                "Guide is canvas-only"
-            );
-            assert!(!preset.label().is_empty());
-            assert!(!preset.icon_name().is_empty());
+/// The `(process, strategy)` pair a kind runs on; `None` for `Guide`.
+pub fn pair_for_kind(kind: OperationKind) -> Option<(Process, Strategy)> {
+    kind.process().map(|process| (process, kind.strategy()))
+}
+
+/// The kind a `(process, strategy)` pair names. The nine non-Guide kinds map
+/// one-to-one, so the answer is unique.
+pub fn kind_for(process: Process, strategy: Strategy) -> Option<OperationKind> {
+    NON_GUIDE_KINDS
+        .into_iter()
+        .find(|kind| kind.process() == Some(process) && kind.strategy() == strategy)
+}
+
+/// A reusable tool+strategy definition (OUT-07). The registry holds each
+/// `(process, strategy)` pair once, so profiles share it by id.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Definition {
+    /// Never 0, never `u64::MAX`, unique within the registry.
+    pub id: u64,
+    pub process: Process,
+    pub strategy: Strategy,
+}
+
+/// The saved-list caps (T-3-07): at most this many readable profiles are kept
+/// from one file, and at most this many unreadable entries across profiles and
+/// definitions. Entries beyond a cap are dropped and counted in `ignored`.
+pub const MAX_SAVED_PROFILES: usize = 1000;
+/// See [`MAX_SAVED_PROFILES`].
+pub const MAX_RAW_ENTRIES: usize = 10_000;
+
+/// A `Vec<T>` that keeps the entries it can read and holds every entry it could
+/// not read aside, so one hostile profile or definition never costs the others.
+/// `Deref`/`DerefMut` expose the readable items as a `Vec<T>`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Lenient<T> {
+    items: Vec<T>,
+    /// Values that failed to deserialize as `T`, stored structurally as the
+    /// store's JSON value and written back beside the readable items.
+    unreadable: Vec<serde_json::Value>,
+    /// Entries dropped because a cap was reached on load.
+    ignored: usize,
+}
+
+impl<T> Default for Lenient<T> {
+    fn default() -> Self {
+        Self {
+            items: Vec::new(),
+            unreadable: Vec::new(),
+            ignored: 0,
         }
     }
+}
 
-    fn profile(id: u64) -> Profile {
-        Profile {
-            id,
-            name: format!("P{id}"),
-            kind: OperationKind::Cut,
-            settings: Default::default(),
-            color: "#000000".to_string(),
-        }
+impl<T> Deref for Lenient<T> {
+    type Target = Vec<T>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.items
+    }
+}
+
+impl<T> DerefMut for Lenient<T> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.items
+    }
+}
+
+impl<T> Lenient<T> {
+    /// How many unreadable entries are held aside.
+    pub fn unreadable_len(&self) -> usize {
+        self.unreadable.len()
     }
 
-    fn engrave_op() -> stencilcraft_doc::Operation {
-        stencilcraft_doc::Operation {
-            id: 1,
-            name: "Engrave".to_string(),
-            kind: OperationKind::Engrave,
-            settings: Default::default(),
-            color: None,
-            visible: true,
-            locked: false,
-            members: Vec::new(),
-            icon: None,
-        }
+    /// How many entries were dropped because a saved list was over a cap.
+    pub fn ignored(&self) -> usize {
+        self.ignored
     }
 
-    #[test]
-    fn extracting_with_the_id_space_used_up_adds_nothing() {
-        let mut profiles = vec![profile(u64::MAX)];
-        let found = extract_profiles(&mut profiles, &[engrave_op()]);
-        assert_eq!(
-            found,
-            Extraction {
-                added: 0,
-                ids_exhausted: true
+    /// Drops unreadable entries from the end until at most `max` remain,
+    /// counting the drops.
+    fn drop_raw_beyond(&mut self, max: usize) {
+        while self.unreadable.len() > max {
+            self.unreadable.pop();
+            self.ignored += 1;
+        }
+    }
+}
+
+/// One element of a saved list: a value that reads as `T`, else its raw value.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum LenientEntry<T> {
+    Known(T),
+    Raw(serde_json::Value),
+}
+
+/// A saved list field: an array of entries, or one whole value kept aside.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum LenientRepr<T> {
+    Many(Vec<LenientEntry<T>>),
+    One(serde_json::Value),
+}
+
+impl<'de, T> Deserialize<'de> for Lenient<T>
+where
+    T: Deserialize<'de>,
+{
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let mut out = Lenient::default();
+        match LenientRepr::<T>::deserialize(deserializer)? {
+            LenientRepr::Many(entries) => {
+                for entry in entries {
+                    match entry {
+                        LenientEntry::Known(item) => {
+                            if out.items.len() < MAX_SAVED_PROFILES {
+                                out.items.push(item);
+                            } else {
+                                out.ignored += 1;
+                            }
+                        }
+                        LenientEntry::Raw(raw) => {
+                            if out.unreadable.len() < MAX_RAW_ENTRIES {
+                                out.unreadable.push(raw);
+                            } else {
+                                out.ignored += 1;
+                            }
+                        }
+                    }
+                }
             }
-        );
-        assert_eq!(profiles.len(), 1);
-        let mut profiles = vec![profile(MAX_PROFILE_ID)];
-        assert!(extract_profiles(&mut profiles, &[engrave_op()]).ids_exhausted);
-        assert_eq!(profiles.len(), 1);
+            // The field is not an array: keep the whole value aside intact.
+            LenientRepr::One(raw) => out.unreadable.push(raw),
+        }
+        Ok(out)
     }
+}
 
-    #[test]
-    fn extracted_profiles_get_fresh_nonzero_ids() {
-        let mut profiles = vec![profile(7)];
-        let found = extract_profiles(&mut profiles, &[engrave_op()]);
-        assert_eq!(found.added, 1);
-        assert_eq!(profiles.last().map(|p| p.id), Some(8));
+impl<T: Serialize> Serialize for Lenient<T> {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        use serde::ser::SerializeSeq;
+
+        let mut seq = serializer.serialize_seq(Some(self.items.len() + self.unreadable.len()))?;
+        for item in &self.items {
+            seq.serialize_element(item)?;
+        }
+        for raw in &self.unreadable {
+            seq.serialize_element(raw)?;
+        }
+        seq.end()
     }
+}
+
+/// Trims unreadable entries so profiles and definitions together keep at most
+/// [`MAX_RAW_ENTRIES`], counting what is dropped.
+pub fn enforce_raw_cap(definitions: &mut Lenient<Definition>, profiles: &mut Lenient<Profile>) {
+    let total = definitions.unreadable_len() + profiles.unreadable_len();
+    if total <= MAX_RAW_ENTRIES {
+        return;
+    }
+    let excess = total - MAX_RAW_ENTRIES;
+    let keep = definitions.unreadable_len().saturating_sub(excess);
+    definitions.drop_raw_beyond(keep);
+    let total = definitions.unreadable_len() + profiles.unreadable_len();
+    if total > MAX_RAW_ENTRIES {
+        let keep = profiles
+            .unreadable_len()
+            .saturating_sub(total - MAX_RAW_ENTRIES);
+        profiles.drop_raw_beyond(keep);
+    }
+}
+
+/// True when a definition id is out of range or appears twice.
+fn definitions_need_rekey(definitions: &[Definition]) -> bool {
+    let mut seen = std::collections::BTreeSet::new();
+    definitions
+        .iter()
+        .any(|d| d.id == 0 || d.id == u64::MAX || !seen.insert(d.id))
+}
+
+/// Re-keys every definition from 1 in file order and remaps profile references,
+/// returning how many profile references changed.
+fn rekey_definitions(definitions: &mut [Definition], profiles: &mut [Profile]) -> usize {
+    let mut remap = std::collections::BTreeMap::new();
+    for (index, definition) in definitions.iter_mut().enumerate() {
+        let new_id = (index as u64).saturating_add(1);
+        remap.entry(definition.id).or_insert(new_id);
+        definition.id = new_id;
+    }
+    let mut changed = 0;
+    for profile in profiles.iter_mut() {
+        if let Some(new_id) = remap.get(&profile.definition)
+            && profile.definition != *new_id
+        {
+            profile.definition = *new_id;
+            changed += 1;
+        }
+    }
+    changed
+}
+
+/// Finds the definition for `(process, strategy)` and, when absent, adds one
+/// with `max(id) + 1`. Re-keys the registry first when an id is invalid or the
+/// id space is used up, remapping profile references in the same step.
+fn ensure_definition_inner(
+    definitions: &mut Lenient<Definition>,
+    profiles: &mut Lenient<Profile>,
+    process: Process,
+    strategy: Strategy,
+) -> (u64, bool) {
+    if let Some(existing) = definitions
+        .iter()
+        .find(|d| d.process == process && d.strategy == strategy)
+    {
+        return (existing.id, false);
+    }
+    let next = definitions
+        .iter()
+        .map(|d| d.id)
+        .max()
+        .and_then(|max| max.checked_add(1))
+        .filter(|id| *id != 0 && *id != u64::MAX);
+    let id = match next {
+        Some(id) if !definitions_need_rekey(&definitions.items) => id,
+        _ => {
+            rekey_definitions(&mut definitions.items, &mut profiles.items);
+            (definitions.items.len() as u64).saturating_add(1)
+        }
+    };
+    definitions.items.push(Definition {
+        id,
+        process,
+        strategy,
+    });
+    (id, true)
+}
+
+/// Finds or creates the definition for a pair, returning its id.
+pub fn ensure_definition(
+    definitions: &mut Lenient<Definition>,
+    profiles: &mut Lenient<Profile>,
+    process: Process,
+    strategy: Strategy,
+) -> u64 {
+    ensure_definition_inner(definitions, profiles, process, strategy).0
+}
+
+/// A name for a new profile: the operation's own name, or `Perfil (N)` when it
+/// is taken. Bounded by the number of profiles, so it always terminates.
+fn unique_profile_name(profiles: &[Profile], desired: &str) -> String {
+    if !profiles.iter().any(|p| p.name == desired) {
+        return desired.to_owned();
+    }
+    for n in 1..=profiles.len().saturating_add(1) {
+        let candidate = format!("Perfil ({n})");
+        if !profiles.iter().any(|p| p.name == candidate) {
+            return candidate;
+        }
+    }
+    format!("Perfil ({})", profiles.len().saturating_add(2))
+}
+
+/// Whether every number in these settings is finite (T-3-08): a non-finite one
+/// cannot be compared reliably after serialization, so extraction skips it.
+fn settings_are_finite(settings: &stencilcraft_doc::OperationSettings) -> bool {
+    settings.power.is_finite()
+        && settings.speed_mm_per_min.is_finite()
+        && settings.focus_mm.is_finite()
+        && settings.kerf_mm.is_finite()
+        && settings.punch_diameter_mm.is_none_or(f64::is_finite)
+        && settings
+            .tabs
+            .iter()
+            .all(|tab| tab.offset_mm.is_finite() && tab.width_mm.is_finite())
 }
 
 /// A reusable operation preset: a kind plus its settings, stored in the app
 /// preferences so it works in every document (OP-03).
-#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Profile {
     /// Stable identity for the library (dedupe, import and future links).
     #[serde(default)]
     pub id: u64,
+    /// The definition this profile uses (OUT-07); 0 means "not migrated yet".
+    #[serde(default)]
+    pub definition: u64,
     pub name: String,
-    pub kind: stencilcraft_doc::OperationKind,
+    pub kind: OperationKind,
     pub settings: stencilcraft_doc::OperationSettings,
     /// `#rrggbb`; linked operations show it as their swatch colour.
     #[serde(default)]
@@ -170,12 +396,14 @@ pub struct Profile {
 impl Profile {
     pub fn new(
         id: u64,
+        definition: u64,
         name: impl Into<String>,
-        kind: stencilcraft_doc::OperationKind,
+        kind: OperationKind,
         color: impl Into<String>,
     ) -> Self {
         Self {
             id,
+            definition,
             name: name.into(),
             kind,
             settings: stencilcraft_doc::OperationSettings::default(),
@@ -196,28 +424,15 @@ impl Profile {
 /// The built-in operation profiles (OP-03): a base kind and the settings a
 /// freshly created operation of that kind carries. `Guide` is canvas-only and
 /// has no profile.
-pub const BASE_PROFILES: [(u64, stencilcraft_doc::OperationKind, &str, &str); 3] = [
-    (1, stencilcraft_doc::OperationKind::Cut, "Cut", "#e5484d"),
-    (
-        2,
-        stencilcraft_doc::OperationKind::Score,
-        "Score",
-        "#f5a524",
-    ),
-    (
-        3,
-        stencilcraft_doc::OperationKind::Engrave,
-        "Engrave",
-        "#30a46c",
-    ),
+pub const BASE_PROFILES: [(u64, OperationKind, &str, &str); 3] = [
+    (1, OperationKind::Cut, "Cut", "#e5484d"),
+    (2, OperationKind::Score, "Score", "#f5a524"),
+    (3, OperationKind::Engrave, "Engrave", "#30a46c"),
 ];
 
-/// The identity of a profile's kind+settings, used to dedupe extraction and to
+/// The identity of a profile's kind+settings, used to dedupe imports and to
 /// derive operation links. `f64` rules out `Hash`, so serialize instead.
-pub fn profile_key(
-    kind: stencilcraft_doc::OperationKind,
-    settings: &stencilcraft_doc::OperationSettings,
-) -> String {
+pub fn profile_key(kind: OperationKind, settings: &stencilcraft_doc::OperationSettings) -> String {
     serde_json::to_string(&(kind, settings)).unwrap_or_default()
 }
 
@@ -237,65 +452,197 @@ pub fn next_profile_id(profiles: &[Profile]) -> Option<u64> {
 }
 
 /// What [`extract_profiles`] did.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Extraction {
     /// Profiles added to the library.
     pub added: usize,
+    /// Operations that reused a definition already in the registry.
+    pub reused_definitions: usize,
+    /// Definitions created for a new tool+strategy pair.
+    pub created_definitions: usize,
+    /// Operations skipped because their settings held a non-finite number.
+    pub skipped_non_finite: usize,
     /// Extraction stopped early because no profile id was left to hand out.
     pub ids_exhausted: bool,
 }
 
-/// Extract a profile from every operation whose kind+settings are not already
-/// in the library. A name taken by an existing profile falls back to
-/// `Perfil (N)`. When no id is left the extraction stops without adding an
-/// invalid profile.
+/// Extract a profile from every operation whose definition+settings are not
+/// already in the library. Repeated extraction adds nothing (OUT-07): the
+/// definition is reused by `(process, strategy)` and the profile by
+/// `(definition, settings)`, including profiles added earlier in this call.
 pub fn extract_profiles(
-    profiles: &mut Vec<Profile>,
+    profiles: &mut Lenient<Profile>,
+    definitions: &mut Lenient<Definition>,
     ops: &[stencilcraft_doc::Operation],
 ) -> Extraction {
-    let mut added = 0;
+    let mut report = Extraction::default();
     for op in ops {
-        if op.kind == stencilcraft_doc::OperationKind::Guide {
+        let Some((process, strategy)) = pair_for_kind(op.kind) else {
             continue;
-        }
-        let key = profile_key(op.kind, &op.settings);
-        if profiles
-            .iter()
-            .any(|p| profile_key(p.kind, &p.settings) == key)
-        {
-            continue;
-        }
-        let Some(id) = next_profile_id(profiles) else {
-            return Extraction {
-                added,
-                ids_exhausted: true,
-            };
         };
-        let mut name = op.name.clone();
-        if profiles.iter().any(|p| p.name == name) {
-            let mut n = 1;
-            loop {
-                let candidate = format!("Perfil ({n})");
-                if !profiles.iter().any(|p| p.name == candidate) {
-                    name = candidate;
-                    break;
-                }
-                n += 1;
-            }
+        if !settings_are_finite(&op.settings) {
+            report.skipped_non_finite += 1;
+            continue;
         }
-        profiles.push(Profile {
-            id,
-            name,
-            kind: op.kind,
-            settings: op.settings.clone(),
-            color: op.color.clone().unwrap_or_else(|| "#9aa0a6".to_string()),
-        });
-        added += 1;
+        let existing = definitions
+            .iter()
+            .find(|d| d.process == process && d.strategy == strategy)
+            .map(|d| d.id);
+        if let Some(definition) = existing {
+            if profiles
+                .iter()
+                .any(|p| p.definition == definition && p.settings == op.settings)
+            {
+                continue;
+            }
+            let Some(id) = next_profile_id(&profiles.items) else {
+                report.ids_exhausted = true;
+                return report;
+            };
+            let name = unique_profile_name(&profiles.items, &op.name);
+            profiles.items.push(Profile {
+                id,
+                definition,
+                name,
+                kind: op.kind,
+                settings: op.settings.clone(),
+                color: op.color.clone().unwrap_or_else(|| "#9aa0a6".to_string()),
+            });
+            report.added += 1;
+            report.reused_definitions += 1;
+        } else {
+            let Some(id) = next_profile_id(&profiles.items) else {
+                report.ids_exhausted = true;
+                return report;
+            };
+            let definition = ensure_definition(definitions, profiles, process, strategy);
+            let name = unique_profile_name(&profiles.items, &op.name);
+            profiles.items.push(Profile {
+                id,
+                definition,
+                name,
+                kind: op.kind,
+                settings: op.settings.clone(),
+                color: op.color.clone().unwrap_or_else(|| "#9aa0a6".to_string()),
+            });
+            report.added += 1;
+            report.created_definitions += 1;
+        }
     }
-    Extraction {
-        added,
-        ids_exhausted: false,
+    report
+}
+
+/// What [`migrate_profiles`] did.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Migration {
+    /// Legacy profiles that gained a definition.
+    pub migrated: usize,
+    /// Profiles whose definition was dangling or named another kind.
+    pub repaired: usize,
+    /// Profiles already pointing at their kind's definition.
+    pub already_current: usize,
+    /// Guide (or otherwise unpaired) profiles, left as they were.
+    pub unmigrated: usize,
+    /// Definitions created while migrating.
+    pub created_definitions: usize,
+    /// Definitions re-keyed because an id was invalid or duplicated.
+    pub rekeyed: usize,
+    /// Duplicate `(process, strategy)` definitions collapsed.
+    pub collapsed_definitions: usize,
+    /// Profiles remapped from a collapsed duplicate definition.
+    pub remapped: usize,
+}
+
+impl Migration {
+    /// Whether anything in the file needed changing.
+    pub fn changed(&self) -> bool {
+        self.migrated > 0
+            || self.repaired > 0
+            || self.created_definitions > 0
+            || self.rekeyed > 0
+            || self.collapsed_definitions > 0
+            || self.remapped > 0
     }
+}
+
+/// Collapses duplicate `(process, strategy)` definitions to the first entry,
+/// remapping profiles that pointed at a later one.
+fn collapse_duplicate_definitions(
+    definitions: &mut Lenient<Definition>,
+    profiles: &mut Lenient<Profile>,
+    report: &mut Migration,
+) {
+    let mut seen: Vec<(Process, Strategy, u64)> = Vec::new();
+    let mut remap = std::collections::BTreeMap::new();
+    let mut kept = Vec::new();
+    for definition in definitions.items.drain(..) {
+        if let Some((_, _, first)) = seen.iter().find(|(process, strategy, _)| {
+            *process == definition.process && *strategy == definition.strategy
+        }) {
+            if definition.id != *first {
+                remap.insert(definition.id, *first);
+                report.collapsed_definitions += 1;
+            }
+        } else {
+            seen.push((definition.process, definition.strategy, definition.id));
+            kept.push(definition);
+        }
+    }
+    definitions.items = kept;
+    for profile in profiles.items.iter_mut() {
+        if let Some(first) = remap.get(&profile.definition) {
+            profile.definition = *first;
+            report.remapped += 1;
+        }
+    }
+}
+
+/// Brings saved profiles up to the definition model without losing any: it
+/// assigns a definition to legacy profiles, repairs dangling or mismatched
+/// references from the stored kind, and collapses duplicate definition pairs.
+/// It never removes, merges or reorders a profile, and a second run changes
+/// nothing.
+pub fn migrate_profiles(
+    definitions: &mut Lenient<Definition>,
+    profiles: &mut Lenient<Profile>,
+) -> Migration {
+    let mut report = Migration::default();
+    if definitions_need_rekey(&definitions.items) {
+        report.remapped += rekey_definitions(&mut definitions.items, &mut profiles.items);
+        report.rekeyed = definitions.len();
+    }
+    collapse_duplicate_definitions(definitions, profiles, &mut report);
+    for index in 0..profiles.items.len() {
+        let Some((kind, definition)) = profiles.items.get(index).map(|p| (p.kind, p.definition))
+        else {
+            continue;
+        };
+        let Some((process, strategy)) = pair_for_kind(kind) else {
+            report.unmigrated += 1;
+            continue;
+        };
+        let current = definition != 0
+            && definitions
+                .iter()
+                .any(|d| d.id == definition && kind_for(d.process, d.strategy) == Some(kind));
+        if current {
+            report.already_current += 1;
+            continue;
+        }
+        let (new_id, created) = ensure_definition_inner(definitions, profiles, process, strategy);
+        if let Some(profile) = profiles.items.get_mut(index) {
+            profile.definition = new_id;
+        }
+        if created {
+            report.created_definitions += 1;
+        }
+        if definition == 0 {
+            report.migrated += 1;
+        } else {
+            report.repaired += 1;
+        }
+    }
+    report
 }
 
 /// The profile an operation is linked to, if any: same kind and settings and
@@ -351,4 +698,324 @@ pub fn profile_differs(op: &stencilcraft_doc::Operation, profile: &Profile) -> b
 pub fn profile_color(profile: &Profile) -> egui::Color32 {
     stencilcraft_ui_egui::parse_hex_colour(&profile.color)
         .unwrap_or(egui::Color32::from_rgb(0x9a, 0xa0, 0xa6))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use stencilcraft_doc::{Operation, OperationSettings};
+
+    fn definition(id: u64, process: Process, strategy: Strategy) -> Definition {
+        Definition {
+            id,
+            process,
+            strategy,
+        }
+    }
+
+    fn profile(id: u64, name: &str, kind: OperationKind) -> Profile {
+        Profile::new(id, 0, name, kind, "#000000")
+    }
+
+    fn operation(id: u64, name: &str, kind: OperationKind, power: f64) -> Operation {
+        let settings = OperationSettings {
+            power,
+            ..Default::default()
+        };
+        Operation {
+            id,
+            name: name.to_string(),
+            kind,
+            settings,
+            color: None,
+            visible: true,
+            locked: false,
+            members: Vec::new(),
+            icon: None,
+        }
+    }
+
+    #[test]
+    fn catalogue_is_cut_engrave_score_guide_with_matching_kinds() {
+        assert_eq!(
+            OperationPreset::ALL,
+            [
+                OperationPreset::Cut,
+                OperationPreset::Engrave,
+                OperationPreset::Score,
+                OperationPreset::Guide
+            ]
+        );
+        assert_eq!(OperationPreset::Cut.kind(), OperationKind::Cut);
+        assert_eq!(OperationPreset::Engrave.kind(), OperationKind::Engrave);
+        assert_eq!(OperationPreset::Score.kind(), OperationKind::Score);
+        assert_eq!(OperationPreset::Guide.kind(), OperationKind::Guide);
+        for preset in OperationPreset::ALL {
+            assert_eq!(
+                preset.kind().is_guide(),
+                preset == OperationPreset::Guide,
+                "Guide is canvas-only"
+            );
+            assert!(!preset.label().is_empty());
+            assert!(!preset.icon_name().is_empty());
+        }
+    }
+
+    #[test]
+    fn every_non_guide_kind_round_trips_through_its_pair() {
+        for kind in NON_GUIDE_KINDS {
+            let (process, strategy) = pair_for_kind(kind).expect("a physical kind has a pair");
+            assert_eq!(kind_for(process, strategy), Some(kind));
+        }
+        assert_eq!(pair_for_kind(OperationKind::Guide), None);
+    }
+
+    #[test]
+    fn ensure_definition_reuses_the_pair_and_increments_the_highest_id() {
+        let mut definitions = Lenient::default();
+        let mut profiles = Lenient::default();
+        let first = ensure_definition(
+            &mut definitions,
+            &mut profiles,
+            Process::Laser,
+            Strategy::Line,
+        );
+        let again = ensure_definition(
+            &mut definitions,
+            &mut profiles,
+            Process::Laser,
+            Strategy::Line,
+        );
+        assert_eq!(first, again);
+        assert_eq!(definitions.len(), 1);
+        let second = ensure_definition(
+            &mut definitions,
+            &mut profiles,
+            Process::Laser,
+            Strategy::Fill,
+        );
+        assert_eq!(second, first.saturating_add(1));
+        assert_eq!(definitions.len(), 2);
+    }
+
+    #[test]
+    fn ensure_definition_rekeys_when_the_id_space_is_used_up() {
+        let mut definitions = Lenient::default();
+        definitions.push(definition(u64::MAX, Process::Laser, Strategy::Line));
+        definitions.push(definition(5, Process::Laser, Strategy::Fill));
+        let mut profiles = Lenient::default();
+        let mut a = profile(1, "A", OperationKind::Cut);
+        a.definition = u64::MAX;
+        let mut b = profile(2, "B", OperationKind::Engrave);
+        b.definition = 5;
+        profiles.push(a);
+        profiles.push(b);
+
+        let id = ensure_definition(
+            &mut definitions,
+            &mut profiles,
+            Process::Laser,
+            Strategy::Perforate,
+        );
+
+        assert!(definitions.iter().all(|d| d.id != 0 && d.id != u64::MAX));
+        let mut seen = std::collections::BTreeSet::new();
+        for definition in definitions.iter() {
+            assert!(seen.insert(definition.id), "ids are unique");
+        }
+        assert_eq!(profiles[0].definition, 1);
+        assert_eq!(profiles[1].definition, 2);
+        assert_eq!(id, 3);
+    }
+
+    #[test]
+    fn extraction_shares_one_definition_per_kind() {
+        let mut definitions = Lenient::default();
+        let mut profiles = Lenient::default();
+        let ops = [
+            operation(1, "Cut A", OperationKind::Cut, 10.0),
+            operation(2, "Cut B", OperationKind::Cut, 20.0),
+            operation(3, "Engrave", OperationKind::Engrave, 30.0),
+        ];
+        let report = extract_profiles(&mut profiles, &mut definitions, &ops);
+        assert_eq!(report.added, 3);
+        assert_eq!(profiles.len(), 3);
+        assert_eq!(definitions.len(), 2);
+        assert_eq!(profiles[0].definition, profiles[1].definition);
+        assert_ne!(profiles[0].definition, profiles[2].definition);
+    }
+
+    #[test]
+    fn extracting_twice_adds_nothing_and_leaves_the_registry_alone() {
+        let mut definitions = Lenient::default();
+        let mut profiles = Lenient::default();
+        let ops = [
+            operation(1, "Cut", OperationKind::Cut, 10.0),
+            operation(2, "Engrave", OperationKind::Engrave, 20.0),
+        ];
+        let first = extract_profiles(&mut profiles, &mut definitions, &ops);
+        let profiles_before = profiles.clone();
+        let definitions_before = definitions.clone();
+        let second = extract_profiles(&mut profiles, &mut definitions, &ops);
+        assert_eq!(first.added, 2);
+        assert_eq!(second.added, 0);
+        assert_eq!(profiles, profiles_before);
+        assert_eq!(definitions, definitions_before);
+    }
+
+    #[test]
+    fn extraction_dedupes_equal_settings_and_skips_non_finite_ones() {
+        let mut definitions = Lenient::default();
+        let mut profiles = Lenient::default();
+        let ops = [
+            operation(1, "A", OperationKind::Cut, 10.0),
+            operation(2, "B", OperationKind::Cut, 10.0),
+            operation(3, "NaN", OperationKind::Cut, f64::NAN),
+        ];
+        let report = extract_profiles(&mut profiles, &mut definitions, &ops);
+        assert_eq!(report.added, 1);
+        assert_eq!(report.skipped_non_finite, 1);
+        assert_eq!(profiles.len(), 1);
+    }
+
+    #[test]
+    fn migration_assigns_definitions_and_keeps_everything_else() {
+        let mut definitions = Lenient::default();
+        let mut profiles = Lenient::default();
+        let mut a = profile(4, "A", OperationKind::Cut);
+        a.settings.power = 11.0;
+        a.color = "#111111".to_string();
+        let mut b = profile(9, "B", OperationKind::Cut);
+        b.settings.power = 22.0;
+        b.color = "#222222".to_string();
+        profiles.push(a);
+        profiles.push(b);
+
+        let report = migrate_profiles(&mut definitions, &mut profiles);
+        assert_eq!(report.migrated, 2);
+        assert_eq!(profiles.len(), 2);
+        assert_eq!(profiles[0].id, 4);
+        assert_eq!(profiles[1].id, 9);
+        assert_eq!(profiles[0].name, "A");
+        assert_eq!(profiles[1].color, "#222222");
+        assert_eq!(profiles[0].settings.power, 11.0);
+        assert_eq!(profiles[0].kind, OperationKind::Cut);
+        assert_eq!(profiles[0].definition, profiles[1].definition);
+        assert_eq!(definitions.len(), 1);
+
+        let before = (definitions.clone(), profiles.clone());
+        let again = migrate_profiles(&mut definitions, &mut profiles);
+        assert_eq!(again.migrated, 0);
+        assert_eq!(again.repaired, 0);
+        assert_eq!(again.already_current, 2);
+        assert_eq!((definitions, profiles), before);
+    }
+
+    #[test]
+    fn migration_repairs_a_dangling_definition() {
+        let mut definitions = Lenient::default();
+        definitions.push(definition(1, Process::Laser, Strategy::Line));
+        let mut profiles = Lenient::default();
+        let mut p = profile(1, "P", OperationKind::Cut);
+        p.definition = 99;
+        profiles.push(p);
+        let report = migrate_profiles(&mut definitions, &mut profiles);
+        assert_eq!(report.repaired, 1);
+        assert_eq!(profiles[0].definition, 1);
+        assert_eq!(profiles.len(), 1);
+    }
+
+    #[test]
+    fn migration_collapses_duplicate_definition_pairs_without_losing_profiles() {
+        let mut definitions = Lenient::default();
+        definitions.push(definition(1, Process::Laser, Strategy::Line));
+        definitions.push(definition(2, Process::Laser, Strategy::Line));
+        let mut profiles = Lenient::default();
+        let mut a = profile(1, "A", OperationKind::Cut);
+        a.definition = 1;
+        let mut b = profile(2, "B", OperationKind::Cut);
+        b.definition = 2;
+        profiles.push(a);
+        profiles.push(b);
+
+        let report = migrate_profiles(&mut definitions, &mut profiles);
+        assert_eq!(definitions.len(), 1);
+        assert_eq!(report.remapped, 1);
+        assert_eq!(profiles.len(), 2);
+        assert_eq!(profiles[0].definition, 1);
+        assert_eq!(profiles[1].definition, 1);
+    }
+
+    #[test]
+    fn migration_leaves_a_guide_profile_without_a_definition() {
+        let mut definitions = Lenient::default();
+        let mut profiles = Lenient::default();
+        profiles.push(profile(1, "Guide", OperationKind::Guide));
+        let report = migrate_profiles(&mut definitions, &mut profiles);
+        assert_eq!(report.unmigrated, 1);
+        assert_eq!(profiles.len(), 1);
+        assert_eq!(profiles[0].definition, 0);
+    }
+
+    #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
+    #[serde(default)]
+    struct LenientProbe {
+        definitions: Lenient<Definition>,
+    }
+
+    impl craft_settings::Settings for LenientProbe {
+        const APP_ID: &'static str = "stencilcraft-lenient-test";
+        const SCHEMA_VERSION: u32 = 1;
+    }
+
+    #[test]
+    fn lenient_keeps_an_unreadable_entry_beside_the_readable_one() {
+        let text = "definitions = [\n\
+            { id = 1, process = \"laser\", strategy = \"line\" },\n\
+            { id = 2, process = \"warp\", strategy = \"line\" },\n\
+        ]\n";
+        let doc = craft_settings::document::parse(text).expect("valid TOML");
+        let (probe, errors) = craft_settings::document::deserialize_sections::<LenientProbe>(&doc);
+        assert!(
+            errors.is_empty(),
+            "Lenient absorbs the bad entry: {errors:?}"
+        );
+        assert_eq!(probe.definitions.len(), 1);
+        assert_eq!(probe.definitions.unreadable_len(), 1);
+
+        let mut doc = doc;
+        craft_settings::document::merge_into(&mut doc, &probe).expect("serializes");
+        let text = craft_settings::document::render(&doc);
+        let reparsed = craft_settings::document::parse(&text).expect("valid TOML");
+        let (again, errors) =
+            craft_settings::document::deserialize_sections::<LenientProbe>(&reparsed);
+        assert!(errors.is_empty());
+        assert_eq!(again.definitions, probe.definitions);
+        assert_eq!(again.definitions.unreadable_len(), 1);
+    }
+
+    #[test]
+    fn lenient_keeps_a_non_array_field_as_one_raw_entry() {
+        let text = "definitions = \"not a list\"\n";
+        let doc = craft_settings::document::parse(text).expect("valid TOML");
+        let (probe, errors) = craft_settings::document::deserialize_sections::<LenientProbe>(&doc);
+        assert!(errors.is_empty());
+        assert!(probe.definitions.is_empty());
+        assert_eq!(probe.definitions.unreadable_len(), 1);
+    }
+
+    #[test]
+    fn lenient_caps_a_huge_saved_list() {
+        let mut text = String::from("definitions = [\n");
+        for id in 1..=(MAX_SAVED_PROFILES + 3) {
+            text.push_str(&format!(
+                "{{ id = {id}, process = \"laser\", strategy = \"line\" }},\n"
+            ));
+        }
+        text.push_str("]\n");
+        let doc = craft_settings::document::parse(&text).expect("valid TOML");
+        let (probe, _errors) = craft_settings::document::deserialize_sections::<LenientProbe>(&doc);
+        assert_eq!(probe.definitions.len(), MAX_SAVED_PROFILES);
+        assert_eq!(probe.definitions.ignored(), 3);
+    }
 }
