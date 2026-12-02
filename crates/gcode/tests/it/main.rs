@@ -2,7 +2,7 @@
 
 use kurbo::{BezPath, Point};
 use stencilcraft_doc::{Document, Operation, OperationKind, OperationSettings};
-use stencilcraft_gcode::{export, GcodeSettings, LaserMode};
+use stencilcraft_gcode::{export, export_report, GcodeReport, GcodeSettings, LaserMode, MAX_PASSES};
 
 fn doc_with_layers() -> Document {
     let mut doc = Document::default();
@@ -189,5 +189,226 @@ fn characterization_non_default_settings_bytes_unchanged() -> Result<(), Box<dyn
     };
     let g = export(&doc, &settings)?;
     assert_eq!(g, GOLDEN_NON_DEFAULT);
+    Ok(())
+}
+
+fn with_settings(
+    id: u64,
+    name: &str,
+    kind: OperationKind,
+    members: Vec<u64>,
+    settings: OperationSettings,
+) -> Operation {
+    let mut o = op(id, name, kind, members);
+    o.settings = settings;
+    o
+}
+
+/// The block of text for the operation named `name`: from its `; operation name` comment up to
+/// (but not including) the next operation comment.
+fn operation_block<'a>(g: &'a str, name: &str) -> Option<&'a str> {
+    let marker = format!("; operation {name} (");
+    let start = g.find(&marker)?;
+    let rest = &g[start + marker.len()..];
+    let end = rest.find("; operation ").map(|i| start + marker.len() + i).unwrap_or(g.len());
+    Some(&g[start..end])
+}
+
+#[test]
+fn cut_and_engrave_emit_their_own_power_feed_and_passes() -> Result<(), Box<dyn std::error::Error>>
+{
+    let mut doc = doc_with_layers();
+    let a = push_line(&mut doc, 0.0, 0.0, 10.0, 0.0);
+    let b = push_line(&mut doc, 0.0, 20.0, 10.0, 20.0);
+    // Power given in percent (0..=100); 80 % of MAX_POWER 1000 is S800.
+    doc.operations.push(with_settings(
+        1,
+        "cut",
+        OperationKind::Cut,
+        vec![a],
+        OperationSettings {
+            power: 80.0,
+            speed_mm_per_min: 600.0,
+            passes: 2,
+            ..OperationSettings::default()
+        },
+    ));
+    doc.operations.push(with_settings(
+        2,
+        "engrave",
+        OperationKind::Engrave,
+        vec![b],
+        OperationSettings {
+            power: 20.0,
+            speed_mm_per_min: 3000.0,
+            passes: 1,
+            ..OperationSettings::default()
+        },
+    ));
+
+    let report = export_report(&doc, &GcodeSettings::default())?;
+    let cut = operation_block(&report.text, "cut").ok_or("missing cut block")?;
+    let engrave = operation_block(&report.text, "engrave").ok_or("missing engrave block")?;
+    assert!(cut.contains("S800"), "{cut}");
+    assert!(cut.contains("F600"), "{cut}");
+    assert!(cut.contains("pass 2 of 2"), "{cut}");
+    assert!(engrave.contains("S200"), "{engrave}");
+    assert!(engrave.contains("F3000"), "{engrave}");
+    assert!(!engrave.contains("pass "), "no pass comment at one pass:\n{engrave}");
+    let cut_at = report.text.find("; operation cut (");
+    let eng_at = report.text.find("; operation engrave (");
+    assert!(cut_at < eng_at, "cut must precede engrave");
+    Ok(())
+}
+
+#[test]
+fn shared_shape_emits_once_per_operation_in_order() -> Result<(), Box<dyn std::error::Error>> {
+    let mut doc = doc_with_layers();
+    let shared = push_line(&mut doc, 0.0, 0.0, 7.0, 0.0);
+    doc.operations.push(with_settings(
+        1,
+        "engrave",
+        OperationKind::Engrave,
+        vec![shared],
+        OperationSettings {
+            power: 30.0,
+            ..OperationSettings::default()
+        },
+    ));
+    doc.operations.push(with_settings(
+        2,
+        "cut",
+        OperationKind::Cut,
+        vec![shared],
+        OperationSettings {
+            power: 90.0,
+            ..OperationSettings::default()
+        },
+    ));
+
+    let g = export_report(&doc, &GcodeSettings::default())?.text;
+    let eng = operation_block(&g, "engrave").ok_or("missing engrave block")?;
+    let cut = operation_block(&g, "cut").ok_or("missing cut block")?;
+    assert!(eng.contains("G1 X7.0000 Y0.0000"), "{eng}");
+    assert!(cut.contains("G1 X7.0000 Y0.0000"), "{cut}");
+    assert_eq!(g.matches("G1 X7.0000 Y0.0000").count(), 2, "{g}");
+    let eng_at = g.find("; operation engrave (").ok_or("engrave")?;
+    let cut_at = g.find("; operation cut (").ok_or("cut")?;
+    assert!(eng_at < cut_at, "engrave must precede cut");
+    Ok(())
+}
+
+#[test]
+fn unassigned_shape_emits_no_geometry() -> Result<(), Box<dyn std::error::Error>> {
+    let mut doc = doc_with_layers();
+    let listed = push_line(&mut doc, 0.0, 0.0, 10.0, 0.0);
+    let _orphan = push_line(&mut doc, 0.0, 33.3333, 10.0, 33.3333);
+    doc.operations.push(op(1, "cut", OperationKind::Cut, vec![listed]));
+
+    let g = export_report(&doc, &GcodeSettings::default())?.text;
+    assert!(g.contains("Y0.0000"), "{g}");
+    assert!(!g.contains("33.3333"), "unassigned shape must not emit:\n{g}");
+    Ok(())
+}
+
+#[test]
+fn driverless_operations_are_skipped_with_one_warning() -> Result<(), Box<dyn std::error::Error>> {
+    // Under ADR policy 2A each driverless kind is skipped: its geometry is absent, one comment
+    // line and one warning name it, and a Cut in the same document still emits.
+    for (kind, y) in [
+        (OperationKind::Score, 11.1111),
+        (OperationKind::Draw, 12.2222),
+        (OperationKind::Punch, 13.3333),
+        (OperationKind::PrintThenCut, 14.4444),
+    ] {
+        let mut doc = doc_with_layers();
+        let non = push_line(&mut doc, 0.0, y, 10.0, y);
+        let cut = push_line(&mut doc, 0.0, 0.0, 10.0, 0.0);
+        doc.operations.push(op(1, "skipme", kind, vec![non]));
+        doc.operations.push(op(2, "cut", OperationKind::Cut, vec![cut]));
+
+        let report = export_report(&doc, &GcodeSettings::default())?;
+        let marker = format!("Y{y:.4}");
+        assert!(
+            !report.text.contains(&marker),
+            "{kind:?} geometry must be absent:\n{}",
+            report.text
+        );
+        let kind_name = kind.kind_name();
+        let has_skip = report
+            .text
+            .lines()
+            .any(|l| l.contains("skipped") && l.contains(&format!("({kind_name})")));
+        assert!(has_skip, "{kind:?} needs a skip comment:\n{}", report.text);
+        assert_eq!(
+            report.warnings.len(),
+            1,
+            "{kind:?} needs exactly one warning: {:?}",
+            report.warnings
+        );
+        assert!(
+            report.warnings[0].contains("skipme"),
+            "warning must name the operation: {:?}",
+            report.warnings
+        );
+        assert!(report.text.contains("G1 X10.0000 Y0.0000"), "cut still emits");
+    }
+    Ok(())
+}
+
+#[test]
+fn passes_above_max_clamp_and_tiny_speed_errors() -> Result<(), Box<dyn std::error::Error>> {
+    let mut doc = doc_with_layers();
+    let a = push_line(&mut doc, 0.0, 0.0, 10.0, 0.0);
+    let b = push_line(&mut doc, 0.0, 20.0, 10.0, 20.0);
+    doc.operations.push(with_settings(
+        1,
+        "cut",
+        OperationKind::Cut,
+        vec![a],
+        OperationSettings {
+            power: 80.0,
+            passes: MAX_PASSES + 5,
+            ..OperationSettings::default()
+        },
+    ));
+    doc.operations.push(with_settings(
+        2,
+        "engrave",
+        OperationKind::Engrave,
+        vec![b],
+        OperationSettings {
+            power: 20.0,
+            ..OperationSettings::default()
+        },
+    ));
+
+    let report = export_report(&doc, &GcodeSettings::default())?;
+    let cut = operation_block(&report.text, "cut").ok_or("missing cut block")?;
+    let engrave = operation_block(&report.text, "engrave").ok_or("missing engrave block")?;
+    assert_eq!(
+        cut.matches("G1 X10.0000 Y0.0000").count(),
+        MAX_PASSES as usize,
+        "{cut}"
+    );
+    assert_eq!(engrave.matches("G1 X10.0000 Y20.0000").count(), 1, "{engrave}");
+    assert_eq!(report.warnings.len(), 1, "{:?}", report.warnings);
+    assert!(report.warnings[0].contains("cut"), "{:?}", report.warnings);
+
+    // A set but unusable feed (0 < speed < 0.001) is an error naming the operation.
+    let mut tiny = doc_with_layers();
+    let c = push_line(&mut tiny, 0.0, 0.0, 10.0, 0.0);
+    tiny.operations.push(with_settings(
+        1,
+        "tiny",
+        OperationKind::Cut,
+        vec![c],
+        OperationSettings {
+            speed_mm_per_min: 0.0001,
+            ..OperationSettings::default()
+        },
+    ));
+    let err = export_report(&tiny, &GcodeSettings::default()).unwrap_err();
+    assert!(err.to_string().contains("tiny"), "{err}");
     Ok(())
 }
