@@ -144,6 +144,7 @@ crates/
   svg/              # SVG import/export
   dxf/              # DXF (R14 ASCII, LWPOLYLINE) export
   gcode/            # Grbl-style G-code export
+  dispatch/         # tool and strategy dispatch for output, std only
   engine/           # command model + undo/redo (serde-tagged commands)
   ui-egui/          # egui frontend: canvas painter, panels, theme tokens
   mcp/              # JSON-lines control protocol / MCP server core (stdio)
