@@ -346,19 +346,219 @@ pub fn ensure_definition(
     ensure_definition_inner(definitions, profiles, process, strategy).0
 }
 
-/// A name for a new profile: the operation's own name, or `Perfil (N)` when it
-/// is taken. Bounded by the number of profiles, so it always terminates.
+/// A source for a new profile (OUT-07): an existing definition, or a
+/// `(process, strategy)` pair whose definition is reused or created once.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DefinitionChoice {
+    Existing(u64),
+    Pair(Process, Strategy),
+}
+
+/// Why [`new_profile_from_definition`] refused to create a profile.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NewProfileError {
+    /// No definition carries the chosen id (T-3-24).
+    UnknownDefinition,
+    /// The chosen pair has no physical kind, such as Guide.
+    UnsupportedPair,
+    /// The library already holds [`MAX_SAVED_PROFILES`] profiles (T-3-25).
+    TooManyProfiles,
+    /// The profile id space is used up.
+    IdsExhausted,
+}
+
+impl std::fmt::Display for NewProfileError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let text = match self {
+            Self::UnknownDefinition => "unknown definition",
+            Self::UnsupportedPair => "that tool and strategy have no operation",
+            Self::TooManyProfiles => "the profile library is full",
+            Self::IdsExhausted => "no profile id is left",
+        };
+        f.write_str(text)
+    }
+}
+
+/// The known process labels, matched by value so a new craft-libs variant falls
+/// back to its lower-case debug name instead of failing to compile or panicking.
+const PROCESS_LABELS: &[(Process, &str)] = &[
+    (Process::Laser, "Laser"),
+    (Process::Mill, "Mill"),
+    (Process::Knife, "Knife"),
+    (Process::Pen, "Pen"),
+    (Process::Creaser, "Creaser"),
+    (Process::Punch, "Punch"),
+    (Process::Print, "Print"),
+];
+
+/// The known strategy labels, matched by value for the same fallback rule.
+const STRATEGY_LABELS: &[(Strategy, &str)] = &[
+    (Strategy::Line, "Line"),
+    (Strategy::Fill, "Fill"),
+    (Strategy::Pocket, "Pocket"),
+    (Strategy::Drill, "Drill"),
+    (Strategy::Score, "Score"),
+    (Strategy::KissCut, "Kiss cut"),
+    (Strategy::DieCut, "Die cut"),
+    (Strategy::Perforate, "Perforate"),
+    (Strategy::Guide, "Guide"),
+];
+
+/// The English name of a process.
+pub fn process_label(process: Process) -> String {
+    PROCESS_LABELS
+        .iter()
+        .find(|(known, _)| *known == process)
+        .map(|(_, label)| (*label).to_string())
+        .unwrap_or_else(|| format!("{process:?}").to_lowercase())
+}
+
+/// The English name of a strategy.
+pub fn strategy_label(strategy: Strategy) -> String {
+    STRATEGY_LABELS
+        .iter()
+        .find(|(known, _)| *known == strategy)
+        .map(|(_, label)| (*label).to_string())
+        .unwrap_or_else(|| format!("{strategy:?}").to_lowercase())
+}
+
+/// A tool and strategy pair as one row label, such as `Laser · Fill`.
+pub fn pair_label(process: Process, strategy: Strategy) -> String {
+    format!("{} · {}", process_label(process), strategy_label(strategy))
+}
+
+/// The row label of a definition.
+pub fn definition_label(definition: &Definition) -> String {
+    pair_label(definition.process, definition.strategy)
+}
+
+/// One pair the New profile picker can offer (OUT-07). `defined` distinguishes
+/// reusing a definition ("In use") from creating one for a new pair ("Other").
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SelectablePair {
+    pub process: Process,
+    pub strategy: Strategy,
+    pub kind: OperationKind,
+    pub defined: bool,
+}
+
+/// Declaration order of the process axis, so the picker is stable.
+const PROCESS_ORDER: [Process; 7] = [
+    Process::Laser,
+    Process::Mill,
+    Process::Knife,
+    Process::Pen,
+    Process::Creaser,
+    Process::Punch,
+    Process::Print,
+];
+
+/// Declaration order of the strategy axis, so the picker is stable.
+const STRATEGY_ORDER: [Strategy; 9] = [
+    Strategy::Line,
+    Strategy::Fill,
+    Strategy::Pocket,
+    Strategy::Drill,
+    Strategy::Score,
+    Strategy::KissCut,
+    Strategy::DieCut,
+    Strategy::Perforate,
+    Strategy::Guide,
+];
+
+/// Every pair with a kind, in process-then-strategy declaration order, flagged
+/// when the registry already holds its definition. Pairs without a kind
+/// (Guide) are not offered.
+pub fn selectable_pairs(definitions: &[Definition]) -> Vec<SelectablePair> {
+    let mut pairs = Vec::new();
+    for process in PROCESS_ORDER {
+        for strategy in STRATEGY_ORDER {
+            let Some(kind) = kind_for(process, strategy) else {
+                continue;
+            };
+            pairs.push(SelectablePair {
+                process,
+                strategy,
+                kind,
+                defined: definitions
+                    .iter()
+                    .any(|d| d.process == process && d.strategy == strategy),
+            });
+        }
+    }
+    pairs
+}
+
+/// The colour a new profile of `kind` starts with: the base profile's, else the
+/// muted default.
+pub fn default_profile_color(kind: OperationKind) -> &'static str {
+    BASE_PROFILES
+        .iter()
+        .find(|(_, base, _, _)| *base == kind)
+        .map(|(_, _, _, color)| *color)
+        .unwrap_or("#9aa0a6")
+}
+
+/// Create a profile from an existing definition or an explicitly chosen pair
+/// (OUT-07). An existing definition is reused untouched; a pair creates at most
+/// one definition. Returns the new profile's index. Unknown input and a full
+/// library change nothing.
+pub fn new_profile_from_definition(
+    definitions: &mut Lenient<Definition>,
+    profiles: &mut Lenient<Profile>,
+    choice: DefinitionChoice,
+    color: impl Into<String>,
+) -> Result<usize, NewProfileError> {
+    let (process, strategy) = match choice {
+        DefinitionChoice::Existing(id) => {
+            let Some(definition) = definitions.iter().find(|d| d.id == id) else {
+                return Err(NewProfileError::UnknownDefinition);
+            };
+            (definition.process, definition.strategy)
+        }
+        DefinitionChoice::Pair(process, strategy) => (process, strategy),
+    };
+    let Some(kind) = kind_for(process, strategy) else {
+        return Err(NewProfileError::UnsupportedPair);
+    };
+    if profiles.len() >= MAX_SAVED_PROFILES {
+        return Err(NewProfileError::TooManyProfiles);
+    }
+    let Some(id) = next_profile_id(&profiles.items) else {
+        return Err(NewProfileError::IdsExhausted);
+    };
+    let definition = match choice {
+        DefinitionChoice::Existing(id) => id,
+        DefinitionChoice::Pair(process, strategy) => {
+            ensure_definition(definitions, profiles, process, strategy)
+        }
+    };
+    let name = unique_profile_name(&profiles.items, &pair_label(process, strategy));
+    let index = profiles.items.len();
+    profiles.items.push(Profile {
+        id,
+        definition,
+        name,
+        kind,
+        settings: stencilcraft_doc::OperationSettings::default(),
+        color: color.into(),
+    });
+    Ok(index)
+}
+
+/// A name for a new profile: the operation's own name, or `Name N` when it is
+/// taken. Bounded by the number of profiles, so it always terminates.
 fn unique_profile_name(profiles: &[Profile], desired: &str) -> String {
     if !profiles.iter().any(|p| p.name == desired) {
         return desired.to_owned();
     }
-    for n in 1..=profiles.len().saturating_add(1) {
-        let candidate = format!("Perfil ({n})");
+    for n in 2..=profiles.len().saturating_add(2) {
+        let candidate = format!("{desired} {n}");
         if !profiles.iter().any(|p| p.name == candidate) {
             return candidate;
         }
     }
-    format!("Perfil ({})", profiles.len().saturating_add(2))
+    format!("{desired} {}", profiles.len().saturating_add(2))
 }
 
 /// Whether every number in these settings is finite (T-3-08): a non-finite one
@@ -1002,6 +1202,153 @@ mod tests {
         assert!(errors.is_empty());
         assert!(probe.definitions.is_empty());
         assert_eq!(probe.definitions.unreadable_len(), 1);
+    }
+
+    #[test]
+    fn new_profile_from_existing_definition() {
+        let mut definitions = Lenient::default();
+        let mut profiles = Lenient::default();
+        let definition = ensure_definition(
+            &mut definitions,
+            &mut profiles,
+            Process::Laser,
+            Strategy::Fill,
+        );
+        let definitions_before = definitions.clone();
+
+        let index = new_profile_from_definition(
+            &mut definitions,
+            &mut profiles,
+            DefinitionChoice::Existing(definition),
+            "#123456",
+        )
+        .expect("an existing definition makes a profile");
+
+        assert_eq!(index, 0);
+        assert_eq!(profiles.len(), 1);
+        assert_eq!(profiles[0].definition, definition);
+        assert_eq!(profiles[0].kind, OperationKind::Engrave);
+        assert_eq!(profiles[0].settings, OperationSettings::default());
+        assert_eq!(profiles[0].color, "#123456");
+        assert_eq!(profiles[0].name, "Laser · Fill");
+        let stored = definitions.iter().find(|d| d.id == definition);
+        assert_eq!(
+            stored.map(definition_label).as_deref(),
+            Some("Laser · Fill")
+        );
+        assert_eq!(default_profile_color(OperationKind::Engrave), "#30a46c");
+        assert_eq!(definitions, definitions_before, "no definition is added");
+    }
+
+    #[test]
+    fn new_profile_unknown_definition_errors() {
+        let mut definitions = Lenient::default();
+        let mut profiles = Lenient::default();
+        definitions.push(definition(1, Process::Laser, Strategy::Line));
+        let definitions_before = definitions.clone();
+        let profiles_before = profiles.clone();
+
+        let result = new_profile_from_definition(
+            &mut definitions,
+            &mut profiles,
+            DefinitionChoice::Existing(999),
+            "#000000",
+        );
+
+        assert_eq!(result, Err(NewProfileError::UnknownDefinition));
+        assert_eq!(definitions, definitions_before);
+        assert_eq!(profiles, profiles_before);
+    }
+
+    #[test]
+    fn new_profile_new_pair_creates_one_definition() {
+        let mut definitions = Lenient::default();
+        let mut profiles = Lenient::default();
+        let first = new_profile_from_definition(
+            &mut definitions,
+            &mut profiles,
+            DefinitionChoice::Pair(Process::Laser, Strategy::Fill),
+            "#000000",
+        )
+        .expect("a kinded pair makes a profile");
+        assert_eq!(definitions.len(), 1);
+        let definition = definitions[0].id;
+
+        let second = new_profile_from_definition(
+            &mut definitions,
+            &mut profiles,
+            DefinitionChoice::Pair(Process::Laser, Strategy::Fill),
+            "#000000",
+        )
+        .expect("the same pair is offered again");
+
+        assert_eq!(first, 0);
+        assert_eq!(second, 1);
+        assert_eq!(definitions.len(), 1, "the pair is not duplicated");
+        assert_eq!(profiles[0].definition, definition);
+        assert_eq!(profiles[1].definition, definition);
+    }
+
+    #[test]
+    fn new_profile_names_are_unique() {
+        let mut definitions = Lenient::default();
+        let mut profiles = Lenient::default();
+        let definition = ensure_definition(
+            &mut definitions,
+            &mut profiles,
+            Process::Laser,
+            Strategy::Fill,
+        );
+
+        for _ in 0..3 {
+            new_profile_from_definition(
+                &mut definitions,
+                &mut profiles,
+                DefinitionChoice::Existing(definition),
+                "#000000",
+            )
+            .expect("an existing definition makes a profile");
+        }
+
+        let mut names: Vec<&str> = profiles.iter().map(|p| p.name.as_str()).collect();
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), 3, "three distinct names");
+    }
+
+    #[test]
+    fn selectable_pairs_are_stable() {
+        let pairs = selectable_pairs(&[]);
+        assert_eq!(pairs.len(), 9);
+        assert!(pairs.iter().all(|pair| !pair.defined));
+        assert_eq!(pairs, selectable_pairs(&[]), "same input, same order");
+
+        let order: Vec<(Process, Strategy)> = pairs
+            .iter()
+            .map(|pair| (pair.process, pair.strategy))
+            .collect();
+        assert_eq!(order[0], (Process::Laser, Strategy::Line));
+        assert_eq!(order[1], (Process::Laser, Strategy::Fill));
+        assert_eq!(order[4], (Process::Laser, Strategy::Perforate));
+        assert_eq!(order[5], (Process::Pen, Strategy::Line));
+        assert_eq!(order[8], (Process::Print, Strategy::Line));
+        assert!(
+            pairs
+                .iter()
+                .all(|pair| kind_for(pair.process, pair.strategy) == Some(pair.kind))
+        );
+
+        let defined = [definition(1, Process::Laser, Strategy::Fill)];
+        let pairs = selectable_pairs(&defined);
+        assert_eq!(pairs.len(), 9);
+        assert_eq!(
+            pairs
+                .iter()
+                .filter(|pair| pair.defined)
+                .map(|pair| pair.kind)
+                .collect::<Vec<_>>(),
+            vec![OperationKind::Engrave]
+        );
     }
 
     #[test]
