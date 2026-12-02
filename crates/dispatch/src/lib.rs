@@ -1,4 +1,15 @@
-//! Std-only two-axis dispatch for laser output (RED stub: bodies land in GREEN).
+//! Std-only two-axis dispatch for laser output.
+//!
+//! A [`ToolDriver`] owns one tool: `prepare` writes the machine dialect and power
+//! mode (on/off command, feed, passes, power scaling) for one operation's
+//! resolved block, and `strategy` exposes the [`StrategyEmit`] bodies that tool
+//! supports. `emit` then writes the strokes. The host owns the block and sink
+//! types; this crate has no dependency and performs no I/O.
+//!
+//! Registering another strategy on a tool changes the outcome of no other
+//! (tool, strategy) pair: drivers are held in registration order and lookup is a
+//! linear scan (OUT-06). Phase 6 adds a Fill body or a Raster strategy by
+//! registering one more [`StrategyEmit`], without touching the others.
 
 use std::fmt;
 
@@ -87,23 +98,47 @@ where
     T: Copy + PartialEq + fmt::Debug,
     S: Copy + fmt::Debug,
 {
-    /// Add a driver.
+    /// Add a driver; a second driver for the same tool is [`DispatchError::DuplicateTool`].
     pub fn register<D>(&mut self, driver: D) -> Result<(), DispatchError>
     where
         D: ToolDriver<T, S, B, W> + 'static,
     {
+        if self
+            .drivers
+            .iter()
+            .any(|existing| existing.tool() == driver.tool())
+        {
+            return Err(DispatchError::DuplicateTool);
+        }
         self.drivers.push(Box::new(driver));
         Ok(())
     }
 
-    /// Run one (tool, strategy) pair.
+    /// Run one (tool, strategy) pair: prepare the tool, then emit the strategy.
+    ///
+    /// A missing tool, missing driver or unsupported strategy is an explicit
+    /// [`Outcome::Skipped`]; nothing is emitted for it.
     pub fn run(
         &self,
-        _tool: Option<T>,
-        _strategy: S,
-        _block: &B,
-        _sink: &mut W,
+        tool: Option<T>,
+        strategy: S,
+        block: &B,
+        sink: &mut W,
     ) -> Result<Outcome, DispatchError> {
+        let Some(tool) = tool else {
+            return Ok(Outcome::Skipped(SkipReason::NoTool));
+        };
+        let Some(driver) = self.drivers.iter().find(|driver| driver.tool() == tool) else {
+            return Ok(Outcome::Skipped(SkipReason::NoDriver(format!("{tool:?}"))));
+        };
+        let Some(body) = driver.strategy(strategy) else {
+            return Ok(Outcome::Skipped(SkipReason::Unsupported(
+                format!("{tool:?}"),
+                format!("{strategy:?}"),
+            )));
+        };
+        driver.prepare(block, sink)?;
+        body.emit(block, sink)?;
         Ok(Outcome::Emitted)
     }
 }
