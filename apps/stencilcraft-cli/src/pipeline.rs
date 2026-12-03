@@ -60,6 +60,13 @@ pub enum PipelineError {
 /// 2. if `tiling` is Some, produce per-sheet documents and export each one;
 /// 3. otherwise export the single document.
 ///
+/// The lines to print plus any warnings the exporter raised (skipped operations, clamped passes).
+#[derive(Debug, Clone, PartialEq)]
+pub struct PipelineOutput {
+    pub lines: Vec<String>,
+    pub warnings: Vec<String>,
+}
+
 /// Returns human-readable one-line reports, one per exported file.
 pub fn run_pipeline(
     doc: &Document,
@@ -69,7 +76,7 @@ pub fn run_pipeline(
     export_base: &str,
     gcode: &GcodeSettings,
     dpi: f64,
-) -> Result<Vec<String>, PipelineError> {
+) -> Result<PipelineOutput, PipelineError> {
     let compensated = match kerf_mm {
         Some(k) => {
             let mut with_setting = doc.clone();
@@ -84,11 +91,14 @@ pub fn run_pipeline(
     let working = compensated.as_ref().unwrap_or(doc);
 
     let Some(tiling) = tiling else {
-        render(working, export_base, gcode, dpi)?;
-        return Ok(vec![format!(
-            "exported: {export_base} (kerf {:.3} mm)",
-            working.kerf.width_mm
-        )]);
+        let warnings = render(working, export_base, gcode, dpi)?;
+        return Ok(PipelineOutput {
+            lines: vec![format!(
+                "exported: {export_base} (kerf {:.3} mm)",
+                working.kerf.width_mm
+            )],
+            warnings,
+        });
     };
 
     let options = stencilcraft_tiling::SheetOptions {
@@ -120,7 +130,10 @@ pub fn run_pipeline(
         working.kerf.width_mm,
         tiling.overlap
     ));
-    Ok(reports)
+    Ok(PipelineOutput {
+        lines: reports,
+        warnings: Vec::new(),
+    })
 }
 
 fn render(
@@ -128,35 +141,42 @@ fn render(
     path: &str,
     gcode: &GcodeSettings,
     dpi: f64,
-) -> Result<(), PipelineError> {
+) -> Result<Vec<String>, PipelineError> {
     let (kind, final_name) = ExportKind::from_filename(path);
     let user = |e: &dyn std::fmt::Display| PipelineError::User(e.to_string());
-    let text = match kind {
-        ExportKind::Pdf => {
-            stencilcraft_import::write_document(doc, "pdf", dpi).map_err(|e| user(&e))?
+    let (text, warnings) = match kind {
+        ExportKind::Pdf => (
+            stencilcraft_import::write_document(doc, "pdf", dpi).map_err(|e| user(&e))?,
+            Vec::new(),
+        ),
+        ExportKind::Png => (
+            stencilcraft_import::write_document(doc, "png", dpi).map_err(|e| user(&e))?,
+            Vec::new(),
+        ),
+        ExportKind::Jpeg => (
+            stencilcraft_import::write_document(doc, "jpg", dpi).map_err(|e| user(&e))?,
+            Vec::new(),
+        ),
+        ExportKind::Svg => (
+            stencilcraft_import::write_document(doc, "svg", dpi).map_err(|e| user(&e))?,
+            Vec::new(),
+        ),
+        ExportKind::Svgz => (
+            stencilcraft_import::write_document(doc, "svgz", dpi).map_err(|e| user(&e))?,
+            Vec::new(),
+        ),
+        ExportKind::Dxf => (
+            stencilcraft_import::write_document(doc, "dxf", dpi).map_err(|e| user(&e))?,
+            Vec::new(),
+        ),
+        ExportKind::Gcode => {
+            let report = stencilcraft_gcode::export_report(doc, gcode).map_err(|e| user(&e))?;
+            (report.text.into_bytes(), report.warnings)
         }
-        ExportKind::Png => {
-            stencilcraft_import::write_document(doc, "png", dpi).map_err(|e| user(&e))?
-        }
-        ExportKind::Jpeg => {
-            stencilcraft_import::write_document(doc, "jpg", dpi).map_err(|e| user(&e))?
-        }
-        ExportKind::Svg => {
-            stencilcraft_import::write_document(doc, "svg", dpi).map_err(|e| user(&e))?
-        }
-        ExportKind::Svgz => {
-            stencilcraft_import::write_document(doc, "svgz", dpi).map_err(|e| user(&e))?
-        }
-        ExportKind::Dxf => {
-            stencilcraft_import::write_document(doc, "dxf", dpi).map_err(|e| user(&e))?
-        }
-        ExportKind::Gcode => stencilcraft_gcode::export(doc, gcode)
-            .map_err(|e| user(&e))?
-            .into_bytes(),
     };
     std::fs::write(&final_name, text)
         .map_err(|e| PipelineError::User(format!("{final_name}: {e}")))?;
-    Ok(())
+    Ok(warnings)
 }
 
 /// Parse `400x600` (mm, case-insensitive x).
@@ -219,7 +239,8 @@ mod tests {
             96.0,
         )
         .unwrap();
-        assert_eq!(report.len(), 1);
+        assert_eq!(report.lines.len(), 1);
+        assert!(report.warnings.is_empty());
         let svg_name = ExportKind::from_filename(&out).1;
         let text = std::fs::read_to_string(&svg_name).unwrap();
         assert!(text.contains("stencilcraft-cut"));
@@ -250,7 +271,7 @@ mod tests {
         .unwrap();
         // The diagonal misses the top-left sheet, which is not exported: 3 tiles
         // plus the summary line.
-        assert_eq!(reports.len(), 4);
+        assert_eq!(reports.lines.len(), 4);
         assert!(
             std::fs::read_to_string(format!("{}-00.svg", tiling.prefix))
                 .unwrap()

@@ -241,7 +241,7 @@ pub fn execute(req: RunRequest) -> Result<(), String> {
         let effect = engine.run(command).map_err(|e| format!("--command: {e}"))?;
         println!("{}", serde_json::to_string(&effect).unwrap_or_default());
     }
-    let reports = pipeline::run_pipeline(
+    let output = pipeline::run_pipeline(
         &engine.doc,
         req.kerf_mm,
         &req.kerf_options,
@@ -251,10 +251,20 @@ pub fn execute(req: RunRequest) -> Result<(), String> {
         req.dpi,
     )
     .map_err(|e| e.to_string())?;
-    for r in reports {
+    for r in output.lines {
         println!("{r}");
     }
+    for warning in output.warnings {
+        eprintln!("warning: {}", sanitize_warning(&warning));
+    }
     Ok(())
+}
+
+/// Replace control characters so a hostile operation name cannot drive the terminal.
+fn sanitize_warning(text: &str) -> String {
+    text.chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect()
 }
 
 #[cfg(test)]
