@@ -55,7 +55,14 @@ clean-room posture for studying Silhouette Studio and Cricut Design Space.
    ramp, and the `M4`/`M3` laser-mode switch are settable (`--feed`, `--power`,
    `--engrave-power`, `--passes`, `--ramp`, `--laser-mode`, and the same knobs on
    `export.gcode`); rapids are always emitted with the beam off, and closed contours
-   return to their start point. Missing: a material/machine preset table (the right
+   return to their start point. Per-operation power, speed and passes override those
+   export defaults when set (zero power or speed, and passes equal to 1, mean not set;
+   an operation set to passes 1 cannot override an explicit passes of 3). Under ADR 0003
+   policy 2A, operations whose tool has no G-code driver (Score on a creaser, Draw on a
+   pen, Punch, PrintThenCut) are skipped with one warning each and never burned as laser
+   passes; Fill, Perforate, KissCut and DieCut emit today's contour until their strategies
+   exist; passes above 10 are clamped with a warning. Profiles are GUI-only (no
+   control-channel or MCP method), a gap against AGENTS rule 14. Missing: a material/machine preset table (the right
    numbers for a diode on 3 mm ply are the operator's, not a guess), separate
    first/last-pass settings, Z-based knife/plotter mode with per-pass depth, lead-in
    and lead-out, and corner power compensation on acceleration-limited machines.

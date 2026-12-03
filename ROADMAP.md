@@ -151,6 +151,14 @@ Completed items should be marked here only when behavior is usable end-to-end.
   read as R, G, B (craft-libs#3745); the 2026-11-03 B, G, R reading came from a VM capture
   that swapped red and blue, and the colour sample is renamed to its real colours
   (`rect-1in-line-1b7cb8-fill-23a954`). Measured: `cargo xtask ci`.
+- 2026-12-03 — Production operations: G-code export emits each operation's own power, feed
+  and pass count in document order through a two-axis dispatch registry. Under ADR 0003
+  policy 2A, tools without a G-code driver (Score, Draw, Punch, PrintThenCut) are skipped
+  with one warning instead of being burned as laser passes; passes above 10 clamp with a
+  warning; an operation set to passes 1 cannot override an explicit passes of 3. The CLI and
+  MCP surface the warnings (MCP returns `warnings`), the desktop shows them on the status
+  line, and desktop/CLI/MCP are pinned to byte-identical output by an e2e parity test.
+  Profiles remain GUI-only.
 - 2026-11-30 — UI structure: the Geometry, Operations and Profiles UI code moved out of
   `apps/stencilcraft/src/main.rs` into feature modules (`rows`, `operation_actions`, `bulk`,
   `geometry_panel`, `operations_panel`, `profiles_panel`, `operation_popovers`,
