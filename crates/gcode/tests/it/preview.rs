@@ -1,0 +1,150 @@
+//! The preview parser pins the dialect the writer emits (OUT-01, OUT-02, OUT-06).
+
+use stencilcraft_gcode::preview::{PreviewError, PreviewStatus, parse};
+
+#[test]
+fn parses_the_default_golden_into_two_operations() -> Result<(), Box<dyn std::error::Error>> {
+    let preview = parse(super::GOLDEN_DEFAULT)?;
+    assert_eq!(preview.operations.len(), 2);
+
+    let cut = &preview.operations[0];
+    assert_eq!(cut.name, "cut");
+    assert_eq!(cut.kind, "cut");
+    assert_eq!(cut.status, PreviewStatus::Emitted);
+    assert_eq!(cut.power, Some(500));
+    assert_eq!(cut.feed, Some(1000.0));
+    assert_eq!(cut.passes, Some(1));
+    assert_eq!(cut.paths.len(), 1);
+    assert_eq!(
+        (cut.paths[0].points[0].x, cut.paths[0].points[0].y),
+        (0.0, 0.0)
+    );
+    assert_eq!(
+        (cut.paths[0].points[1].x, cut.paths[0].points[1].y),
+        (10.0, 0.0)
+    );
+    assert!(!cut.paths[0].closed);
+
+    let engrave = &preview.operations[1];
+    assert_eq!(engrave.name, "engrave");
+    assert_eq!(engrave.kind, "engrave");
+    assert_eq!(engrave.status, PreviewStatus::Emitted);
+    assert_eq!(engrave.power, Some(500));
+    assert_eq!(engrave.feed, Some(1000.0));
+    assert_eq!(engrave.paths.len(), 1);
+    Ok(())
+}
+
+#[test]
+fn collapses_the_skip_pair_and_marks_hidden() -> Result<(), Box<dyn std::error::Error>> {
+    let text = "\
+; operation score (score)
+; operation score (score) skipped: no G-code driver for tool Creaser
+; operation hidden (cut)
+; (operation hidden, skipped)
+";
+    let preview = parse(text)?;
+    assert_eq!(preview.operations.len(), 2);
+
+    let score = &preview.operations[0];
+    assert_eq!(
+        score.status,
+        PreviewStatus::Skipped("no G-code driver for tool Creaser".to_string())
+    );
+    assert!(score.paths.is_empty());
+    assert_eq!(score.power, None);
+    assert_eq!(score.feed, None);
+    assert_eq!(score.passes, None);
+
+    let hidden = &preview.operations[1];
+    assert_eq!(hidden.status, PreviewStatus::Skipped("hidden".to_string()));
+    assert!(hidden.paths.is_empty());
+    Ok(())
+}
+
+#[test]
+fn reads_passes_and_marks_closed_paths() -> Result<(), Box<dyn std::error::Error>> {
+    let text = "\
+; operation cut (cut)
+; 400 power, 3 passes
+G0 X0 Y0
+M3 S133 ; pass 1 of 3
+G1 X10 Y0
+G1 X10 Y10
+G1 X0 Y10
+G1 X0 Y0
+M5
+";
+    let preview = parse(text)?;
+    let op = &preview.operations[0];
+    assert_eq!(op.passes, Some(3));
+    assert_eq!(op.paths.len(), 1);
+    assert!(op.paths[0].closed);
+    assert_eq!(op.paths[0].points.len(), 5);
+    Ok(())
+}
+
+#[test]
+fn rejects_arcs_modes_and_bad_numbers() {
+    assert!(matches!(
+        parse("; operation cut (cut)\nG2 X0 Y0\n"),
+        Err(PreviewError::UnsupportedArc { line: 2 })
+    ));
+    assert!(matches!(
+        parse("; operation cut (cut)\nG20\n"),
+        Err(PreviewError::UnsupportedMode { line: 2, .. })
+    ));
+    assert!(matches!(
+        parse("; operation cut (cut)\nG91\n"),
+        Err(PreviewError::UnsupportedMode { line: 2, .. })
+    ));
+    assert!(matches!(
+        parse("; operation cut (cut)\nG1 XNaN Y0\n"),
+        Err(PreviewError::BadNumber { line: 2, .. })
+    ));
+    assert!(matches!(
+        parse("G1 X1 Y1\n"),
+        Err(PreviewError::MissingOperation { line: 1 })
+    ));
+}
+
+#[test]
+fn ignores_unknown_commands() -> Result<(), Box<dyn std::error::Error>> {
+    let preview = parse("; operation cut (cut)\nG4 P0\nM8\nG0 X1 Y1\nG1 X2 Y2\n")?;
+    assert_eq!(preview.operations.len(), 1);
+    assert_eq!(preview.operations[0].paths.len(), 1);
+    Ok(())
+}
+
+#[test]
+fn summary_names_status_and_settings() -> Result<(), Box<dyn std::error::Error>> {
+    let text = "\
+; operation cut (cut)
+G0 X0 Y0
+M4 S500
+G1 X10 Y0 F1000
+M5
+; operation score (score)
+; operation score (score) skipped: no G-code driver for tool Creaser
+";
+    let preview = parse(text)?;
+    let summary = preview.summary();
+    assert_eq!(summary.len(), 2);
+    assert!(summary[0].starts_with("preview: "));
+    assert!(summary[0].contains("cut (cut) emitted"));
+    assert!(summary[0].contains("power 500"));
+    assert!(summary[0].contains("feed 1000"));
+    assert!(summary[0].contains("passes 1"));
+    assert!(summary[0].contains("paths 1"));
+    assert!(summary[1].contains("score (score) skipped: no G-code driver for tool Creaser"));
+    assert!(summary[1].contains("paths 0"));
+    Ok(())
+}
+
+#[test]
+fn parser_preserves_control_characters_for_the_cli_to_sanitize()
+-> Result<(), Box<dyn std::error::Error>> {
+    let preview = parse("; operation bad\u{1b}name (cut)\nG0 X0 Y0\nG1 X1 Y1\n")?;
+    assert!(preview.summary()[0].contains('\u{1b}'));
+    Ok(())
+}

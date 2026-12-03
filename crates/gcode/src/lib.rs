@@ -1,6 +1,7 @@
 //! StencilCraft G-code job policy mapped onto the shared Craft-Libs G-code writer.
 
 pub mod laser;
+pub mod preview;
 
 pub use stencilcraft_dispatch::SkipReason;
 use stencilcraft_dispatch::{Outcome, Registry};

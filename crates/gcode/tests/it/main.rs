@@ -5,6 +5,7 @@ use stencilcraft_doc::{Document, Operation, OperationKind, OperationSettings};
 use stencilcraft_gcode::{GcodeSettings, LaserMode, MAX_PASSES, export, export_report};
 
 mod hostile;
+mod preview;
 mod roundtrip;
 
 fn doc_with_layers() -> Document {
