@@ -1375,6 +1375,25 @@ fn parse_cli_args(args: &[std::ffi::OsString], nightly: bool) -> Result<CliActio
     })
 }
 
+/// Export the document as G-code with the desktop's default settings, returning the text and
+/// any warnings (skipped operations, clamped passes). The single desktop call site, so a change
+/// of the desktop's hard-coded settings fails the pinning test.
+fn export_gcode_text(
+    doc: &stencilcraft_doc::Document,
+) -> Result<stencilcraft_gcode::GcodeReport, stencilcraft_gcode::GcodeError> {
+    stencilcraft_gcode::export_report(doc, &stencilcraft_gcode::GcodeSettings::default())
+}
+
+/// The status line for a successful export: the base message plus a warning count and the first
+/// warning when there are any (English only, AGENTS 16).
+fn export_status(base: &str, warnings: &[String]) -> String {
+    match warnings {
+        [] => base.to_string(),
+        [first] => format!("{base} (1 warning: {first})"),
+        [first, ..] => format!("{base} ({} warnings; first: {first})", warnings.len()),
+    }
+}
+
 fn main() -> Result<(), String> {
     let argv: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
     // Plain `--version` or `--help` are answered before logging, root validation, or any window.
@@ -4800,15 +4819,15 @@ impl StencilApp {
                     .set_file_name("export.gcode")
                     .save_file()
                 {
-                    match stencilcraft_gcode::export(
-                        &self.engine.doc,
-                        &stencilcraft_gcode::GcodeSettings::default(),
-                    ) {
-                        Ok(gcode) => {
-                            if let Err(e) = std::fs::write(&path, gcode) {
+                    match export_gcode_text(&self.engine.doc) {
+                        Ok(report) => {
+                            if let Err(e) = std::fs::write(&path, report.text) {
                                 self.status = format!("export failed: {e}");
                             } else {
-                                self.status = format!("exported G-code to {}", path.display());
+                                self.status = export_status(
+                                    &format!("exported G-code to {}", path.display()),
+                                    &report.warnings,
+                                );
                             }
                         }
                         Err(e) => self.status = format!("G-code export error: {e}"),
@@ -8615,6 +8634,46 @@ impl eframe::App for StencilApp {
 mod tests {
     use super::*;
     use craft_behavior::dock::{Action, DockPlacement};
+
+    #[test]
+    fn desktop_gcode_helper_is_pinned_to_default_settings() {
+        let mut doc = stencilcraft_doc::Document::default();
+        let mut path = kurbo::BezPath::new();
+        path.move_to(kurbo::Point::new(0.0, 0.0));
+        path.line_to(kurbo::Point::new(10.0, 0.0));
+        let id = doc.push_shape(0, path).unwrap().id;
+        doc.operations.push(stencilcraft_doc::Operation {
+            id: 1,
+            name: "cut".to_string(),
+            kind: stencilcraft_doc::OperationKind::Cut,
+            settings: Default::default(),
+            color: None,
+            visible: true,
+            locked: false,
+            members: vec![id],
+            icon: None,
+        });
+        let report = export_gcode_text(&doc).unwrap();
+        let expected =
+            stencilcraft_gcode::export_report(&doc, &stencilcraft_gcode::GcodeSettings::default())
+                .unwrap();
+        assert_eq!(report.text, expected.text);
+        assert_eq!(report.warnings, expected.warnings);
+    }
+
+    #[test]
+    fn export_status_reports_zero_one_and_many_warnings() {
+        assert_eq!(export_status("exported", &[]), "exported");
+        assert_eq!(
+            export_status("exported", &["a".to_string()]),
+            "exported (1 warning: a)"
+        );
+        let many = vec!["a".to_string(), "b".to_string()];
+        assert_eq!(
+            export_status("exported", &many),
+            "exported (2 warnings; first: a)"
+        );
+    }
 
     #[test]
     fn mats_follow_machine_capabilities() {
