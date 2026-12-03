@@ -165,6 +165,16 @@ impl StencilApp {
             }
             GcodePreviewState::Ready { report, preview } => {
                 let rows = legend_rows(&self.engine.doc, preview, |op| self.operation_colour(op));
+                let paths: usize = preview.operations.iter().map(|op| op.paths.len()).sum();
+                let _ = Text::new(format!("{} operations · {paths} paths", rows.len()))
+                    .role(TypeRole::Label)
+                    .show(ui);
+                let hint = if paths == 0 {
+                    "No emitted paths."
+                } else {
+                    "The canvas halo marks the emitted cut paths."
+                };
+                let _ = Text::new(i18n::t(hint)).show(ui);
                 for row in &rows {
                     draw_legend_row(ui, row);
                 }
@@ -348,6 +358,31 @@ mod tests {
         cache.refresh(1, &settings, &doc, 0.0);
         cache.refresh(1, &settings, &doc, 0.2);
         assert!(matches!(cache.state(), GcodePreviewState::Error(_)));
+    }
+
+    #[test]
+    fn starter_document_produces_paths_for_every_operation() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../examples/starter.stencilcraft"
+        );
+        let doc = stencilcraft_doc::load_from(path).expect("starter document");
+        let settings = GcodeSettings::default();
+        let mut cache = GcodePreviewCache::default();
+        cache.refresh(0, &settings, &doc, 0.0);
+        cache.refresh(0, &settings, &doc, 0.2);
+        let (_, preview) = cache.ready().expect("the starter document previews");
+        let emitted = doc
+            .operations
+            .iter()
+            .filter(|op| !op.kind.is_guide())
+            .count();
+        assert_eq!(preview.operations.len(), emitted);
+        assert!(
+            preview.operations.iter().all(|op| !op.paths.is_empty()),
+            "every starter operation emits at least one path: {:?}",
+            preview.operations
+        );
     }
 
     #[test]
