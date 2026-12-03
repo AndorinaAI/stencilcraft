@@ -4,6 +4,8 @@ use kurbo::{BezPath, Point};
 use stencilcraft_doc::{Document, Operation, OperationKind, OperationSettings};
 use stencilcraft_gcode::{GcodeSettings, LaserMode, MAX_PASSES, export, export_report};
 
+mod roundtrip;
+
 fn doc_with_layers() -> Document {
     let mut doc = Document::default();
     doc.layers.push(stencilcraft_doc::Layer::new("main"));
