@@ -396,7 +396,7 @@ impl StencilApp {
                 )
                 .is_some(),
             });
-            let mut detail = op.kind_name().to_string();
+            let mut detail = crate::operations::emission_label(op.kind);
             if let Some(n) = layers::pass_number(doc, index) {
                 detail = format!("Pass {n} · {detail}");
             }

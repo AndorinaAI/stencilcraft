@@ -199,3 +199,26 @@ fn strategy_error_propagates_without_finishing_the_sink() -> Result<(), Dispatch
     assert_eq!(sink, ["prepare:Laser"]);
     Ok(())
 }
+
+#[test]
+fn supports_matches_run_without_emitting() -> Result<(), DispatchError> {
+    let registry = registry(&[Strategy::Line, Strategy::Fill])?;
+
+    assert_eq!(registry.supports(Some(Tool::Laser), Strategy::Line), Ok(()));
+    assert_eq!(
+        registry.supports(Some(Tool::Creaser), Strategy::Score),
+        Err(SkipReason::NoDriver(format!("{:?}", Tool::Creaser)))
+    );
+    assert_eq!(
+        registry.supports(Some(Tool::Laser), Strategy::Perforate),
+        Err(SkipReason::Unsupported(
+            format!("{:?}", Tool::Laser),
+            format!("{:?}", Strategy::Perforate),
+        ))
+    );
+    assert_eq!(
+        registry.supports(None, Strategy::Line),
+        Err(SkipReason::NoTool)
+    );
+    Ok(())
+}

@@ -2,8 +2,9 @@
 
 pub mod laser;
 
-use stencilcraft_dispatch::{Outcome, Registry, SkipReason};
-use stencilcraft_doc::{Document, Process, Strategy};
+pub use stencilcraft_dispatch::SkipReason;
+use stencilcraft_dispatch::{Outcome, Registry};
+use stencilcraft_doc::{Document, OperationKind, Process, Strategy};
 
 use laser::Sink;
 
@@ -90,6 +91,14 @@ pub fn default_registry<'a, 'w>() -> Registry<Process, Strategy, laser::Block<'a
     // The Laser driver serves one tool; registration cannot fail for a fresh registry.
     let _ = registry.register(laser::Laser);
     registry
+}
+
+/// Whether the default registry emits an operation of `kind`, or why it does not.
+///
+/// This is the same registry [`export_report`] uses, so the UI can name an
+/// operation's tool without duplicating the driver policy (ADR 0003 decision 2A).
+pub fn support(kind: OperationKind) -> Result<(), SkipReason> {
+    default_registry().supports(kind.process(), kind.strategy())
 }
 
 /// Serialise a document to G-code, returning the program and its warnings.

@@ -427,6 +427,32 @@ pub fn pair_label(process: Process, strategy: Strategy) -> String {
     format!("{} · {}", process_label(process), strategy_label(strategy))
 }
 
+/// The English display name of an operation kind.
+pub fn kind_label(kind: OperationKind) -> String {
+    match kind {
+        OperationKind::Cut => "Cut".to_string(),
+        OperationKind::KissCut => "Kiss cut".to_string(),
+        OperationKind::DieCut => "Die cut".to_string(),
+        OperationKind::Draw => "Draw".to_string(),
+        OperationKind::Score => "Score".to_string(),
+        OperationKind::Engrave => "Engrave".to_string(),
+        OperationKind::Perforate => "Perforate".to_string(),
+        OperationKind::PrintThenCut => "Print then cut".to_string(),
+        OperationKind::Punch => "Punch".to_string(),
+        OperationKind::Guide => "Guide".to_string(),
+    }
+}
+
+/// The tool an operation runs on, as the Operations row and the preview legend
+/// show it: `Laser (Line)` for laser kinds, the kind label alone (`Score`) for
+/// kinds without a G-code driver.
+pub fn emission_label(kind: OperationKind) -> String {
+    match kind.process() {
+        Some(Process::Laser) => format!("Laser ({})", strategy_label(kind.strategy())),
+        _ => kind_label(kind),
+    }
+}
+
 /// The row label of a definition.
 pub fn definition_label(definition: &Definition) -> String {
     pair_label(definition.process, definition.strategy)
@@ -1364,5 +1390,27 @@ mod tests {
         let (probe, _errors) = craft_settings::document::deserialize_sections::<LenientProbe>(&doc);
         assert_eq!(probe.definitions.len(), MAX_SAVED_PROFILES);
         assert_eq!(probe.definitions.ignored(), 3);
+    }
+
+    #[test]
+    fn emission_label_names_the_laser_tool_and_its_strategy() {
+        assert_eq!(emission_label(OperationKind::Cut), "Laser (Line)");
+        assert_eq!(emission_label(OperationKind::Engrave), "Laser (Fill)");
+        assert_eq!(emission_label(OperationKind::KissCut), "Laser (Kiss cut)");
+        assert_eq!(
+            emission_label(OperationKind::Perforate),
+            "Laser (Perforate)"
+        );
+    }
+
+    #[test]
+    fn emission_label_uses_the_kind_alone_for_driverless_tools() {
+        assert_eq!(emission_label(OperationKind::Score), "Score");
+        assert_eq!(emission_label(OperationKind::Draw), "Draw");
+        assert_eq!(emission_label(OperationKind::Punch), "Punch");
+        assert_eq!(
+            emission_label(OperationKind::PrintThenCut),
+            "Print then cut"
+        );
     }
 }

@@ -73,6 +73,9 @@ impl fmt::Display for DispatchError {
 
 impl std::error::Error for DispatchError {}
 
+/// A driver and one of its strategy bodies, borrowed from the registry.
+type Resolved<'a, T, S, B, W> = (&'a dyn ToolDriver<T, S, B, W>, &'a dyn StrategyEmit<B, W>);
+
 /// Drivers in registration order; deterministic, no hashing.
 pub struct Registry<T, S, B, W> {
     drivers: Vec<Box<dyn ToolDriver<T, S, B, W>>>,
@@ -114,6 +117,38 @@ where
         Ok(())
     }
 
+    /// The driver and strategy body for a pair, or why there is none.
+    ///
+    /// The lookup is shared by [`Registry::supports`] and [`Registry::run`], so a
+    /// UI badge cannot disagree with what the exporter does.
+    fn resolve(
+        &self,
+        tool: Option<T>,
+        strategy: S,
+    ) -> Result<Resolved<'_, T, S, B, W>, SkipReason> {
+        let Some(tool) = tool else {
+            return Err(SkipReason::NoTool);
+        };
+        let Some(driver) = self.drivers.iter().find(|driver| driver.tool() == tool) else {
+            return Err(SkipReason::NoDriver(format!("{tool:?}")));
+        };
+        let Some(body) = driver.strategy(strategy) else {
+            return Err(SkipReason::Unsupported(
+                format!("{tool:?}"),
+                format!("{strategy:?}"),
+            ));
+        };
+        Ok((driver.as_ref(), body))
+    }
+
+    /// Whether a driver and a strategy exist for a pair, without emitting.
+    ///
+    /// Same lookup as [`Registry::run`]: a missing tool, missing driver or
+    /// unsupported strategy is an explicit [`SkipReason`].
+    pub fn supports(&self, tool: Option<T>, strategy: S) -> Result<(), SkipReason> {
+        self.resolve(tool, strategy).map(|_| ())
+    }
+
     /// Run one (tool, strategy) pair: prepare the tool, then emit the strategy.
     ///
     /// A missing tool, missing driver or unsupported strategy is an explicit
@@ -125,17 +160,9 @@ where
         block: &B,
         sink: &mut W,
     ) -> Result<Outcome, DispatchError> {
-        let Some(tool) = tool else {
-            return Ok(Outcome::Skipped(SkipReason::NoTool));
-        };
-        let Some(driver) = self.drivers.iter().find(|driver| driver.tool() == tool) else {
-            return Ok(Outcome::Skipped(SkipReason::NoDriver(format!("{tool:?}"))));
-        };
-        let Some(body) = driver.strategy(strategy) else {
-            return Ok(Outcome::Skipped(SkipReason::Unsupported(
-                format!("{tool:?}"),
-                format!("{strategy:?}"),
-            )));
+        let (driver, body) = match self.resolve(tool, strategy) {
+            Ok(found) => found,
+            Err(reason) => return Ok(Outcome::Skipped(reason)),
         };
         driver.prepare(block, sink)?;
         body.emit(block, sink)?;

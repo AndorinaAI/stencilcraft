@@ -434,3 +434,43 @@ fn passes_above_max_clamp_and_tiny_speed_errors() -> Result<(), Box<dyn std::err
     assert!(err.to_string().contains("tiny"), "{err}");
     Ok(())
 }
+
+#[test]
+fn support_agrees_with_export_report_for_every_kind() -> Result<(), Box<dyn std::error::Error>> {
+    let kinds = [
+        OperationKind::Cut,
+        OperationKind::KissCut,
+        OperationKind::DieCut,
+        OperationKind::Engrave,
+        OperationKind::Perforate,
+        OperationKind::Score,
+        OperationKind::Draw,
+        OperationKind::Punch,
+        OperationKind::PrintThenCut,
+    ];
+    let mut doc = doc_with_layers();
+    let shape = push_line(&mut doc, 0.0, 0.0, 10.0, 0.0);
+    for (index, kind) in kinds.into_iter().enumerate() {
+        doc.operations.push(op(
+            index as u64 + 1,
+            &format!("kind{index}"),
+            kind,
+            vec![shape],
+        ));
+    }
+
+    let report = export_report(&doc, &GcodeSettings::default())?;
+    for (index, kind) in kinds.into_iter().enumerate() {
+        let name = format!("kind{index}");
+        let warned = report
+            .warnings
+            .iter()
+            .any(|warning| warning.contains(&name));
+        assert_eq!(
+            stencilcraft_gcode::support(kind).is_err(),
+            warned,
+            "{kind:?}: support and export warning disagree"
+        );
+    }
+    Ok(())
+}
