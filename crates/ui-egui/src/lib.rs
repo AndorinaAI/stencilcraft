@@ -1953,15 +1953,14 @@ pub struct GcodePreviewPath {
     pub closed: bool,
 }
 
-/// Paint the parsed G-code preview over the document: a translucent halo under each
-/// emitted path, then the operation-coloured line.
+/// Paint the parsed G-code preview over the document: one solid operation-coloured
+/// line per emitted path.
 ///
-/// The halo separates the preview from the document outline, which retraces the same
-/// geometry for line strategies. A path with fewer than two points draws nothing. Colour
-/// is a secondary signal; the preview panel carries the matching text row.
+/// The document is dimmed by a scrim before this runs, so the preview reads against it
+/// without a halo. A path with fewer than two points draws nothing. Colour is a secondary
+/// signal; the preview panel carries the matching text row.
 pub fn paint_gcode_preview(painter: &egui::Painter, view: &View, paths: &[GcodePreviewPath]) {
     let width = 1.5_f32.max(0.4 * view.zoom);
-    let halo_width = width * 4.0;
     for path in paths {
         if path.points.len() < 2 {
             continue;
@@ -1971,18 +1970,6 @@ pub fn paint_gcode_preview(painter: &egui::Painter, view: &View, paths: &[GcodeP
             .iter()
             .map(|point| view.world_to_screen(*point))
             .collect();
-        let halo = egui::Color32::from_rgba_unmultiplied(
-            path.colour.r(),
-            path.colour.g(),
-            path.colour.b(),
-            70,
-        );
-        let halo_shape = if path.closed {
-            egui::Shape::closed_line(points.clone(), (halo_width, halo))
-        } else {
-            egui::Shape::line(points.clone(), (halo_width, halo))
-        };
-        painter.add(halo_shape);
         let shape = if path.closed {
             egui::Shape::closed_line(points, (width, path.colour))
         } else {
@@ -2709,26 +2696,16 @@ mod tests {
             .collect();
         assert_eq!(
             paths.len(),
-            2,
-            "one halo and one line for the path with two points"
+            1,
+            "one solid line for the path with two points"
         );
-        let (halo, line) = if paths[0].stroke.width > paths[1].stroke.width {
-            (paths[0], paths[1])
-        } else {
-            (paths[1], paths[0])
-        };
+        let line = paths[0];
         assert_eq!(line.points.len(), 2);
         assert_eq!(
             line.stroke.color,
             egui::epaint::ColorMode::Solid(colour),
             "the line takes the supplied operation colour"
         );
-        assert!(halo.stroke.width > line.stroke.width);
-        let egui::epaint::ColorMode::Solid(halo_colour) = halo.stroke.color else {
-            panic!("the halo is a solid translucent colour");
-        };
-        assert!(halo_colour.a() < 255, "the halo is translucent");
-        assert!(halo_colour.a() > 0);
     }
 
     #[test]

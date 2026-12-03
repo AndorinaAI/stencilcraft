@@ -241,6 +241,9 @@ pub struct UserPrefs {
     /// The profile-model version written by the last save; 0 means legacy.
     #[serde(default)]
     pub profiles_version: u32,
+    /// How strongly the canvas dims behind the G-code preview (0 = no dim, 0.7 = the
+    /// slider's maximum).
+    pub gcode_preview_dim: f32,
 }
 
 /// The current profile-model version (OUT-07: profiles carry definition ids).
@@ -350,6 +353,7 @@ impl Default for UserPrefs {
             profiles,
             definitions,
             profiles_version: PROFILE_MODEL_VERSION,
+            gcode_preview_dim: 0.35,
         }
     }
 }
@@ -7145,6 +7149,14 @@ impl StencilApp {
                 &selection,
             );
             if gcode_preview_open {
+                let dim = self.prefs.gcode_preview_dim.clamp(0.0, 1.0);
+                if dim > 0.0 {
+                    let bg = stencilcraft_ui_egui::Palette::for_theme(self.theme).canvas_bg;
+                    let alpha = (dim * 255.0).round() as u8;
+                    let scrim =
+                        egui::Color32::from_rgba_unmultiplied(bg.r(), bg.g(), bg.b(), alpha);
+                    painter.rect_filled(clip, 0.0, scrim);
+                }
                 let overlay = self.gcode_preview_overlay(&doc);
                 stencilcraft_ui_egui::paint_gcode_preview(&painter, &view, &overlay);
             }

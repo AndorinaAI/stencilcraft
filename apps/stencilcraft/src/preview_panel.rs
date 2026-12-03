@@ -151,6 +151,14 @@ impl StencilApp {
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_millis(150));
         }
+        let mut dim = self.prefs.gcode_preview_dim;
+        let response = ui.add(egui::Slider::new(&mut dim, 0.0..=0.7).text(i18n::t("Canvas dim")));
+        if response.changed() {
+            self.prefs.gcode_preview_dim = dim;
+        }
+        if response.drag_stopped() || (response.changed() && !response.dragged()) {
+            self.save_prefs();
+        }
         match self.gcode_preview_cache.state() {
             GcodePreviewState::Pending => {
                 let _ = Text::new(i18n::t("Preview updating…"))
@@ -172,7 +180,7 @@ impl StencilApp {
                 let hint = if paths == 0 {
                     "No emitted paths."
                 } else {
-                    "The canvas halo marks the emitted cut paths."
+                    "The dimmed canvas marks the emitted cut paths."
                 };
                 let _ = Text::new(i18n::t(hint)).show(ui);
                 for row in &rows {

@@ -841,18 +841,34 @@ fn real_dock_gcode_preview_shows_legend_rows_and_overlay_paths() {
         .filter(|clipped| matches!(clipped.shape, egui::Shape::Path(_)))
         .count();
     assert!(painted > 0, "the canvas paints path shapes");
-    let halo = h
+    let scrim = h
         .output()
         .shapes
         .iter()
         .any(|clipped| match &clipped.shape {
-            egui::Shape::Path(path) => {
-                matches!(
-                    path.stroke.color,
-                    egui::epaint::ColorMode::Solid(colour) if colour.a() < 255
-                ) && path.stroke.width > 3.0
+            egui::Shape::Rect(rect) => {
+                rect.fill.a() > 0 && rect.fill.a() < 255 && rect.rect.width() > 800.0
             }
             _ => false,
         });
-    assert!(halo, "the overlay paints a visible halo over the document");
+    assert!(scrim, "an open preview dims the document with a scrim");
+
+    let action = craft_behavior::dock::Action::close(crate::WorkspacePanel::GcodePreview);
+    let _ = std::sync::Arc::make_mut(&mut h.state_mut().workspace).apply(
+        action,
+        false,
+        crate::panel_permissions,
+    );
+    h.run_steps(12);
+    let scrim_after = h
+        .output()
+        .shapes
+        .iter()
+        .any(|clipped| match &clipped.shape {
+            egui::Shape::Rect(rect) => {
+                rect.fill.a() > 0 && rect.fill.a() < 255 && rect.rect.width() > 800.0
+            }
+            _ => false,
+        });
+    assert!(!scrim_after, "closing the preview removes the dim scrim");
 }
