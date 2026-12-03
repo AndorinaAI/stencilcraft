@@ -2,7 +2,7 @@
 
 use kurbo::{BezPath, Point};
 use stencilcraft_doc::{Document, Operation, OperationKind, OperationSettings};
-use stencilcraft_gcode::{export, export_report, GcodeReport, GcodeSettings, LaserMode, MAX_PASSES};
+use stencilcraft_gcode::{GcodeSettings, LaserMode, MAX_PASSES, export, export_report};
 
 fn doc_with_layers() -> Document {
     let mut doc = Document::default();
@@ -31,10 +31,9 @@ fn op(id: u64, name: &str, kind: OperationKind, members: Vec<u64>) -> Operation 
     }
 }
 
+#[allow(clippy::unwrap_used)] // test helper: an unshapeable line is a broken test
 fn push_line(doc: &mut Document, x0: f64, y0: f64, x1: f64, y1: f64) -> u64 {
-    doc.push_shape(0, line(x0, y0, x1, y1))
-        .unwrap()
-        .id
+    doc.push_shape(0, line(x0, y0, x1, y1)).unwrap().id
 }
 
 /// Characterization golden captured from the export BEFORE this plan.
@@ -63,7 +62,8 @@ fn characterization_default_settings_bytes_unchanged() -> Result<(), Box<dyn std
     let mut doc = doc_with_layers();
     let cut = push_line(&mut doc, 0.0, 0.0, 10.0, 0.0);
     let eng = push_line(&mut doc, 0.0, 20.0, 5.0, 20.0);
-    doc.operations.push(op(1, "cut", OperationKind::Cut, vec![cut]));
+    doc.operations
+        .push(op(1, "cut", OperationKind::Cut, vec![cut]));
     doc.operations
         .push(op(2, "engrave", OperationKind::Engrave, vec![eng]));
 
@@ -166,7 +166,8 @@ fn characterization_non_default_settings_bytes_unchanged() -> Result<(), Box<dyn
     let d = push_line(&mut doc, 0.0, 30.0, 10.0, 30.0);
     let e = push_line(&mut doc, 0.0, 40.0, 10.0, 40.0);
     let f = push_line(&mut doc, 0.0, 50.0, 10.0, 50.0);
-    doc.operations.push(op(1, "cut", OperationKind::Cut, vec![a]));
+    doc.operations
+        .push(op(1, "cut", OperationKind::Cut, vec![a]));
     doc.operations
         .push(op(2, "engrave", OperationKind::Engrave, vec![b]));
     doc.operations
@@ -210,7 +211,10 @@ fn operation_block<'a>(g: &'a str, name: &str) -> Option<&'a str> {
     let marker = format!("; operation {name} (");
     let start = g.find(&marker)?;
     let rest = &g[start + marker.len()..];
-    let end = rest.find("; operation ").map(|i| start + marker.len() + i).unwrap_or(g.len());
+    let end = rest
+        .find("; operation ")
+        .map(|i| start + marker.len() + i)
+        .unwrap_or(g.len());
     Some(&g[start..end])
 }
 
@@ -254,7 +258,10 @@ fn cut_and_engrave_emit_their_own_power_feed_and_passes() -> Result<(), Box<dyn 
     assert!(cut.contains("pass 2 of 2"), "{cut}");
     assert!(engrave.contains("S200"), "{engrave}");
     assert!(engrave.contains("F3000"), "{engrave}");
-    assert!(!engrave.contains("pass "), "no pass comment at one pass:\n{engrave}");
+    assert!(
+        !engrave.contains("pass "),
+        "no pass comment at one pass:\n{engrave}"
+    );
     let cut_at = report.text.find("; operation cut (");
     let eng_at = report.text.find("; operation engrave (");
     assert!(cut_at < eng_at, "cut must precede engrave");
@@ -303,11 +310,15 @@ fn unassigned_shape_emits_no_geometry() -> Result<(), Box<dyn std::error::Error>
     let mut doc = doc_with_layers();
     let listed = push_line(&mut doc, 0.0, 0.0, 10.0, 0.0);
     let _orphan = push_line(&mut doc, 0.0, 33.3333, 10.0, 33.3333);
-    doc.operations.push(op(1, "cut", OperationKind::Cut, vec![listed]));
+    doc.operations
+        .push(op(1, "cut", OperationKind::Cut, vec![listed]));
 
     let g = export_report(&doc, &GcodeSettings::default())?.text;
     assert!(g.contains("Y0.0000"), "{g}");
-    assert!(!g.contains("33.3333"), "unassigned shape must not emit:\n{g}");
+    assert!(
+        !g.contains("33.3333"),
+        "unassigned shape must not emit:\n{g}"
+    );
     Ok(())
 }
 
@@ -325,7 +336,8 @@ fn driverless_operations_are_skipped_with_one_warning() -> Result<(), Box<dyn st
         let non = push_line(&mut doc, 0.0, y, 10.0, y);
         let cut = push_line(&mut doc, 0.0, 0.0, 10.0, 0.0);
         doc.operations.push(op(1, "skipme", kind, vec![non]));
-        doc.operations.push(op(2, "cut", OperationKind::Cut, vec![cut]));
+        doc.operations
+            .push(op(2, "cut", OperationKind::Cut, vec![cut]));
 
         let report = export_report(&doc, &GcodeSettings::default())?;
         let marker = format!("Y{y:.4}");
@@ -351,7 +363,10 @@ fn driverless_operations_are_skipped_with_one_warning() -> Result<(), Box<dyn st
             "warning must name the operation: {:?}",
             report.warnings
         );
-        assert!(report.text.contains("G1 X10.0000 Y0.0000"), "cut still emits");
+        assert!(
+            report.text.contains("G1 X10.0000 Y0.0000"),
+            "cut still emits"
+        );
     }
     Ok(())
 }
@@ -391,7 +406,11 @@ fn passes_above_max_clamp_and_tiny_speed_errors() -> Result<(), Box<dyn std::err
         MAX_PASSES as usize,
         "{cut}"
     );
-    assert_eq!(engrave.matches("G1 X10.0000 Y20.0000").count(), 1, "{engrave}");
+    assert_eq!(
+        engrave.matches("G1 X10.0000 Y20.0000").count(),
+        1,
+        "{engrave}"
+    );
     assert_eq!(report.warnings.len(), 1, "{:?}", report.warnings);
     assert!(report.warnings[0].contains("cut"), "{:?}", report.warnings);
 

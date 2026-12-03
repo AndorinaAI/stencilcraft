@@ -6445,6 +6445,7 @@ version = "0.1.0"
 dependencies = [
  "craft-gcode",
  "kurbo",
+ "stencilcraft-dispatch",
  "stencilcraft-doc",
  "stencilcraft-geom",
  "thiserror 2.0.21",
