@@ -302,5 +302,11 @@ clean-room posture for studying Silhouette Studio and Cricut Design Space.
     window chrome, selection or kerf preview, and edits still cannot be applied until the
     window draws again (the headless session could run them off the UI thread).
 
+51. **G-code preview**: the desktop's G-code Preview panel and the CLI's `run --preview`
+    show a static per-operation legend plus the emitted polylines in each operation's
+    colour, refreshed after edits with a short debounce. Missing (Phase 4): travel and
+    order animation, pass stepping, tabs/overcut/focus overlays, a time estimate and
+    machine extents.
+
 The menu-bar placement and proposed engine command for each of these is in
 [`menu-map.md`](menu-map.md).

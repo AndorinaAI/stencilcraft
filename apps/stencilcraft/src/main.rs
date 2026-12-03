@@ -80,6 +80,7 @@ mod nightly_session;
 mod operation_actions;
 mod operation_popovers;
 mod operations_panel;
+mod preview_panel;
 mod print_preview;
 mod profile;
 mod profile_popovers;
@@ -1099,6 +1100,8 @@ pub enum TopMenuAction {
     ReleaseGuides,
     ClearGuides,
     ToggleKerfPreview,
+    /// Window › G-code Preview: open or close the live preview panel and its overlay.
+    ToggleGcodePreview,
     /// File › Import › DXF/PDF/AI-EPS.
     ImportVector(file_menu::ImportKind),
     /// File › Export › PDF/PNG/JPEG.
@@ -1375,13 +1378,14 @@ fn parse_cli_args(args: &[std::ffi::OsString], nightly: bool) -> Result<CliActio
     })
 }
 
-/// Export the document as G-code with the desktop's default settings, returning the text and
-/// any warnings (skipped operations, clamped passes). The single desktop call site, so a change
-/// of the desktop's hard-coded settings fails the pinning test.
-fn export_gcode_text(
+/// Export the document as G-code with `settings`, returning the text and any warnings
+/// (skipped operations, clamped passes). The single desktop call site for `export_report`,
+/// so a change of the desktop's settings fails the pinning test.
+pub(crate) fn export_gcode_text(
     doc: &stencilcraft_doc::Document,
+    settings: &stencilcraft_gcode::GcodeSettings,
 ) -> Result<stencilcraft_gcode::GcodeReport, stencilcraft_gcode::GcodeError> {
-    stencilcraft_gcode::export_report(doc, &stencilcraft_gcode::GcodeSettings::default())
+    stencilcraft_gcode::export_report(doc, settings)
 }
 
 /// The status line for a successful export: the base message plus a warning count and the first
@@ -1567,6 +1571,7 @@ pub enum WorkspacePanel {
     PrintCut,
     EraseColour,
     Templates,
+    GcodePreview,
 }
 
 struct WorkspaceContent<'a> {
@@ -1660,6 +1665,7 @@ impl DockPanels<WorkspacePanel> for WorkspaceContent<'_> {
             WorkspacePanel::EraseColour => self.app.erase_colour_panel(ui),
             WorkspacePanel::Templates => self.app.sizing_templates_panel(ui),
             WorkspacePanel::PrintCut => self.app.print_cut_panel(ui),
+            WorkspacePanel::GcodePreview => self.app.gcode_preview_panel(ui),
         }
     }
 }
@@ -1699,6 +1705,7 @@ fn panel_label(panel: WorkspacePanel) -> &'static str {
         WorkspacePanel::EraseColour => "Erase",
         WorkspacePanel::Templates => "Templates",
         WorkspacePanel::PrintCut => "Print & Cut",
+        WorkspacePanel::GcodePreview => "G-code Preview",
     }
 }
 
@@ -1728,6 +1735,7 @@ pub struct StencilApp {
     pub pending_zoom: Option<f32>,
     pub kerf_preview: bool,
     pub kerf_preview_cache: Option<KerfPreviewCache>,
+    pub gcode_preview_cache: preview_panel::GcodePreviewCache,
     pub kerf_draft: Option<f64>,
     pub pressure_before: Option<f64>,
     pub speed_before: Option<f64>,
@@ -2178,6 +2186,7 @@ impl StencilApp {
             pending_zoom: None,
             kerf_preview: false,
             kerf_preview_cache: None,
+            gcode_preview_cache: preview_panel::GcodePreviewCache::default(),
             kerf_draft: None,
             pressure_before: None,
             speed_before: None,
@@ -2403,6 +2412,7 @@ impl StencilApp {
         self.engine = engine;
         self.retain_valid_selection();
         self.kerf_preview_cache = None;
+        self.gcode_preview_cache = Default::default();
         if succeeded {
             if replaces {
                 self.set_selection([]);
@@ -2850,6 +2860,7 @@ impl StencilApp {
         self.view_initialized = false;
         self.last_board = None;
         self.kerf_preview_cache = None;
+        self.gcode_preview_cache = Default::default();
         true
     }
 
@@ -4819,7 +4830,10 @@ impl StencilApp {
                     .set_file_name("export.gcode")
                     .save_file()
                 {
-                    match export_gcode_text(&self.engine.doc) {
+                    match export_gcode_text(
+                        &self.engine.doc,
+                        &stencilcraft_gcode::GcodeSettings::default(),
+                    ) {
                         Ok(report) => {
                             if let Err(e) = std::fs::write(&path, report.text) {
                                 self.status = format!("export failed: {e}");
@@ -5160,6 +5174,19 @@ impl StencilApp {
                 self.save_prefs();
             }
             TopMenuAction::ToggleKerfPreview => self.kerf_preview = !self.kerf_preview,
+            TopMenuAction::ToggleGcodePreview => {
+                let panel = WorkspacePanel::GcodePreview;
+                if self.workspace.layout().contains(&panel) {
+                    let action = craft_behavior::dock::Action::close(panel);
+                    if let Err(error) =
+                        Arc::make_mut(&mut self.workspace).apply(action, false, panel_permissions)
+                    {
+                        self.status = format!("could not close panel: {error}");
+                    }
+                } else {
+                    self.show_panel(panel);
+                }
+            }
             TopMenuAction::OpenEffect(menu) => self.open_effect(menu),
             TopMenuAction::SendToLayer(index) => self.send_to_layer(index),
             TopMenuAction::ImportVector(kind) => self.import_vector_dialog(kind),
@@ -7005,6 +7032,18 @@ impl StencilApp {
             {
                 self.status = format!("kerf preview: {error}");
             }
+            let gcode_preview_open = self
+                .workspace
+                .layout()
+                .contains(&WorkspacePanel::GcodePreview);
+            if gcode_preview_open {
+                let now = ui.input(|input| input.time);
+                self.refresh_gcode_preview(now);
+                if self.gcode_preview_cache.is_pending() {
+                    ui.ctx()
+                        .request_repaint_after(std::time::Duration::from_millis(150));
+                }
+            }
             self.sync_image_textures(ui.ctx());
             let paint_doc = if self.kerf_preview {
                 self.kerf_preview_cache
@@ -7105,6 +7144,10 @@ impl StencilApp {
                 },
                 &selection,
             );
+            if gcode_preview_open {
+                let overlay = self.gcode_preview_overlay(&doc);
+                stencilcraft_ui_egui::paint_gcode_preview(&painter, &view, &overlay);
+            }
             // The picked image: its outline, moved with a drag in progress.
             if let Some(image) = self
                 .selected_image
@@ -8653,10 +8696,9 @@ mod tests {
             members: vec![id],
             icon: None,
         });
-        let report = export_gcode_text(&doc).unwrap();
-        let expected =
-            stencilcraft_gcode::export_report(&doc, &stencilcraft_gcode::GcodeSettings::default())
-                .unwrap();
+        let settings = stencilcraft_gcode::GcodeSettings::default();
+        let report = export_gcode_text(&doc, &settings).unwrap();
+        let expected = stencilcraft_gcode::export_report(&doc, &settings).unwrap();
         assert_eq!(report.text, expected.text);
         assert_eq!(report.warnings, expected.warnings);
     }
