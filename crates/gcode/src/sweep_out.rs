@@ -8,6 +8,10 @@ use stencilcraft_scan::{Move as ScanStep, ScanLine};
 use crate::laser::{Block, Sink};
 use crate::{GcodeError, ScanMove};
 
+/// Most scan lines one Fill operation may emit across all its member paths. Each
+/// `sweep` call is bounded too; this bounds their sum before it is written.
+pub const MAX_SCAN_LINES_PER_OPERATION: usize = 200_000;
+
 /// The Fill strategy: sweep every member region into scan lines and write them.
 pub struct Fill;
 
@@ -19,9 +23,9 @@ impl<'a, 'w> StrategyEmit<Block<'a>, Sink<'w>> for Fill {
         let max_level = sink.power.max(1);
         let mut lines = Vec::new();
         for path in &block.paths {
-            lines.extend(
-                sweep(path, &params, max_level).map_err(|e| failed(&op.name, e.to_string()))?,
-            );
+            let more =
+                sweep(path, &params, max_level).map_err(|e| failed(&op.name, e.to_string()))?;
+            checked_extend(&mut lines, more, &op.name)?;
         }
         if lines.is_empty() {
             return crate::laser::trace(block, sink);
@@ -79,4 +83,39 @@ pub(crate) fn write_scan_lines(
 
 pub(crate) fn failed(name: &str, message: String) -> DispatchError {
     DispatchError::Failed(GcodeError::Invalid(format!("operation {name}: {message}")).to_string())
+}
+
+/// Add one path's scan lines to the operation total, rejecting past the cap.
+fn checked_extend(
+    lines: &mut Vec<ScanLine>,
+    more: Vec<ScanLine>,
+    name: &str,
+) -> Result<(), DispatchError> {
+    let total = lines.len().saturating_add(more.len());
+    if total > MAX_SCAN_LINES_PER_OPERATION {
+        return Err(failed(
+            name,
+            format!("operation needs more than {MAX_SCAN_LINES_PER_OPERATION} scan lines"),
+        ));
+    }
+    lines.extend(more);
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{MAX_SCAN_LINES_PER_OPERATION, ScanLine, checked_extend};
+
+    #[test]
+    fn operation_line_cap_counts_every_member() {
+        let empty = || ScanLine { moves: Vec::new() };
+        let mut lines: Vec<ScanLine> = std::iter::repeat_with(empty)
+            .take(MAX_SCAN_LINES_PER_OPERATION)
+            .collect();
+        assert!(
+            checked_extend(&mut lines, vec![empty()], "fill").is_err(),
+            "one line past the cap is rejected"
+        );
+        assert_eq!(lines.len(), MAX_SCAN_LINES_PER_OPERATION);
+    }
 }

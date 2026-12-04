@@ -133,6 +133,32 @@ M5
 }
 
 #[test]
+fn feed_moves_with_zero_power_are_not_cut_paths() -> Result<(), Box<dyn std::error::Error>> {
+    let text = "\
+; operation engrave (engrave)
+G0 X0 Y0
+M4 S500
+G1 X1 Y0 S0 F1000
+G1 X2 Y0 S500 F1000
+G1 X3 Y0 S0 F1000
+M5
+";
+    let preview = parse(text)?;
+    let op = &preview.operations[0];
+    assert_eq!(op.paths.len(), 1, "S0 overscan runs are not cuts");
+    assert_eq!(op.paths[0].points.len(), 2);
+    assert_eq!(
+        (op.paths[0].points[0].x, op.paths[0].points[0].y),
+        (1.0, 0.0)
+    );
+    assert_eq!(
+        (op.paths[0].points[1].x, op.paths[0].points[1].y),
+        (2.0, 0.0)
+    );
+    Ok(())
+}
+
+#[test]
 fn rejects_arcs_modes_and_bad_numbers() {
     assert!(matches!(
         parse("; operation cut (cut)\nG2 X0 Y0\n"),

@@ -482,6 +482,22 @@ fn hostile_geometry_is_calm() {
 }
 
 #[test]
+fn oversized_curve_is_rejected_before_flattening() {
+    let params = SweepParams {
+        flatten_tolerance_mm: 0.001,
+        ..SweepParams::default()
+    };
+    let mut huge = BezPath::new();
+    huge.move_to((0.0, 0.0));
+    huge.curve_to((1e15, 0.0), (0.0, 1e15), (10.0, 10.0));
+    huge.close_path();
+    assert!(matches!(
+        sweep(&huge, &params, max_level()),
+        Err(ScanError::TooLarge(_))
+    ));
+}
+
+#[test]
 fn grid_cap_rejects_before_allocating() {
     let params = SweepParams {
         line_interval_mm: 0.01,

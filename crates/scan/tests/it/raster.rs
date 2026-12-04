@@ -436,11 +436,11 @@ fn hostile_images_are_errors() {
         view(&valid[..15], 2, 2, 0.0, 0.0, 1.0, 1.0),
         view(&valid, 0, 2, 0.0, 0.0, 1.0, 1.0),
         view(&valid, 2, 0, 0.0, 0.0, 1.0, 1.0),
-        view(&[], u32::MAX, u32::MAX, 0.0, 0.0, 1.0, 1.0),
         view(&valid, 2, 2, 0.0, 0.0, 0.0, 1.0),
         view(&valid, 2, 2, 0.0, 0.0, 1.0, f64::INFINITY),
         view(&valid, 2, 2, f64::NAN, 0.0, 1.0, 1.0),
         view(&valid, 2, 2, 0.0, f64::INFINITY, 1.0, 1.0),
+        view(&valid, 1, 1, 0.0, 0.0, 1e-12, 1.0),
     ];
     for picture in cases {
         assert!(matches!(
@@ -448,6 +448,16 @@ fn hostile_images_are_errors() {
             Err(ScanError::BadImage(_))
         ));
     }
+
+    // A source image larger than the pixel cap is refused before allocation.
+    assert!(matches!(
+        raster(
+            &view(&[], u32::MAX, u32::MAX, 0.0, 0.0, 1.0, 1.0),
+            &params,
+            max_level()
+        ),
+        Err(ScanError::TooLarge(_))
+    ));
 
     for (x, y) in [(0.0, 0.0), (-5.0, -7.0)] {
         let picture = view(&valid, 2, 2, x, y, 1.0, 1.0);

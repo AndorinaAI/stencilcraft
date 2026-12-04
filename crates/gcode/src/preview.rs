@@ -294,7 +294,7 @@ impl State {
                         y: y.unwrap_or(self.position.y),
                     };
                 }
-                1 => self.cut(x, y, line)?,
+                1 => self.cut(x, y, s, line)?,
                 _ => {}
             }
         }
@@ -329,7 +329,13 @@ impl State {
         }
     }
 
-    fn cut(&mut self, x: Option<f64>, y: Option<f64>, line: usize) -> Result<(), PreviewError> {
+    fn cut(
+        &mut self,
+        x: Option<f64>,
+        y: Option<f64>,
+        power: Option<u32>,
+        line: usize,
+    ) -> Result<(), PreviewError> {
         if self.current.is_none() {
             return Err(PreviewError::MissingOperation { line });
         }
@@ -337,8 +343,15 @@ impl State {
             x: x.unwrap_or(self.position.x),
             y: y.unwrap_or(self.position.y),
         };
-        let path = self.path.get_or_insert_with(|| vec![self.position]);
-        path.push(point);
+        let effective = power.or_else(|| self.current_op().and_then(|op| op.power));
+        if effective == Some(0) {
+            // A feed move with S0 keeps the head moving with the laser off (an
+            // overscan run); it is not a cut path.
+            self.finish_path();
+        } else {
+            let path = self.path.get_or_insert_with(|| vec![self.position]);
+            path.push(point);
+        }
         self.position = point;
         Ok(())
     }
@@ -372,6 +385,11 @@ impl State {
     fn current_op_mut(&mut self) -> Option<&mut OperationPreview> {
         let index = self.current?;
         self.operations.get_mut(index)
+    }
+
+    fn current_op(&self) -> Option<&OperationPreview> {
+        let index = self.current?;
+        self.operations.get(index)
     }
 
     fn finish(&mut self) {

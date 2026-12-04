@@ -5,8 +5,8 @@ use kurbo::Point;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    MAX_RASTER_CELLS, MAX_RASTER_LINES, MAX_RASTER_RUNS, Move, ScanError, ScanLine, check_level,
-    check_range,
+    MAX_RASTER_CELLS, MAX_RASTER_LINES, MAX_RASTER_RUNS, MAX_RASTER_SOURCE_PIXELS, Move, ScanError,
+    ScanLine, check_level, check_range,
 };
 
 /// How an image's luminance becomes laser power.
@@ -154,9 +154,15 @@ fn validate_image(image: &ImageView<'_>) -> Result<(), ScanError> {
             "image width and height must be non-zero".to_string(),
         ));
     }
-    let expected = u64::from(image.width_px)
+    let pixels = u64::from(image.width_px)
         .checked_mul(u64::from(image.height_px))
-        .and_then(|pixels| pixels.checked_mul(4));
+        .ok_or_else(|| ScanError::TooLarge("image pixel count overflows".to_string()))?;
+    if pixels > MAX_RASTER_SOURCE_PIXELS {
+        return Err(ScanError::TooLarge(format!(
+            "image has {pixels} pixels, more than {MAX_RASTER_SOURCE_PIXELS}"
+        )));
+    }
+    let expected = pixels.checked_mul(4);
     if expected != Some(image.rgba.len() as u64) {
         return Err(ScanError::BadImage(
             "RGBA length does not match the image dimensions".to_string(),
@@ -174,6 +180,16 @@ fn validate_image(image: &ImageView<'_>) -> Result<(), ScanError> {
     {
         return Err(ScanError::BadImage(
             "image size must be finite and positive".to_string(),
+        ));
+    }
+    // A placement whose pixel is below the millimetre resolution collapses powered
+    // runs onto one point; reject it instead of emitting zero-length strokes.
+    let pixel = |mm: f64, px: u32| mm / f64::from(px);
+    if pixel(image.width_mm, image.width_px) < 1e-9
+        || pixel(image.height_mm, image.height_px) < 1e-9
+    {
+        return Err(ScanError::BadImage(
+            "image placement collapses a pixel to zero length".to_string(),
         ));
     }
     Ok(())
@@ -349,7 +365,9 @@ fn bayer_value(x: usize, y: usize) -> u8 {
         };
         base + add
     }
-    recurse(x, y, 8)
+    // The 8×8 threshold matrix repeats; reduce both axes modulo the tile size so
+    // cell (8, 0) sees the same threshold as (0, 0).
+    recurse(x % 8, y % 8, 8)
 }
 
 fn error_diffusion_levels(
@@ -550,4 +568,38 @@ fn emit(
         out.push(ScanLine { moves });
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::bayer_value;
+
+    #[test]
+    fn bayer_tile_has_every_threshold_once() {
+        let mut seen = [0u8; 64];
+        for y in 0..8 {
+            for x in 0..8 {
+                let value = bayer_value(x, y);
+                assert!(value < 64, "value {value} at ({x}, {y})");
+                seen[value as usize] += 1;
+            }
+        }
+        assert!(
+            seen.iter().all(|count| *count == 1),
+            "thresholds 0..63 each once"
+        );
+    }
+
+    #[test]
+    fn bayer_repeats_every_eight_cells() {
+        for y in 0..8 {
+            for x in 0..8 {
+                assert_eq!(
+                    bayer_value(x, y),
+                    bayer_value(x + 8, y + 8),
+                    "cell ({x}, {y}) must repeat one tile later"
+                );
+            }
+        }
+    }
 }

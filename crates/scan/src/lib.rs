@@ -57,6 +57,9 @@ pub const MAX_SWEEP_STROKES: usize = 200_000;
 /// Most image cells one raster may consume; equal to the raster decoder's pixel cap.
 pub const MAX_RASTER_CELLS: u64 = 16_000_000;
 
+/// Most source pixels one raster call may read, whatever the target grid.
+pub const MAX_RASTER_SOURCE_PIXELS: u64 = MAX_RASTER_CELLS;
+
 /// Most raster scan lines one image may produce.
 pub const MAX_RASTER_LINES: usize = 20_000;
 

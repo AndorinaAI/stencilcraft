@@ -76,6 +76,7 @@ pub fn sweep(
     params.validate()?;
     check_level(max_level)?;
 
+    check_flatten_budget(path, params.flatten_tolerance_mm)?;
     let rings = flatten_rings(path, params.flatten_tolerance_mm)?;
     if rings.is_empty() {
         return Ok(Vec::new());
@@ -120,6 +121,68 @@ pub fn sweep(
         }
     }
     Ok(out)
+}
+
+/// Bound the work `kurbo::flatten` will do before it is called. Its subdivision count
+/// grows with the control polygon's length over the tolerance (and saturates to
+/// `usize::MAX` for absurd coordinates), so a huge curve would iterate long after the
+/// edge cap stopped collecting points. Reject such a path up front.
+fn check_flatten_budget(path: &BezPath, tolerance: f64) -> Result<(), ScanError> {
+    let tolerance = tolerance.max(1e-6);
+    let limit = (MAX_SWEEP_EDGES as f64) * (MAX_SWEEP_EDGES as f64);
+    let mut current = Point::ZERO;
+    let mut elements = 0usize;
+    for element in path.elements() {
+        elements = elements.saturating_add(1);
+        if elements > MAX_SWEEP_EDGES {
+            return Err(ScanError::TooLarge(format!(
+                "geometry has more than {MAX_SWEEP_EDGES} elements"
+            )));
+        }
+        match *element {
+            PathEl::MoveTo(p) | PathEl::LineTo(p) => {
+                check_point(p)?;
+                current = p;
+            }
+            PathEl::QuadTo(control, end) => {
+                check_point(control)?;
+                check_point(end)?;
+                let length = (control - current).hypot() + (end - control).hypot();
+                check_curve_length(length, tolerance, limit)?;
+                current = end;
+            }
+            PathEl::CurveTo(c1, c2, end) => {
+                check_point(c1)?;
+                check_point(c2)?;
+                check_point(end)?;
+                let length = (c1 - current).hypot() + (c2 - c1).hypot() + (end - c2).hypot();
+                check_curve_length(length, tolerance, limit)?;
+                current = end;
+            }
+            PathEl::ClosePath => {}
+        }
+    }
+    Ok(())
+}
+
+fn check_point(p: Point) -> Result<(), ScanError> {
+    if finite(p) {
+        Ok(())
+    } else {
+        Err(ScanError::Param(
+            "geometry has a non-finite coordinate".to_string(),
+        ))
+    }
+}
+
+fn check_curve_length(length: f64, tolerance: f64, limit: f64) -> Result<(), ScanError> {
+    if !length.is_finite() || length / tolerance > limit {
+        return Err(ScanError::TooLarge(format!(
+            "a curve is too long to flatten within the edge budget ({length} mm at \
+             tolerance {tolerance} mm)"
+        )));
+    }
+    Ok(())
 }
 
 /// Flatten closed subpaths to rings, enforcing the edge cap while flattening.
