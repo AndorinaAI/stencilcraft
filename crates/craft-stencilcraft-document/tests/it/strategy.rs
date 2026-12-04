@@ -245,20 +245,46 @@ fn strategy_override_only_on_engrave() {
     mismatched.settings.strategy = Some(Strategy::Raster);
     mismatched.settings.fill = Some(SweepSettings::default());
     assert!(
-        mismatched.validate().is_err(),
-        "fill settings need the Fill strategy"
+        mismatched.validate().is_ok(),
+        "an inactive strategy block is kept for a later switch back"
     );
 
     let mut raster = op(1, "engrave", OperationKind::Engrave);
     raster.settings.raster = Some(RasterSettings::default());
     assert!(
-        raster.validate().is_err(),
-        "raster settings need the Raster strategy"
+        raster.validate().is_ok(),
+        "raster settings on an Engrave are valid before the strategy is chosen"
     );
     raster.settings.strategy = Some(Strategy::Raster);
     assert!(
         raster.validate().is_ok(),
         "raster settings match a Raster override"
+    );
+}
+
+#[test]
+fn strategy_switch_keeps_the_inactive_block() {
+    let mut both = op(1, "engrave", OperationKind::Engrave);
+    both.settings.strategy = Some(Strategy::Fill);
+    both.settings.fill = Some(SweepSettings::default());
+    both.settings.raster = Some(RasterSettings::default());
+    assert!(both.validate().is_ok(), "both blocks may be stored");
+
+    both.settings.strategy = Some(Strategy::Raster);
+    assert!(
+        both.validate().is_ok(),
+        "switching to Raster still validates"
+    );
+    assert!(
+        both.settings.fill.is_some(),
+        "switching keeps the Fill block for a switch back"
+    );
+
+    both.settings.strategy = Some(Strategy::Fill);
+    assert!(both.validate().is_ok(), "switching back validates");
+    assert!(
+        both.settings.raster.is_some(),
+        "switching back keeps the Raster block"
     );
 }
 

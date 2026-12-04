@@ -112,7 +112,8 @@ pub enum DocumentCommand {
         #[serde(default)]
         merge: bool,
     },
-    /// Create a production operation (a pass). Undoable.
+    /// Create a production operation (a pass). Undoable. `members` must match the
+    /// requested effective strategy: image ids for Raster, editable shape ids otherwise.
     #[serde(rename = "operation.create")]
     OperationCreate {
         name: String,
@@ -137,6 +138,10 @@ pub enum DocumentCommand {
     /// Rename an operation; the name is trimmed and must not be empty. Undoable.
     #[serde(rename = "operation.rename")]
     OperationRename { id: u64, name: String },
+    /// Replace an operation's settings. When the effective strategy changes and
+    /// `drop_incompatible_members` is false, members that the new strategy cannot
+    /// carry (images for a shape strategy, shapes for Raster) make the command fail;
+    /// with `true` they are removed in the same undo step.
     #[serde(rename = "operation.set-settings")]
     OperationSetSettings {
         id: u64,
@@ -1100,6 +1105,7 @@ fn apply(engine: &mut Engine, command: DocumentCommand) -> Result<Effect, Engine
                     || invalid("operation.create: color must be #rrggbb".to_string()),
                 )?)),
             };
+            let raster = settings.strategy.unwrap_or_else(|| kind.strategy()) == Strategy::Raster;
             let op = Operation {
                 id: engine.doc.next_operation_id(),
                 name,
@@ -1113,7 +1119,7 @@ fn apply(engine: &mut Engine, command: DocumentCommand) -> Result<Effect, Engine
             };
             op.validate()
                 .map_err(|e| invalid(format!("operation.create: {e}")))?;
-            let ids = editable_ids(engine, &members, "operation.create")?;
+            let ids = member_ids(engine, raster, &members, "operation.create")?;
             let mut op = op;
             op.members = ids;
             engine.doc.operations.push(op);

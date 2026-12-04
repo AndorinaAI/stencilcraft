@@ -44,6 +44,73 @@ fn total_area(engine: &Engine) -> f64 {
 }
 
 #[test]
+fn operation_create_accepts_raster_images_and_rejects_shapes_for_raster() {
+    use stencilcraft_doc::{OperationKind, OperationSettings, RasterImage, Strategy};
+    use stencilcraft_engine::document::DocumentCommand;
+
+    let mut engine = Engine::default();
+    let shape = add(&mut engine, rect_path(0.0, 0.0, 10.0, 10.0));
+    let image = RasterImage {
+        id: 0,
+        name: "source".to_string(),
+        x_mm: 0.0,
+        y_mm: 0.0,
+        width_mm: 10.0,
+        height_mm: 10.0,
+        width_px: 1,
+        height_px: 1,
+        png_base64: "x".into(),
+        original_png_base64: None,
+    };
+    let Effect::ImageAdded { id: image } = engine.run(Command::ImagePlace { image }).unwrap()
+    else {
+        panic!("image.place");
+    };
+    let create = |members: Vec<u64>| {
+        Command::Document(DocumentCommand::OperationCreate {
+            name: "raster".to_string(),
+            kind: OperationKind::Engrave,
+            settings: OperationSettings {
+                strategy: Some(Strategy::Raster),
+                raster: Some(Default::default()),
+                ..OperationSettings::default()
+            },
+            color: None,
+            icon: None,
+            members,
+        })
+    };
+
+    engine.run(create(vec![image])).unwrap();
+    assert_eq!(
+        engine.doc.operations.last().map(|o| o.members.clone()),
+        Some(vec![image]),
+        "a Raster operation takes image ids at creation"
+    );
+
+    let before_reject = engine.doc.operations.len();
+    assert!(
+        engine.run(create(vec![shape])).is_err(),
+        "a shape id is not an image member"
+    );
+    assert_eq!(
+        engine.doc.operations.len(),
+        before_reject,
+        "the rejected create adds no operation"
+    );
+
+    let mut fill = create(vec![image]);
+    if let Command::Document(DocumentCommand::OperationCreate { settings, .. }) = &mut fill {
+        settings.strategy = Some(Strategy::Fill);
+        settings.raster = None;
+    }
+    assert!(
+        engine.run(fill).is_err(),
+        "a Fill operation still takes shapes, not images"
+    );
+}
+
+#[test]
 fn slice_makes_three_pieces_whose_areas_sum_to_the_union() {
     let mut engine = Engine::default();
     let a = add(&mut engine, rect_path(0.0, 0.0, 20.0, 20.0));

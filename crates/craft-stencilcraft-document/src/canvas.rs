@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Board, DocError, Document, Shape};
+use crate::{Board, DocError, Document, RasterImage, Shape};
 
 /// Most pages a document may hold (the main board included).
 pub const MAX_PAGES: usize = 100;
@@ -522,6 +522,7 @@ impl Document {
 
     /// Every existing shape inside group `id`, nested groups included, in document order.
     pub fn group_shapes(&self, id: u64) -> Vec<u64> {
+        let groups: BTreeMap<u64, &Group> = self.groups.iter().map(|g| (g.id, g)).collect();
         let mut members = BTreeSet::new();
         let mut seen = BTreeSet::new();
         let mut stack = vec![id];
@@ -529,7 +530,7 @@ impl Document {
             if !seen.insert(gid) {
                 continue;
             }
-            for child in self.group(gid).map_or(&[][..], |g| &g.children) {
+            for child in groups.get(&gid).map_or(&[][..], |g| &g.children) {
                 match child {
                     GroupChild::Shape(s) => {
                         members.insert(*s);
@@ -565,13 +566,17 @@ impl Document {
         }
     }
 
-    /// A free group id.
+    /// A free group id: the lowest unused positive id.
     pub fn next_group_id(&self) -> u64 {
-        self.groups
-            .iter()
-            .map(|g| g.id)
-            .max()
-            .map_or(1, |m| m.saturating_add(1))
+        let used: BTreeSet<u64> = self.groups.iter().map(|g| g.id).collect();
+        let mut id = 1;
+        while used.contains(&id) {
+            match id.checked_add(1) {
+                Some(next) => id = next,
+                None => return id,
+            }
+        }
+        id
     }
 
     /// All pages: the main board (index 0, at the origin) then the extra pages.
@@ -598,6 +603,19 @@ impl Document {
             .map_or(0, |i| i + 1)
     }
 
+    /// The page a placed image belongs to: the first extra page under its bounds centre,
+    /// else 0.
+    pub fn page_of_image(&self, image: &RasterImage) -> usize {
+        let center = kurbo::Point::new(
+            image.x_mm + image.width_mm / 2.0,
+            image.y_mm + image.height_mm / 2.0,
+        );
+        self.pages
+            .iter()
+            .position(|p| p.rect().contains(center))
+            .map_or(0, |i| i + 1)
+    }
+
     /// One page as its own document, ready to export or cut: the board is the page, and
     /// the shapes on that page are moved to its origin. `None` for an unknown page.
     pub fn page_document(&self, index: usize) -> Option<Document> {
@@ -617,12 +635,20 @@ impl Document {
         for shape in &mut out.shapes {
             shape.path.apply_affine(shift);
         }
+        out.images
+            .retain(|image| self.page_of_image(image) == index);
+        for image in &mut out.images {
+            image.x_mm -= page.x_mm;
+            image.y_mm -= page.y_mm;
+        }
         let live: BTreeSet<u64> = out.shapes.iter().map(|s| s.id).collect();
+        let live_images: BTreeSet<u64> = out.images.iter().map(|i| i.id).collect();
         for layer in &mut out.layers {
             layer.members.retain(|id| live.contains(id));
         }
         for op in &mut out.operations {
-            op.members.retain(|id| live.contains(id));
+            op.members
+                .retain(|id| live.contains(id) || live_images.contains(id));
         }
         out.groups = out.pruned_groups();
         Some(out)

@@ -3,7 +3,7 @@
 //! `shape_locked` honours locked layers and operations.
 
 use craft_stencilcraft_document::{
-    Document, Layer, Operation, OperationKind, OperationSettings, Page, PageSetup,
+    Document, Layer, Operation, OperationKind, OperationSettings, Page, PageSetup, RasterImage,
 };
 use kurbo::BezPath;
 
@@ -112,6 +112,74 @@ fn page_document_keeps_the_unassigned_on_page_shape_with_offset()
         3,
         "page 0 keeps its three shapes"
     );
+    Ok(())
+}
+
+#[test]
+fn page_document_retains_page_images_and_their_members() -> Result<(), Box<dyn std::error::Error>> {
+    let mut doc = fixture()?;
+    doc.images = vec![
+        RasterImage {
+            id: 20,
+            name: "on page 1".to_string(),
+            x_mm: 130.0,
+            y_mm: 10.0,
+            width_mm: 10.0,
+            height_mm: 10.0,
+            width_px: 1,
+            height_px: 1,
+            png_base64: "x".into(),
+            original_png_base64: None,
+        },
+        RasterImage {
+            id: 21,
+            name: "on page 0".to_string(),
+            x_mm: 10.0,
+            y_mm: 10.0,
+            width_mm: 10.0,
+            height_mm: 10.0,
+            width_px: 1,
+            height_px: 1,
+            png_base64: "x".into(),
+            original_png_base64: None,
+        },
+    ];
+    let mut raster = op(5, "raster", OperationKind::Engrave, false, vec![20, 21]);
+    raster.settings.strategy = Some(craft_stencilcraft_document::Strategy::Raster);
+    doc.operations.push(raster);
+
+    let page = doc.page_document(1).expect("page 1 exists");
+    assert_eq!(page.images.len(), 1, "only the on-page image survives");
+    assert_eq!(page.images[0].id, 20);
+    assert!(
+        (page.images[0].x_mm - 10.0).abs() < 1e-9 && (page.images[0].y_mm - 10.0).abs() < 1e-9,
+        "the image is moved to the page origin"
+    );
+    let raster = page
+        .operations
+        .iter()
+        .find(|o| o.id == 5)
+        .expect("raster operation survives");
+    assert_eq!(
+        raster.members,
+        vec![20],
+        "the off-page image member is pruned, the on-page one kept"
+    );
+    Ok(())
+}
+
+#[test]
+fn next_group_id_finds_the_lowest_free_id() -> Result<(), Box<dyn std::error::Error>> {
+    let mut doc = fixture()?;
+    doc.groups = [1u64, 2, 4]
+        .into_iter()
+        .map(|id| craft_stencilcraft_document::Group {
+            id,
+            name: format!("g{id}"),
+            children: Vec::new(),
+        })
+        .collect();
+    assert_eq!(doc.next_group_id(), 3, "the gap at 3 is reused");
     Ok(())
 }
 

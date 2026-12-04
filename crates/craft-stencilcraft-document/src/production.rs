@@ -415,18 +415,18 @@ impl Operation {
             }
         }
         if let Some(fill) = &s.fill {
-            if self.kind != OperationKind::Engrave || self.effective_strategy() != Strategy::Fill {
+            if self.kind != OperationKind::Engrave {
                 return Err(DocError::Model(
-                    "fill settings are only supported by engrave operations with the fill strategy"
-                        .to_string(),
+                    "fill settings are only supported by engrave operations".to_string(),
                 ));
             }
             fill.validate()?;
         }
         if let Some(raster) = &s.raster {
-            if self.kind != OperationKind::Engrave || self.effective_strategy() != Strategy::Raster
-            {
-                return Err(DocError::Model("raster settings are only supported by engrave operations with the raster strategy".to_string()));
+            if self.kind != OperationKind::Engrave {
+                return Err(DocError::Model(
+                    "raster settings are only supported by engrave operations".to_string(),
+                ));
             }
             raster.validate()?;
         }
