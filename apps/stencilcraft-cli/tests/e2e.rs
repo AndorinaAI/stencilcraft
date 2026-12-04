@@ -739,6 +739,46 @@ fn save_native(doc: &stencilcraft_doc::Document, dir: &std::path::Path) -> PathB
 }
 
 #[test]
+fn phase3_fixture_skips_driverless_operations_and_matches_its_golden() {
+    let source = example("phase3/operations-mixed.stencilcraft");
+    let dir = fresh_out_dir();
+    let export = dir.join("operations-mixed.gcode");
+    let mut cmd = bin();
+    cmd.args([
+        "run",
+        "--in",
+        &source,
+        "--export",
+        &export.to_string_lossy(),
+    ]);
+    let run = cmd.output().expect("CLI starts");
+    expect_exit0(&run, &String::from_utf8_lossy(&run.stdout));
+
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    let warnings: Vec<&str> = stderr
+        .lines()
+        .filter(|line| line.starts_with("warning: "))
+        .collect();
+    assert_eq!(
+        warnings.len(),
+        4,
+        "one warning per driverless operation: {stderr}"
+    );
+    for tool in ["Creaser", "Pen", "Punch", "Print"] {
+        assert!(
+            warnings.iter().any(|line| line.contains(tool)),
+            "missing skip warning for {tool}: {stderr}"
+        );
+    }
+
+    let expected =
+        std::fs::read_to_string(ws_root().join("examples/phase3/expected/operations-mixed.gcode"))
+            .expect("read phase 3 golden");
+    let actual = std::fs::read_to_string(&export).expect("read export");
+    assert_eq!(actual, expected, "phase 3 fixture drifted from its golden");
+}
+
+#[test]
 fn phase6_fixtures_load_export_and_round_trip() {
     let dir = fresh_out_dir();
     for name in [
