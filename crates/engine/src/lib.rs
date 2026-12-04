@@ -1715,6 +1715,9 @@ impl Engine {
                 if self.doc.images.len() == before {
                     return Err(no_image("image.remove", id));
                 }
+                for operation in &mut self.doc.operations {
+                    operation.members.retain(|member| *member != id);
+                }
                 Ok(Effect::ImageRemoved { id })
             }
             Command::ImageFitBoard { id } => {

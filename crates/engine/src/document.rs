@@ -18,7 +18,7 @@ use stencilcraft_doc::templates::{
 };
 use stencilcraft_doc::{
     CutStyle, Document, Group, GroupChild, Guide, GuideAxis, Operation, OperationKind,
-    OperationSettings, Orientation, Page, PagePreset, PageSetup,
+    OperationSettings, Orientation, Page, PagePreset, PageSetup, Strategy,
 };
 
 use super::{
@@ -141,6 +141,8 @@ pub enum DocumentCommand {
     OperationSetSettings {
         id: u64,
         settings: OperationSettings,
+        #[serde(default)]
+        drop_incompatible_members: bool,
     },
     /// Set or clear (`null`) an operation's material colour, `#rrggbb`.
     #[serde(rename = "operation.set-color")]
@@ -856,6 +858,24 @@ fn editable_ids(engine: &Engine, ids: &[u64], command: &str) -> Result<Vec<u64>,
     Ok(ids)
 }
 
+fn member_ids(
+    engine: &Engine,
+    raster: bool,
+    ids: &[u64],
+    command: &str,
+) -> Result<Vec<u64>, EngineError> {
+    if !raster {
+        return editable_ids(engine, ids, command);
+    }
+    let ids = unique_ids(ids, command)?;
+    for id in &ids {
+        if engine.doc.get_image(*id).is_none() {
+            return Err(invalid(format!("{command}: no image has id {id}")));
+        }
+    }
+    Ok(ids)
+}
+
 fn apply(engine: &mut Engine, command: DocumentCommand) -> Result<Effect, EngineError> {
     let changed = Ok(Effect::Document(DocumentEffect::Changed));
     match command {
@@ -1106,7 +1126,12 @@ fn apply(engine: &mut Engine, command: DocumentCommand) -> Result<Effect, Engine
                     "operation.add-members: operation {id} is locked"
                 )));
             }
-            let ids = editable_ids(engine, &ids, "operation.add-members")?;
+            let ids = member_ids(
+                engine,
+                engine.doc.operations[p].effective_strategy() == Strategy::Raster,
+                &ids,
+                "operation.add-members",
+            )?;
             op_add_members(&mut engine.doc, id, &ids);
             Ok(Effect::ShapesStyled { ids })
         }
@@ -1123,6 +1148,18 @@ fn apply(engine: &mut Engine, command: DocumentCommand) -> Result<Effect, Engine
         }
         DocumentCommand::OperationSetKind { id, kind } => {
             let p = op_index(engine, id, "operation.set-kind")?;
+            let op = &engine.doc.operations[p];
+            let raster = op.settings.strategy == Some(Strategy::Raster);
+            let has_images = op
+                .members
+                .iter()
+                .any(|member| engine.doc.get_image(*member).is_some());
+            if raster || has_images {
+                return Err(invalid(
+                    "operation.set-kind: operation holds image members or uses the Raster strategy"
+                        .to_string(),
+                ));
+            }
             engine.doc.operations[p].kind = kind;
             changed
         }
@@ -1142,9 +1179,13 @@ fn apply(engine: &mut Engine, command: DocumentCommand) -> Result<Effect, Engine
             engine.doc.operations[p].name = name.to_string();
             changed
         }
-        DocumentCommand::OperationSetSettings { id, settings } => {
+        DocumentCommand::OperationSetSettings {
+            id,
+            settings,
+            drop_incompatible_members,
+        } => {
             let p = op_index(engine, id, "operation.set-settings")?;
-            let op = Operation {
+            let mut op = Operation {
                 id,
                 name: engine.doc.operations[p].name.clone(),
                 kind: engine.doc.operations[p].kind,
@@ -1155,9 +1196,32 @@ fn apply(engine: &mut Engine, command: DocumentCommand) -> Result<Effect, Engine
                 members: engine.doc.operations[p].members.clone(),
                 icon: engine.doc.operations[p].icon.clone(),
             };
+            let raster =
+                settings.strategy.unwrap_or_else(|| op.kind.strategy()) == Strategy::Raster;
+            let incompatible: Vec<u64> = op
+                .members
+                .iter()
+                .copied()
+                .filter(|member| {
+                    if raster {
+                        engine.doc.get_image(*member).is_none()
+                    } else {
+                        engine.doc.get_shape(*member).is_none()
+                    }
+                })
+                .collect();
+            if !incompatible.is_empty() {
+                if !drop_incompatible_members {
+                    return Err(invalid(format!(
+                        "operation.set-settings: {} member(s) are not valid for this strategy; set drop_incompatible_members to true to remove them",
+                        incompatible.len()
+                    )));
+                }
+                op.members.retain(|member| !incompatible.contains(member));
+            }
             op.validate()
                 .map_err(|e| invalid(format!("operation.set-settings: {e}")))?;
-            engine.doc.operations[p].settings = settings;
+            engine.doc.operations[p] = op;
             changed
         }
         DocumentCommand::OperationSetColor { id, color } => {
@@ -1211,7 +1275,17 @@ fn apply(engine: &mut Engine, command: DocumentCommand) -> Result<Effect, Engine
                     "operation.move-members: operation is locked".to_string(),
                 ));
             }
+            if ids.iter().any(|id| engine.doc.get_image(*id).is_some()) {
+                return Err(invalid(
+                    "operation.move-members: image members cannot be moved".to_string(),
+                ));
+            }
             let ids = editable_ids(engine, &ids, "operation.move-members")?;
+            if engine.doc.operations[p_to].effective_strategy() == Strategy::Raster {
+                return Err(invalid(
+                    "operation.move-members: target operation uses the Raster strategy".to_string(),
+                ));
+            }
             if !copy {
                 op_remove_members(&mut engine.doc, from, &ids);
             }
@@ -1223,6 +1297,12 @@ fn apply(engine: &mut Engine, command: DocumentCommand) -> Result<Effect, Engine
             if engine.doc.operations[p_to].locked {
                 return Err(invalid(
                     "operation.move-members-many: operation is locked".to_string(),
+                ));
+            }
+            if engine.doc.operations[p_to].effective_strategy() == Strategy::Raster {
+                return Err(invalid(
+                    "operation.move-members-many: target operation uses the Raster strategy"
+                        .to_string(),
                 ));
             }
             // Validate every source and every id before mutating, so a bad batch leaves the
@@ -1240,6 +1320,11 @@ fn apply(engine: &mut Engine, command: DocumentCommand) -> Result<Effect, Engine
                 if !copy && engine.doc.operations[p_from].locked {
                     return Err(invalid(
                         "operation.move-members-many: operation is locked".to_string(),
+                    ));
+                }
+                if ids.iter().any(|id| engine.doc.get_image(*id).is_some()) {
+                    return Err(invalid(
+                        "operation.move-members-many: image members cannot be moved".to_string(),
                     ));
                 }
                 let ids = editable_ids(engine, &ids, "operation.move-members-many")?;
@@ -4112,6 +4197,7 @@ mod tests {
                     power: 10.0,
                     ..OperationSettings::default()
                 },
+                drop_incompatible_members: false,
             },
         );
         assert_eq!(e.doc.operations[0].settings.power, 10.0);
@@ -4199,5 +4285,125 @@ mod tests {
         let saved = e.doc.save_json().unwrap();
         let loaded = Document::load_json(&saved).unwrap();
         assert_eq!(loaded, e.doc);
+    }
+
+    fn raster_settings() -> OperationSettings {
+        OperationSettings {
+            strategy: Some(Strategy::Raster),
+            raster: Some(stencilcraft_doc::RasterSettings::default()),
+            ..OperationSettings::default()
+        }
+    }
+
+    fn raster_op(members: Vec<u64>) -> Operation {
+        Operation {
+            id: 10,
+            name: "raster".to_string(),
+            kind: OperationKind::Engrave,
+            settings: raster_settings(),
+            color: None,
+            visible: true,
+            locked: false,
+            members,
+            icon: None,
+        }
+    }
+
+    fn image(engine: &mut Engine) -> u64 {
+        engine
+            .doc
+            .push_image(stencilcraft_doc::RasterImage {
+                id: 0,
+                name: "img".to_string(),
+                x_mm: 0.0,
+                y_mm: 0.0,
+                width_mm: 1.0,
+                height_mm: 1.0,
+                width_px: 1,
+                height_px: 1,
+                png_base64: String::new().into(),
+                original_png_base64: None,
+            })
+            .unwrap()
+    }
+
+    #[test]
+    fn strategy_switch_needs_consent_and_drops_incompatible_members() {
+        let mut e = three();
+        e.doc.operations.push(Operation {
+            id: 10,
+            name: "engrave".to_string(),
+            kind: OperationKind::Engrave,
+            settings: OperationSettings::default(),
+            color: None,
+            visible: true,
+            locked: false,
+            members: vec![1, 2],
+            icon: None,
+        });
+        let error = e
+            .run(Command::Document(DocumentCommand::OperationSetSettings {
+                id: 10,
+                settings: raster_settings(),
+                drop_incompatible_members: false,
+            }))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("2 member"), "{error}");
+        assert_eq!(e.doc.operations[0].members, vec![1, 2]);
+        run(
+            &mut e,
+            DocumentCommand::OperationSetSettings {
+                id: 10,
+                settings: raster_settings(),
+                drop_incompatible_members: true,
+            },
+        );
+        assert!(e.doc.operations[0].members.is_empty());
+        assert_eq!(
+            e.doc.operations[0].settings.strategy,
+            Some(Strategy::Raster)
+        );
+    }
+
+    #[test]
+    fn raster_operation_members_are_images_and_image_remove_clears_them() {
+        let mut e = three();
+        let image = image(&mut e);
+        e.doc.operations.push(raster_op(Vec::new()));
+        run(
+            &mut e,
+            DocumentCommand::OperationAddMembers {
+                id: 10,
+                ids: vec![image],
+            },
+        );
+        assert_eq!(e.doc.operations[0].members, vec![image]);
+        let error = e
+            .run(Command::Document(DocumentCommand::OperationAddMembers {
+                id: 10,
+                ids: vec![1],
+            }))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("no image"), "{error}");
+        e.run(Command::ImageRemove { id: image }).unwrap();
+        assert!(e.doc.operations[0].members.is_empty());
+        assert!(e.doc.get_image(image).is_none());
+    }
+
+    #[test]
+    fn raster_operation_refuses_set_kind() {
+        let mut e = three();
+        e.doc.operations.push(raster_op(Vec::new()));
+        let error = e
+            .run(Command::Document(DocumentCommand::OperationSetKind {
+                id: 10,
+                kind: OperationKind::Cut,
+            }))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("Raster"), "{error}");
+        assert_eq!(e.doc.operations[0].kind, OperationKind::Engrave);
     }
 }

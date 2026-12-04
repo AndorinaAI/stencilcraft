@@ -694,6 +694,26 @@ fn parity_doc() -> stencilcraft_doc::Document {
     doc.operations.push(eng_op);
     doc.operations
         .push(op(3, "score", OperationKind::Score, vec![score]));
+    let pixels = stencilcraft_raster::RgbaImage::from_raw(2, 2, vec![0; 16]).unwrap();
+    let png = stencilcraft_raster::encode_png_base64(&pixels).unwrap();
+    let image = doc
+        .push_image(stencilcraft_doc::RasterImage {
+            id: 0,
+            name: "raster".to_string(),
+            x_mm: 0.0,
+            y_mm: 0.0,
+            width_mm: 4.0,
+            height_mm: 4.0,
+            width_px: 2,
+            height_px: 2,
+            png_base64: png.into(),
+            original_png_base64: None,
+        })
+        .unwrap();
+    let mut raster_op = op(4, "raster", OperationKind::Engrave, vec![image]);
+    raster_op.settings.strategy = Some(stencilcraft_doc::Strategy::Raster);
+    raster_op.settings.raster = Some(stencilcraft_doc::RasterSettings::default());
+    doc.operations.push(raster_op);
     doc
 }
 

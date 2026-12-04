@@ -378,6 +378,7 @@ impl StencilApp {
             self.run_command(Command::Document(DocumentCommand::OperationSetSettings {
                 id: *id,
                 settings: profile.settings.clone(),
+                drop_incompatible_members: false,
             }));
             self.run_command(Command::Document(DocumentCommand::OperationSetColor {
                 id: *id,

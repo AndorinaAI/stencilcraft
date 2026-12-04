@@ -402,6 +402,10 @@ impl StencilApp {
             if let Some(n) = layers::pass_number(doc, index) {
                 parts.push(format!("Pass {n}"));
             }
+            // An explicit Fill or Raster choice is not visible in the icon, so the row says it.
+            if op.settings.strategy.is_some() && op.kind.process() == Some(stencilcraft_doc::Process::Laser) {
+                parts.push(format!("Laser ({})", crate::operations::strategy_label(op.effective_strategy())));
+            }
             if !op.name.eq_ignore_ascii_case(op.kind_name()) {
                 parts.push(crate::operations::emission_label(op.kind));
             }

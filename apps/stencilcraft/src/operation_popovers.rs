@@ -280,10 +280,49 @@ impl StencilApp {
                 .iter()
                 .map(|preset| Entry::new(preset.kind(), preset.label()))
                 .collect();
+        let pending_id = egui::Id::unique(("operation-settings-drop", id));
+        let mut pending: Option<(stencilcraft_doc::OperationSettings, String)> =
+            ui.data(|data| data.get_temp(pending_id));
+        let mut strategy = op.effective_strategy();
         let _ = craft_ui::popover::Popover::new("Operation settings", Bind::bound(&mut open))
             .opened_by(&anchor)
             .show(ui, |ui, _| {
                 let _ = Select::new("Kind", Bind::bound(&mut kind), &kind_entries).show(ui);
+                if kind == stencilcraft_doc::OperationKind::Engrave {
+                    let entries = [
+                        Entry::new(stencilcraft_doc::Strategy::Fill, "Fill"),
+                        Entry::new(stencilcraft_doc::Strategy::Raster, "Raster"),
+                    ];
+                    let before = strategy;
+                    let _ = Select::new("Strategy", Bind::bound(&mut strategy), &entries).show(ui);
+                    if strategy != before {
+                        settings.strategy = Some(strategy);
+                        if strategy == stencilcraft_doc::Strategy::Raster {
+                            settings.raster = Some(Default::default());
+                        }
+                    }
+                }
+                if let Some((_, message)) = &pending {
+                    let _ = Text::new(format!("Members need review: {message}")).show(ui);
+                    if Button::new("Switch and drop members")
+                        .size(ControlSize::Sm)
+                        .show(ui)
+                        .clicked()
+                    {
+                        if let Some((settings, _)) = pending.take() {
+                            let _ = self.run_command_result(Command::Document(
+                                DocumentCommand::OperationSetSettings {
+                                    id,
+                                    settings,
+                                    drop_incompatible_members: true,
+                                },
+                            ));
+                        }
+                        ui.data_mut(|data| {
+                            data.remove::<(stencilcraft_doc::OperationSettings, String)>(pending_id)
+                        });
+                    }
+                }
                 let number = |ui: &mut egui::Ui,
                               label: &str,
                               value: &mut f64,
@@ -301,6 +340,29 @@ impl StencilApp {
                         *value = v / per;
                     }
                 };
+                if strategy == stencilcraft_doc::Strategy::Raster
+                    && op.kind == stencilcraft_doc::OperationKind::Engrave
+                {
+                    let raster = settings.raster.get_or_insert_with(Default::default);
+                    ui.horizontal(|ui| {
+                        number(
+                            ui,
+                            "Line interval",
+                            &mut raster.line_interval_mm,
+                            0.01..=10.0,
+                            "{n} mm",
+                        )
+                    });
+                    ui.horizontal(|ui| {
+                        number(
+                            ui,
+                            "Overscan",
+                            &mut raster.overscan_mm,
+                            0.0..=50.0,
+                            "{n} mm",
+                        )
+                    });
+                }
                 ui.horizontal(|ui| number(ui, "Power", &mut settings.power, 0.0..=100.0, "{n}%"));
                 let _ =
                     Text::new("For G-code, 0% power and 1 pass use the export defaults.").show(ui);
@@ -349,12 +411,17 @@ impl StencilApp {
             // kind's default; a custom name is kept.
             self.set_operation_kind(id, kind);
         }
-        if settings != op.settings {
-            self.run_command(Command::Document(DocumentCommand::OperationSetSettings {
-                id,
-                settings,
-            }));
+        if settings != op.settings
+            && let Err(error) =
+                self.run_command_result(Command::Document(DocumentCommand::OperationSetSettings {
+                    id,
+                    settings: settings.clone(),
+                    drop_incompatible_members: false,
+                }))
+        {
+            pending = Some((settings, error.to_string()));
         }
+        ui.data_mut(|data| data.insert_temp(pending_id, pending));
         if open && !close {
             self.op_settings = Some((id, anchor));
         } else {
