@@ -86,6 +86,17 @@ Placeholders for further languages (Roland CAMM-GL III extensions, Summa DM/PL,
 Mimaki, Brother ScanNCut) are added the same way: a new `ProtocolId`, an
 implementation, and rows in the table.
 
+### Laser output strategies (`stencilcraft-gcode`)
+
+A laser operation is a tool plus a strategy. `Line` traces each member contour. `Fill`
+sweeps the member regions into scan lines: an interval-anchored family at the operation's
+angle, optional cross hatch, serpentine direction, and overscan runs with the beam off
+(`S0`). `Raster` samples each member image's luminance at an SVG-independent millimetre
+interval into per-pixel power, with grayscale, threshold or dithering. The strategy is
+chosen per operation; an Engrave defaults to Fill and may store a Raster override with
+its own settings. Hostile parameters and work bounds are rejected before any bytes are
+written.
+
 ### `Transport` (`transport/`)
 
 ```rust

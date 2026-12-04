@@ -65,7 +65,18 @@ clean-room posture for studying Silhouette Studio and Cricut Design Space.
    angle and line interval) and can switch to Raster per operation (image luminance
    sampled at the raster line interval, with grayscale/threshold/dither modes); Raster
    operations hold image members and refuse shapes, and removing an image drops it from
-   its operations in the same undo step. KissCut and DieCut still trace contours; passes above 10 are clamped with a warning. Profiles are GUI-only (no
+   its operations in the same undo step. A strategy switch keeps the inactive block, so
+   switching back restores its parameters. Fill accepts line interval 0.01–10 mm, angle
+   −360–360°, overscan 0–50 mm, flatten tolerance 0.001–1 mm, serpentine and cross hatch;
+   Raster accepts line interval 0.02–5 mm, threshold 0–255, 0–100 % power bounds, 0° or
+   90° scan angle and Bayer or error-diffusion dithering. Both refuse non-finite input and
+   cap work before allocating (flattening edges, source pixels, and 200,000 scan lines per
+   operation), reporting the operation name in the error. An open path or a fill that
+   sweeps no line falls back to tracing the contour rather than emitting nothing. In the
+   G-code preview a feed move with `S0` is an overscan run, not a cut path, so preview
+   path counts match the burning scan lines. KissCut and DieCut still emit
+   today's contour until their strategies exist; passes above 10 are clamped with a
+   warning. Profiles are GUI-only (no
    control-channel or MCP method), a gap against AGENTS rule 14. Missing: a material/machine preset table (the right
    numbers for a diode on 3 mm ply are the operator's, not a guess), separate
    first/last-pass settings, Z-based knife/plotter mode with per-pass depth, lead-in

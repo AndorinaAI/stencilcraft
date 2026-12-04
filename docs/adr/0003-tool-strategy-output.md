@@ -116,6 +116,27 @@ The emphasis is the amendment: under 2A only laser operations emit, so the origi
 a warning. Criterion 6 is unchanged and continues to guard the skip behaviour. The operator
 updates `ROADMAP.md`; this plan does not edit the roadmap.
 
+### Phase 6 — stored strategy override (accepted 2026-12-04)
+
+Phase 6 adds Raster as a `Strategy` on `Process::Laser`. Because kind and
+(process, strategy) are one-to-one for the nine non-Guide kinds, Engrave's default pair is
+`(Laser, Fill)`; Raster cannot be a second kind without changing the kind model (Phase 6
+D-04). The document therefore stores an optional `settings.strategy` override, accepted
+only on Engrave and only for Fill or Raster:
+
+- With no override, an operation's strategy is its kind's default (`Operation::effective_strategy`).
+- An Engrave may store `strategy = Raster`; its Raster profile and export resolve the pair
+  from the stored override, not from the kind alone.
+- Switching strategy keeps the inactive block (`settings.fill` or `settings.raster`) so a
+  switch back loses nothing; the exporter reads only the effective block.
+- Profile definitions are keyed by (process, strategy), so (Laser, Fill) and (Laser,
+  Raster) remain separate definitions sharing one registry.
+- Raster operations hold image members; shape members are refused, and removing an image
+  drops it from its operations in the same undo step.
+
+A stored override that does not belong to the kind (for example Raster on a Cut) is
+ignored and the kind's default pair applies.
+
 ## Consequences
 
 - Power, feed and passes come from each operation's `OperationSettings` when set. Because

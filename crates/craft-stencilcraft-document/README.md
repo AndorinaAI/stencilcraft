@@ -15,3 +15,12 @@ layers or operations. Dangling or duplicate memberships are pruned on load and s
 
 Only format version 2 is supported. Files using the obsolete development schema (version 1) or
 any unsupported version are rejected; there is no migration or downgrade path.
+
+## Vendor status
+
+This directory is a temporary vendor copy of `craft-stencilcraft-document` from the
+`craft-libs` repository. The app pins `craft-libs` revision `6778f5e` and patches the
+dependency to this copy because the strategy-settings changes for Phase 6 have not landed
+upstream yet. Fixes made here are ported to `craft-libs` pull request #5292; once it is
+merged and the revision is bumped, delete this copy and drop the `[patch]` entry so there
+is one source of truth.
