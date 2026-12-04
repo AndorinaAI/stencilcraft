@@ -669,7 +669,13 @@ fn parity_doc() -> stencilcraft_doc::Document {
         doc.push_shape(0, p).unwrap().id
     };
     let cut = add(&mut doc, 0.0);
-    let eng = add(&mut doc, 20.0);
+    let mut square = kurbo::BezPath::new();
+    square.move_to(kurbo::Point::new(0.0, 20.0));
+    square.line_to(kurbo::Point::new(10.0, 20.0));
+    square.line_to(kurbo::Point::new(10.0, 30.0));
+    square.line_to(kurbo::Point::new(0.0, 30.0));
+    square.close_path();
+    let eng = doc.push_shape(0, square).unwrap().id;
     let score = add(&mut doc, 40.0);
     let _orphan = add(&mut doc, 60.0);
     let op = |id: u64, name: &str, kind: OperationKind, members: Vec<u64>| Operation {
@@ -690,6 +696,15 @@ fn parity_doc() -> stencilcraft_doc::Document {
     let mut eng_op = op(2, "engrave", OperationKind::Engrave, vec![eng]);
     eng_op.settings.power = 20.0;
     eng_op.settings.speed_mm_per_min = 3000.0;
+    eng_op.settings.strategy = Some(stencilcraft_doc::Strategy::Fill);
+    eng_op.settings.fill = Some(stencilcraft_doc::SweepSettings {
+        line_interval_mm: 2.5,
+        angle_deg: 0.0,
+        bidirectional: true,
+        overscan_mm: 1.0,
+        cross_hatch: false,
+        flatten_tolerance_mm: 0.01,
+    });
     doc.operations.push(cut_op);
     doc.operations.push(eng_op);
     doc.operations
@@ -721,6 +736,59 @@ fn save_native(doc: &stencilcraft_doc::Document, dir: &std::path::Path) -> PathB
     let path = dir.join("parity.stencilcraft");
     stencilcraft_doc::save_to(doc, path.to_string_lossy().as_ref()).expect("save native document");
     path
+}
+
+#[test]
+fn phase6_fixtures_load_export_and_round_trip() {
+    let dir = fresh_out_dir();
+    for name in [
+        "sweep-fill",
+        "sweep-crosshatch",
+        "sweep-shallow-edge",
+        "raster-gradient",
+        "raster-missing-image",
+    ] {
+        let source = example(&format!("phase6/{name}.stencilcraft"));
+        let doc = stencilcraft_doc::load_from(&source).expect("fixture loads");
+        doc.validate().expect("fixture validates");
+
+        let again = dir.join(format!("{name}-roundtrip.stencilcraft"));
+        stencilcraft_doc::save_to(&doc, again.to_string_lossy().as_ref()).expect("fixture saves");
+        let reloaded =
+            stencilcraft_doc::load_from(again.to_string_lossy().as_ref()).expect("reload");
+        assert_eq!(doc, reloaded, "{name} must round-trip unchanged");
+
+        let export = dir.join(format!("{name}.gcode"));
+        let mut cmd = bin();
+        cmd.args([
+            "run",
+            "--in",
+            &source,
+            "--export",
+            &export.to_string_lossy(),
+        ]);
+        let run = cmd.output().expect("CLI starts");
+        expect_exit0(&run, &String::from_utf8_lossy(&run.stdout));
+
+        let golden = ws_root()
+            .join("examples/phase6/expected")
+            .join(format!("{name}.gcode"));
+        if golden.exists() {
+            let expected = std::fs::read_to_string(&golden).expect("read golden");
+            let actual = std::fs::read_to_string(&export).expect("read export");
+            assert_eq!(actual, expected, "{name} drifted from its golden");
+        }
+    }
+
+    // The missing-image fixture reports the warning and writes no stroke.
+    let empty = dir.join("raster-missing-image.gcode");
+    assert!(
+        std::fs::read_to_string(&empty)
+            .expect("missing-image export")
+            .lines()
+            .all(|line| !line.starts_with("G1 ")),
+        "a Raster operation without an image emits no strokes"
+    );
 }
 
 #[test]

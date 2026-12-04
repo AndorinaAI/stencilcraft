@@ -1,0 +1,64 @@
+{
+ "stencilcraft": {
+  "name": "stencilcraft",
+  "version": 2
+ },
+ "board": {
+  "width_mm": 100.0,
+  "height_mm": 150.0
+ },
+ "kerf": {
+  "apply_to_exports": false,
+  "width_mm": 0.0
+ },
+ "layers": [
+  {
+   "name": "base",
+   "visible": true,
+   "members": []
+  }
+ ],
+ "operations": [
+  {
+   "id": 2,
+   "name": "gradient",
+   "kind": "engrave",
+   "members": [
+    1
+   ],
+   "settings": {
+    "power": 60.0,
+    "speed_mm_per_min": 2000.0,
+    "passes": 1,
+    "strategy": "raster",
+    "raster": {
+     "line_interval_mm": 2.0,
+     "mode": "grayscale",
+     "threshold": 128,
+     "min_power_pct": 0.0,
+     "max_power_pct": 100.0,
+     "invert": false,
+     "scan_angle_deg": 0.0,
+     "bidirectional": true,
+     "overscan_mm": 1.0,
+     "dither": "bayer"
+    }
+   }
+  }
+ ],
+ "shapes": [],
+ "next-shape-id": 3,
+ "images": [
+  {
+   "id": 1,
+   "name": "gradient",
+   "x_mm": 10.0,
+   "y_mm": 10.0,
+   "width_mm": 16.0,
+   "height_mm": 16.0,
+   "width_px": 8,
+   "height_px": 8,
+   "png_base64": "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAYAAADED76LAAAAYElEQVR42hXKQRHAMAgAsIqZGMQgYhIQgxjEcLelj/xyznm/hyApmmE55xEIkqIZ9rkhBIKkaIaNG1IgSIpm2LyhBIKkaIatG1ogSIpm2L5hBIKkaIadG1YgSIpm2H2/H9t+nsEiBBWLAAAAAElFTkSuQmCC"
+  }
+ ]
+}

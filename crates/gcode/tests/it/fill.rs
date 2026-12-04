@@ -85,5 +85,21 @@ fn fill_export_previews_as_many_scan_paths() -> Result<(), Box<dyn std::error::E
         paths > 3,
         "the G-code preview shows the fill sweep as scan paths, got {paths}"
     );
+    // Every scan line is one burn run; the overscan feeds are `G1 … S0` and must
+    // not inflate the preview's path count.
+    let burns = report
+        .text
+        .lines()
+        .filter(|line| line.starts_with("G1 ") && !line.contains(" S0 "))
+        .count();
+    assert_eq!(
+        paths, burns,
+        "preview paths must equal the burning scan lines:\n{}",
+        report.text
+    );
+    assert!(
+        report.text.contains(" S0 "),
+        "the fixture exercises laser-off overscan feeds"
+    );
     Ok(())
 }
