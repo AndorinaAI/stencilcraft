@@ -371,19 +371,27 @@ impl StencilApp {
             return;
         };
         for id in ids {
-            self.run_command(Command::Document(DocumentCommand::OperationSetKind {
-                id: *id,
-                kind: profile.kind,
-            }));
-            self.run_command(Command::Document(DocumentCommand::OperationSetSettings {
-                id: *id,
-                settings: profile.settings.clone(),
-                drop_incompatible_members: false,
-            }));
-            self.run_command(Command::Document(DocumentCommand::OperationSetColor {
-                id: *id,
-                color: Some(profile.color.clone()),
-            }));
+            let commands = [
+                DocumentCommand::OperationSetKind {
+                    id: *id,
+                    kind: profile.kind,
+                },
+                DocumentCommand::OperationSetSettings {
+                    id: *id,
+                    settings: profile.settings.clone(),
+                    drop_incompatible_members: false,
+                },
+                DocumentCommand::OperationSetColor {
+                    id: *id,
+                    color: Some(profile.color.clone()),
+                },
+            ];
+            for command in commands {
+                if let Err(error) = self.run_command_result(Command::Document(command)) {
+                    self.status = format!("could not link profile {}: {error}", profile.name);
+                    return;
+                }
+            }
             self.detached_ops.remove(id);
         }
         self.status = format!(

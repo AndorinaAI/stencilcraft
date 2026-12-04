@@ -1853,6 +1853,9 @@ pub struct StencilApp {
     pub op_settings: Option<(u64, egui::Response)>,
     /// One-frame open command for the settings popover.
     pub op_settings_open: bool,
+    /// The engine instance the settings popover was opened on: a pending
+    /// strategy switch belongs to that document, never a same-numbered operation.
+    pub op_settings_engine: Option<u64>,
     /// The rename popover: the operation id and its anchor.
     pub op_rename: Option<(u64, egui::Response)>,
     /// The rename popover stays open until it closes itself.
@@ -2262,6 +2265,7 @@ impl StencilApp {
             profile_color_popup: None,
             op_settings: None,
             op_settings_open: false,
+            op_settings_engine: None,
             op_rename: None,
             op_rename_open: false,
             op_rename_text: String::new(),

@@ -122,6 +122,7 @@ impl StencilApp {
             OpAct::Settings => {
                 self.op_settings = Some((id, anchor));
                 self.op_settings_open = true;
+                self.op_settings_engine = Some(self.engine.instance_id());
             }
             OpAct::Kind(kind) => self.set_operation_kind(id, kind),
             OpAct::Up => self.run_command(Command::Document(DocumentCommand::OperationMove {
@@ -319,6 +320,7 @@ impl StencilApp {
         if let Some((id, anchor)) = hits.settings_click.take() {
             self.op_settings = Some((id, anchor));
             self.op_settings_open = true;
+            self.op_settings_engine = Some(self.engine.instance_id());
         }
         if let Some(id) = hits.delete_click.take() {
             self.run_command(Command::Document(DocumentCommand::OperationDelete { id }));

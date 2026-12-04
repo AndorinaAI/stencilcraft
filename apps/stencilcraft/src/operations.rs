@@ -98,6 +98,18 @@ pub fn pair_for_kind(kind: OperationKind) -> Option<(Process, Strategy)> {
     kind.process().map(|process| (process, kind.strategy()))
 }
 
+/// The `(process, strategy)` pair an operation's stored settings name: its
+/// explicit strategy override, else the kind's default. `None` when the override
+/// does not belong to the kind (e.g. a Cut stored with Raster).
+pub fn pair_for_settings(
+    kind: OperationKind,
+    settings: &stencilcraft_doc::OperationSettings,
+) -> Option<(Process, Strategy)> {
+    let process = kind.process()?;
+    let strategy = settings.strategy.unwrap_or_else(|| kind.strategy());
+    (kind_for(process, strategy) == Some(kind)).then_some((process, strategy))
+}
+
 /// The kind a `(process, strategy)` pair names. The nine non-Guide kinds map
 /// one-to-one, so the answer is unique.
 pub fn kind_for(process: Process, strategy: Strategy) -> Option<OperationKind> {
@@ -375,6 +387,7 @@ const PROCESS_LABELS: &[(Process, &str)] = &[
 const STRATEGY_LABELS: &[(Strategy, &str)] = &[
     (Strategy::Line, "Line"),
     (Strategy::Fill, "Fill"),
+    (Strategy::Raster, "Raster"),
     (Strategy::Pocket, "Pocket"),
     (Strategy::Drill, "Drill"),
     (Strategy::Score, "Score"),
@@ -1588,6 +1601,42 @@ mod tests {
         names.sort_unstable();
         names.dedup();
         assert_eq!(names.len(), 3, "three distinct names");
+    }
+
+    #[test]
+    fn pair_for_settings_uses_the_stored_strategy() {
+        let engrave = OperationKind::Engrave;
+        let fill = OperationSettings {
+            strategy: Some(Strategy::Fill),
+            ..OperationSettings::default()
+        };
+        let raster = OperationSettings {
+            strategy: Some(Strategy::Raster),
+            ..OperationSettings::default()
+        };
+        assert_eq!(
+            pair_for_settings(engrave, &fill),
+            Some((Process::Laser, Strategy::Fill))
+        );
+        assert_eq!(
+            pair_for_settings(engrave, &raster),
+            Some((Process::Laser, Strategy::Raster)),
+            "an Engrave stored as Raster imports as the Raster pair"
+        );
+        assert_eq!(
+            pair_for_settings(engrave, &OperationSettings::default()),
+            Some((Process::Laser, Strategy::Fill)),
+            "an unset strategy keeps the kind's default pair"
+        );
+        let bad = OperationSettings {
+            strategy: Some(Strategy::Raster),
+            ..OperationSettings::default()
+        };
+        assert_eq!(
+            pair_for_settings(OperationKind::Cut, &bad),
+            None,
+            "a Cut cannot store the Raster override"
+        );
     }
 
     #[test]

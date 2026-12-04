@@ -130,21 +130,42 @@ impl StencilApp {
             return;
         }
         let name = op.name.clone();
+        let what = if op.effective_strategy() == stencilcraft_doc::Strategy::Raster {
+            "image"
+        } else {
+            "shape"
+        };
         self.run_command(Command::Document(DocumentCommand::OperationAddMembers {
             id,
             ids: ids.to_vec(),
         }));
-        self.status = format!("added {} shape(s) to {name}", ids.len());
+        self.status = format!("added {} {what}(s) to {name}", ids.len());
     }
 
-    /// Add the geometry selection to the current operation.
+    /// Add the geometry selection to the current operation. A Raster operation
+    /// takes the selected placed image; any other operation takes selected shapes.
     pub(crate) fn add_selected_to_current_operation(&mut self) {
         let Some(id) = self.current_operation_id() else {
             self.status = "select an operation to add the shapes to".to_string();
             return;
         };
-        let ids = self.selected_shapes.clone();
-        self.add_shapes_to_operation(id, &ids);
+        let raster = self
+            .engine
+            .doc
+            .operations
+            .iter()
+            .find(|op| op.id == id)
+            .is_some_and(|op| op.effective_strategy() == stencilcraft_doc::Strategy::Raster);
+        if raster {
+            let Some(image) = self.selected_image else {
+                self.status = "select an image to add to the raster operation".to_string();
+                return;
+            };
+            self.add_shapes_to_operation(id, &[image]);
+        } else {
+            let ids = self.selected_shapes.clone();
+            self.add_shapes_to_operation(id, &ids);
+        }
     }
 
     /// The colour an operation is shown in: its profile's when it is linked to one (the
@@ -176,6 +197,77 @@ impl StencilApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn raster_operation_takes_the_selected_image() {
+        use stencilcraft_engine::Effect;
+
+        let mut app = StencilApp::new(None);
+        let place = |app: &mut StencilApp, name: &str| {
+            let image = stencilcraft_doc::RasterImage {
+                id: 0,
+                name: name.to_string(),
+                x_mm: 0.0,
+                y_mm: 0.0,
+                width_mm: 10.0,
+                height_mm: 10.0,
+                width_px: 1,
+                height_px: 1,
+                png_base64: "x".into(),
+                original_png_base64: None,
+            };
+            let Effect::ImageAdded { id } = app
+                .engine
+                .run(Command::ImagePlace { image })
+                .expect("image.place")
+            else {
+                panic!("image.place");
+            };
+            id
+        };
+        let first = place(&mut app, "first");
+        let second = place(&mut app, "second");
+        app.run_command_result(Command::Document(DocumentCommand::OperationCreate {
+            name: "raster".to_string(),
+            kind: stencilcraft_doc::OperationKind::Engrave,
+            settings: stencilcraft_doc::OperationSettings {
+                strategy: Some(stencilcraft_doc::Strategy::Raster),
+                raster: Some(Default::default()),
+                ..Default::default()
+            },
+            color: None,
+            icon: None,
+            members: vec![first],
+        }))
+        .expect("operation.create");
+        let op = app
+            .engine
+            .doc
+            .operations
+            .last()
+            .map(|op| op.id)
+            .expect("operation created");
+        app.op_selection.lead = Some(OpKey::Op(op));
+        app.selected_image = Some(second);
+        app.selected_shapes.clear();
+
+        app.add_selected_to_current_operation();
+
+        assert_eq!(
+            app.engine
+                .doc
+                .operations
+                .last()
+                .map(|op| op.members.clone()),
+            Some(vec![first, second]),
+            "the selected image becomes a Raster member"
+        );
+        assert!(
+            app.status.contains("image"),
+            "status names an image: {}",
+            app.status
+        );
+    }
 
     #[test]
     fn selecting_members_leaves_group_mates_outside_the_operation_unselected() {
