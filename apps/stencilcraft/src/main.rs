@@ -8847,6 +8847,68 @@ mod tests {
     }
 
     #[test]
+    fn a_square_with_fill_previews_and_exports_scan_lines() {
+        let mut app = StencilApp::new(None);
+        app.run_command(Command::ShapeAddRect {
+            x: 10.0,
+            y: 10.0,
+            width: 30.0,
+            height: 30.0,
+        });
+        let shape = app.engine.doc.shapes().next().expect("one shape").id;
+        app.run_command(Command::Document(DocumentCommand::OperationCreate {
+            name: "engrave".to_string(),
+            kind: stencilcraft_doc::OperationKind::Engrave,
+            settings: stencilcraft_doc::OperationSettings {
+                power: 10.0,
+                speed_mm_per_min: 1000.0,
+                strategy: Some(stencilcraft_doc::Strategy::Fill),
+                fill: Some(stencilcraft_doc::SweepSettings::default()),
+                ..Default::default()
+            },
+            color: None,
+            icon: None,
+            members: vec![shape],
+        }));
+
+        let report = export_gcode_text(
+            &app.engine.doc,
+            &stencilcraft_gcode::GcodeSettings::default(),
+        )
+        .expect("export");
+        assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+        let burns = report
+            .text
+            .lines()
+            .filter(|line| line.starts_with("G1 ") && !line.contains(" S0 "))
+            .count();
+        assert!(
+            burns > 3,
+            "a square drawn with the square tool fills with scan lines:\n{}",
+            report.text
+        );
+
+        app.refresh_gcode_preview(1.0);
+        app.refresh_gcode_preview(1.2);
+        let paths: usize =
+            if let crate::preview_panel::GcodePreviewState::Ready { preview, .. } =
+                app.gcode_preview_cache.state()
+            {
+                preview
+                    .operations
+                    .iter()
+                    .map(|operation| operation.paths.len())
+                    .sum()
+            } else {
+                panic!("the G-code preview is ready after the debounce");
+            };
+        assert!(
+            paths > 3,
+            "the preview shows the fill as scan paths, got {paths}"
+        );
+    }
+
+    #[test]
     fn export_status_reports_zero_one_and_many_warnings() {
         assert_eq!(export_status("exported", &[]), "exported");
         assert_eq!(

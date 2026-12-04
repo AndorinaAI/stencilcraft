@@ -22,13 +22,24 @@ impl<'a, 'w> StrategyEmit<Block<'a>, Sink<'w>> for Fill {
         let params = settings.as_scan();
         let max_level = sink.power.max(1);
         let mut lines = Vec::new();
+        let mut skipped = 0usize;
         for path in &block.paths {
             let more =
                 sweep(path, &params, max_level).map_err(|e| failed(&op.name, e.to_string()))?;
+            if more.is_empty() {
+                skipped += 1;
+                continue;
+            }
             checked_extend(&mut lines, more, &op.name)?;
         }
+        if skipped > 0 {
+            sink.warnings.push(format!(
+                "operation {}: Fill skipped {skipped} path(s) with no closed region",
+                op.name
+            ));
+        }
         if lines.is_empty() {
-            return crate::laser::trace(block, sink);
+            return Ok(());
         }
         write_scan_lines(block, sink, &lines)
     }

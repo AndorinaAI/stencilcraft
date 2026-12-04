@@ -103,3 +103,105 @@ fn fill_export_previews_as_many_scan_paths() -> Result<(), Box<dyn std::error::E
     );
     Ok(())
 }
+
+fn open_square(doc: &mut stencilcraft_doc::Document) -> Result<u64, Box<dyn std::error::Error>> {
+    let mut path = kurbo::BezPath::new();
+    path.move_to((0.0, 0.0));
+    path.line_to((10.0, 0.0));
+    path.line_to((10.0, 10.0));
+    path.line_to((0.0, 10.0));
+    Ok(doc.push_shape(0, path)?.id)
+}
+
+fn burn_lines(text: &str) -> usize {
+    text.lines()
+        .filter(|line| line.starts_with("G1 ") && !line.contains(" S0 "))
+        .count()
+}
+
+#[test]
+fn fill_skips_an_open_path_with_a_warning() -> Result<(), Box<dyn std::error::Error>> {
+    let mut doc = doc_with_layers();
+    let shape = open_square(&mut doc)?;
+    doc.operations.push(fill_op(vec![shape]));
+
+    let report = export_report(&doc, &GcodeSettings::default())?;
+    assert!(
+        report
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("no closed region")),
+        "an open path must warn instead of tracing: {:?}",
+        report.warnings
+    );
+    assert_eq!(
+        burn_lines(&report.text),
+        0,
+        "an open path must not be traced as an outline:\n{}",
+        report.text
+    );
+    let preview = stencilcraft_gcode::preview::parse(&report.text)?;
+    assert!(
+        preview.operations[0].paths.is_empty(),
+        "the preview must not show a silhouette for a skipped Fill"
+    );
+    Ok(())
+}
+
+#[test]
+fn fill_skips_a_closed_path_with_too_few_points() -> Result<(), Box<dyn std::error::Error>> {
+    let mut doc = doc_with_layers();
+    let mut path = kurbo::BezPath::new();
+    path.move_to((0.0, 0.0));
+    path.line_to((10.0, 0.0));
+    path.close_path();
+    let shape = doc.push_shape(0, path)?.id;
+    doc.operations.push(fill_op(vec![shape]));
+
+    let report = export_report(&doc, &GcodeSettings::default())?;
+    assert!(
+        report
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("no closed region")),
+        "a two-point closed path has no region: {:?}",
+        report.warnings
+    );
+    assert_eq!(burn_lines(&report.text), 0);
+    Ok(())
+}
+
+#[test]
+fn fill_still_sweeps_the_closed_path_next_to_an_open_one() -> Result<(), Box<dyn std::error::Error>>
+{
+    let mut doc = doc_with_layers();
+    let closed = square(&mut doc)?;
+    let mut open = kurbo::BezPath::new();
+    open.move_to((20.0, 0.0));
+    open.line_to((30.0, 0.0));
+    open.line_to((30.0, 10.0));
+    open.line_to((20.0, 10.0));
+    let open = doc.push_shape(0, open)?.id;
+    doc.operations.push(fill_op(vec![closed, open]));
+
+    let report = export_report(&doc, &GcodeSettings::default())?;
+    assert!(
+        report
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("no closed region")),
+        "the open member warns: {:?}",
+        report.warnings
+    );
+    assert!(
+        burn_lines(&report.text) > 3,
+        "the closed member still fills:\n{}",
+        report.text
+    );
+    assert!(
+        !report.text.contains("X20.0000") && !report.text.contains("X30.0000"),
+        "the open member is never traced:\n{}",
+        report.text
+    );
+    Ok(())
+}

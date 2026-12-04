@@ -262,6 +262,9 @@ mod tests {
         let mut p = kurbo::BezPath::new();
         p.move_to(Point::new(0.0, 0.0));
         p.line_to(Point::new(5.0, 0.0));
+        p.line_to(Point::new(5.0, 4.0));
+        p.line_to(Point::new(0.0, 4.0));
+        p.close_path();
         let sid = doc.push_shape(1, p).unwrap().id;
         let cid = doc
             .push_shape(0, {
@@ -304,7 +307,7 @@ mod tests {
         )
         .unwrap();
         assert!(g.contains("M4 S800"), "{g}");
-        assert!(g.contains("M4 S150"), "{g}");
+        assert!(g.contains("S150 "), "engrave power reached the burn: {g}");
     }
 
     #[test]

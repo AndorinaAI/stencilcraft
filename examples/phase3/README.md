@@ -8,7 +8,7 @@ passes; a Cut in the same document still emits.
 | Operation | Kind | Expected export |
 | --- | --- | --- |
 | `cut square` | Cut | Two passes at `S700`, `F600`, closed square. |
-| `engrave line` | Engrave | One line at `S250`, `F3000`. |
+| `engrave line` | Engrave | Engrave defaults to Fill: a closed 30 × 8 mm band at `S250`, `F3000`, swept into scan lines. |
 | `score line` | Score | One comment line and one warning; no burn. |
 | `pen line` | Draw | One comment line and one warning; no burn. |
 | `punch hole` | Punch | One comment line and one warning; no burn. |

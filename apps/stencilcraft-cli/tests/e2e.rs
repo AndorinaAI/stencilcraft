@@ -785,6 +785,7 @@ fn phase6_fixtures_load_export_and_round_trip() {
         "sweep-fill",
         "sweep-crosshatch",
         "sweep-shallow-edge",
+        "fill-open-path",
         "raster-gradient",
         "raster-missing-image",
     ] {
@@ -809,6 +810,13 @@ fn phase6_fixtures_load_export_and_round_trip() {
         ]);
         let run = cmd.output().expect("CLI starts");
         expect_exit0(&run, &String::from_utf8_lossy(&run.stdout));
+        if name == "fill-open-path" {
+            let stderr = String::from_utf8_lossy(&run.stderr);
+            assert!(
+                stderr.contains("no closed region"),
+                "the open path warns instead of tracing: {stderr}"
+            );
+        }
 
         let golden = ws_root()
             .join("examples/phase6/expected")
@@ -828,6 +836,16 @@ fn phase6_fixtures_load_export_and_round_trip() {
             .lines()
             .all(|line| !line.starts_with("G1 ")),
         "a Raster operation without an image emits no strokes"
+    );
+
+    // The open-path fixture warns and writes no stroke; it must not trace the outline.
+    let skipped = dir.join("fill-open-path.gcode");
+    assert!(
+        std::fs::read_to_string(&skipped)
+            .expect("open-path export")
+            .lines()
+            .all(|line| !line.starts_with("G1 ")),
+        "a Fill operation without a closed region emits no strokes"
     );
 }
 

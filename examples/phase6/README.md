@@ -9,11 +9,13 @@ Every file is generated from code and contains only original geometry and pixels
 | `sweep-fill.stencilcraft` | An Engrave set to Fill overhead with 2 mm lines, 1 mm overscan, serpentine. |
 | `sweep-crosshatch.stencilcraft` | The same square filled at 45° with cross hatch on. |
 | `sweep-shallow-edge.stencilcraft` | A 1.2 mm strip, narrower than two line intervals: one middle line. |
+| `fill-open-path.stencilcraft` | An open 4-point square with Fill: warns and emits no burn move. |
 | `raster-gradient.stencilcraft` | An 8×8 grayscale gradient placed at 16 mm and Rastered to power. |
 | `raster-missing-image.stencilcraft` | A Raster operation with no image: warns and emits no strokes. |
 
-`expected/*.gcode` are the deterministic CLI exports for the four files that emit
+`expected/*.gcode` are the deterministic CLI exports for the files that emit
 strokes; `configure` the same default G-code settings and compare byte for byte.
+`fill-open-path` has a golden too: it proves the open path is skipped, not traced.
 
 ## Desktop
 

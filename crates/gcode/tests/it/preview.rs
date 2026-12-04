@@ -25,13 +25,14 @@ fn parses_the_default_golden_into_two_operations() -> Result<(), Box<dyn std::er
     );
     assert!(!cut.paths[0].closed);
 
+    // The engrave member is an open line and Fill needs a closed region: the parser
+    // reports the operation with no power and no paths, not a traced outline.
     let engrave = &preview.operations[1];
     assert_eq!(engrave.name, "engrave");
     assert_eq!(engrave.kind, "engrave");
     assert_eq!(engrave.status, PreviewStatus::Emitted);
-    assert_eq!(engrave.power, Some(500));
-    assert_eq!(engrave.feed, Some(1000.0));
-    assert_eq!(engrave.paths.len(), 1);
+    assert_eq!(engrave.power, None);
+    assert_eq!(engrave.paths.len(), 0);
     Ok(())
 }
 
