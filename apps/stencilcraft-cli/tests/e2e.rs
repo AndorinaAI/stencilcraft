@@ -787,6 +787,7 @@ fn phase6_fixtures_load_export_and_round_trip() {
         "sweep-shallow-edge",
         "fill-open-path",
         "raster-gradient",
+        "raster-photo",
         "raster-missing-image",
     ] {
         let source = example(&format!("phase6/{name}.stencilcraft"));
@@ -836,6 +837,35 @@ fn phase6_fixtures_load_export_and_round_trip() {
             .lines()
             .all(|line| !line.starts_with("G1 ")),
         "a Raster operation without an image emits no strokes"
+    );
+
+    // The photo fixture comes from the import path: dark rows burn harder than light ones,
+    // and the transparent column leaves a gap in every scanline.
+    let photo = std::fs::read_to_string(dir.join("raster-photo.gcode")).expect("photo export");
+    let power_on = |row: &str| -> u32 {
+        row.split(" S")
+            .nth(1)
+            .and_then(|rest| rest.split(' ').next())
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(0)
+    };
+    let burns: Vec<&str> = photo
+        .lines()
+        .filter(|line| line.starts_with("G1 ") && !line.contains(" S0 "))
+        .collect();
+    assert!(
+        burns.len() >= 6,
+        "the photo raster burns scanline segments:\n{photo}"
+    );
+    let dark = burns.iter().map(|line| power_on(line)).max().unwrap_or(0);
+    let light = burns
+        .iter()
+        .map(|line| power_on(line))
+        .min()
+        .unwrap_or(u32::MAX);
+    assert!(
+        dark > light,
+        "black rows burn harder than white ones: {dark} vs {light}"
     );
 
     // The open-path fixture warns and writes no stroke; it must not trace the outline.

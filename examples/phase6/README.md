@@ -1,6 +1,6 @@
 # Phase 6 UAT fixtures — sweep Fill and Raster
 
-Five small documents that exercise the Phase 6 Fill sweep and Raster image paths.
+Eight small documents that exercise the Phase 6 Fill sweep and Raster image paths.
 Open them in the desktop app, run them through the CLI, or drive them over MCP.
 Every file is generated from code and contains only original geometry and pixels.
 
@@ -12,6 +12,11 @@ Every file is generated from code and contains only original geometry and pixels
 | `fill-open-path.stencilcraft` | An open 4-point square with Fill: warns and emits no burn move. |
 | `raster-gradient.stencilcraft` | An 8×8 grayscale gradient placed at 16 mm and Rastered to power. |
 | `raster-missing-image.stencilcraft` | A Raster operation with no image: warns and emits no strokes. |
+| `raster-photo.stencilcraft` | A 12 × 12 RGBA PNG written by `make-raster-photo` (dark, mid and light bands, transparent right column) imported as an image, then Rastered at a 1 mm interval: one scanline per pixel row, power following the row. |
+
+`raster-photo.stencilcraft` is generated: `cargo run -p stencilcraft-cli --bin
+make-raster-photo` rewrites the document and its golden, so review the diff by hand. The
+PNG goes through the same import path a user's file takes.
 
 `expected/*.gcode` are the deterministic CLI exports for the files that emit
 strokes; `configure` the same default G-code settings and compare byte for byte.

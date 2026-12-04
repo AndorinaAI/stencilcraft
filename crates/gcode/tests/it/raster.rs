@@ -180,3 +180,39 @@ fn oversized_grid_is_an_error() -> Result<(), Box<dyn std::error::Error>> {
     assert!(error.to_string().to_lowercase().contains("operation"));
     Ok(())
 }
+
+#[test]
+fn a_fully_transparent_image_emits_no_burn_and_warns() -> Result<(), Box<dyn std::error::Error>> {
+    let mut doc = doc_with_layers();
+    let pixels = stencilcraft_raster::RgbaImage::from_raw(2, 2, vec![0; 16]).ok_or("2x2 pixels")?;
+    let png = stencilcraft_raster::encode_png_base64(&pixels)?;
+    let image = doc.push_image(RasterImage {
+        id: 0,
+        name: "clear".to_string(),
+        x_mm: 0.0,
+        y_mm: 0.0,
+        width_mm: 4.0,
+        height_mm: 4.0,
+        width_px: 2,
+        height_px: 2,
+        png_base64: png.into(),
+        original_png_base64: None,
+    })?;
+    doc.operations.push(raster_op(vec![image]));
+
+    let report = export_report(&doc, &GcodeSettings::default())?;
+    assert!(
+        report.text.lines().all(|line| !line.starts_with("G1 ")),
+        "transparent pixels emit no burn move:\n{}",
+        report.text
+    );
+    assert!(
+        report
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("no scan line")),
+        "the skip is reported: {:?}",
+        report.warnings
+    );
+    Ok(())
+}

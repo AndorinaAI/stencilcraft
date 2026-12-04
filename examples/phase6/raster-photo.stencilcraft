@@ -1,0 +1,69 @@
+{
+  "board": {
+    "height_mm": 3.175,
+    "width_mm": 3.175
+  },
+  "images": [
+    {
+      "height_mm": 3.175,
+      "height_px": 12,
+      "id": 1,
+      "name": "photo.png",
+      "png_base64": "iVBORw0KGgoAAAANSUhEUgAAAAwAAAAMCAYAAABWdVznAAAAOElEQVR4nGMREBD4z0Ak+PDhAyMTA4mAieYaWAoKCohW3NDQQAcnMZGqgfHDhw9Ex4OAgMBgjAcA1nUK7K/3ZxEAAAAASUVORK5CYII=",
+      "width_mm": 3.175,
+      "width_px": 12,
+      "x_mm": 0.0,
+      "y_mm": 0.0
+    }
+  ],
+  "kerf": {
+    "apply_to_exports": false,
+    "width_mm": 0.0
+  },
+  "layers": [
+    {
+      "name": "base",
+      "visible": true
+    }
+  ],
+  "next-shape-id": 2,
+  "operations": [
+    {
+      "id": 1,
+      "kind": "engrave",
+      "members": [
+        1
+      ],
+      "name": "photo",
+      "settings": {
+        "deboss": false,
+        "focus_mm": 0.0,
+        "kerf_mm": 0.0,
+        "passes": 1,
+        "power": 80.0,
+        "punch_diameter_mm": null,
+        "raster": {
+          "bidirectional": true,
+          "dither": "bayer",
+          "invert": false,
+          "line_interval_mm": 1.0,
+          "max_power_pct": 100.0,
+          "min_power_pct": 0.0,
+          "mode": "grayscale",
+          "overscan_mm": 2.0,
+          "scan_angle_deg": 0.0,
+          "threshold": 128
+        },
+        "speed_mm_per_min": 1500.0,
+        "strategy": "raster",
+        "tabs": [],
+        "tip": null
+      },
+      "visible": true
+    }
+  ],
+  "stencilcraft": {
+    "name": "stencilcraft",
+    "version": 2
+  }
+}

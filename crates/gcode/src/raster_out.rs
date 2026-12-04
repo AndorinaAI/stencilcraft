@@ -22,6 +22,7 @@ impl<'a, 'w> StrategyEmit<Block<'a>, Sink<'w>> for Raster {
         }
         let params = op.settings.raster.clone().unwrap_or_default().as_scan();
         let max_level = sink.power.max(1);
+        let mut burned = 0usize;
         for image in &block.images {
             let pixels = stencilcraft_raster::image_pixels(image)
                 .map_err(|e| failed(&op.name, e.to_string()))?;
@@ -36,7 +37,16 @@ impl<'a, 'w> StrategyEmit<Block<'a>, Sink<'w>> for Raster {
             };
             let lines = scan_raster(&view, &params, max_level)
                 .map_err(|e| failed(&op.name, e.to_string()))?;
+            burned += lines.len();
             write_scan_lines(block, sink, &lines)?;
+        }
+        if burned == 0 {
+            // Every pixel is transparent or below the threshold: say so instead of showing
+            // an operation with no strokes and no reason.
+            sink.warnings.push(format!(
+                "operation {}: raster produced no scan line (every pixel is transparent or below the threshold)",
+                op.name
+            ));
         }
         Ok(())
     }
