@@ -229,7 +229,10 @@ return `MachineError::Unsupported` rather than pretending.
 
 ## Safety
 
-- Dry run is the default everywhere. MCP has no send method at all.
+- Dry run is the default everywhere. MCP has no send method at all. The desktop's
+  Machine › Dry Run (G-code) shows the laser program the exporter writes (the same
+  `export_report` as Export and the preview); the Send tab's dry run shows only the
+  cutter protocol transcript.
 - `MachineDriver::send` validates against the capabilities before any byte goes
   out; the CLI's `--device` is the only deliberate real-send step.
 - The Silhouette session refuses to cut if the firmware names another known

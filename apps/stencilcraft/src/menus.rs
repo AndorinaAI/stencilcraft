@@ -1539,7 +1539,11 @@ fn machine(app: &StencilApp) -> Vec<MenuEntry<A>> {
             A::Machine(crate::machine_menu::MachineAction::TestCut),
         )
         .into(),
-        when("Dry Run", A::DryRun, app.engine.doc.shape_count() > 0),
+        when(
+            "Dry Run (G-code)",
+            A::DryRun,
+            app.engine.doc.shape_count() > 0,
+        ),
         item("Cut", A::Machine(crate::machine_menu::MachineAction::Cut))
             .enabled(app.engine.doc.shape_count() > 0)
             .into(),

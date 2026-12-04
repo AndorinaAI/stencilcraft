@@ -38,7 +38,10 @@ pub struct OperationPreview {
 pub enum PreviewStatus {
     /// The operation produced cut paths.
     Emitted,
-    /// The operation produced nothing; the string is the writer's reason.
+    /// The operation ran but wrote no path: the string says why (an open Fill path, no
+    /// image to raster, a zero-length member). Power, feed and passes stay reported.
+    Empty(String),
+    /// The operation was not run at all; the string is the writer's reason.
     Skipped(String),
 }
 
@@ -109,6 +112,7 @@ impl OperationPreview {
     fn summary_line(&self) -> String {
         let status = match &self.status {
             PreviewStatus::Emitted => "emitted".to_string(),
+            PreviewStatus::Empty(reason) => format!("empty: {reason}"),
             PreviewStatus::Skipped(reason) => format!("skipped: {reason}"),
         };
         format!(
@@ -129,6 +133,12 @@ impl OperationPreview {
 
 /// Parse the G-code dialect [`crate::export_report`] emits.
 pub fn parse(text: &str) -> Result<Preview, PreviewError> {
+    parse_with_warnings(text, &[])
+}
+
+/// Parse the program together with the export's warnings, so an operation that ran but
+/// wrote nothing shows the writer's reason instead of a blank status.
+pub fn parse_with_warnings(text: &str, warnings: &[String]) -> Result<Preview, PreviewError> {
     let mut state = State::default();
     for (index, raw) in text.lines().enumerate() {
         let line = index + 1;
@@ -146,6 +156,9 @@ pub fn parse(text: &str) -> Result<Preview, PreviewError> {
         state.code(code, comment, line)?;
     }
     state.finish();
+    for warning in warnings {
+        state.operation_warning(warning);
+    }
     Ok(Preview {
         operations: state.operations,
     })
@@ -162,6 +175,11 @@ struct State {
     /// in the preview. When passes differ in height or focus, that value must
     /// join this key so they stay separate paths.
     seen: std::collections::HashSet<(usize, Vec<(u64, u64)>)>,
+    /// Whether the current operation emitted a move of its own since its header: the writer
+    /// opens an operation and then names it again to skip it, with no move between.
+    ran: bool,
+    /// Whether the current operation wrote a burn path of its own since its header.
+    wrote: bool,
 }
 
 impl State {
@@ -169,7 +187,10 @@ impl State {
         if let Some(rest) = comment.strip_prefix("operation ") {
             self.header(rest);
         } else if comment == "(operation hidden, skipped)" {
+            // The writer names a hidden operation twice; the second comment closes it.
             self.hidden();
+        } else if comment == "tool off" {
+            self.settle();
         } else if let Some(rest) = comment.strip_prefix("pass ") {
             self.pass_comment(rest);
         } else if let Some((power, passes)) = power_comment(comment)
@@ -181,19 +202,22 @@ impl State {
     }
 
     fn header(&mut self, rest: &str) {
-        self.finish_path();
+        self.settle();
         let (name, kind, skip) = split_header(rest);
         if let Some(reason) = skip {
             if let Some(index) = self.current {
-                let same = {
+                // The writer opens an operation and then names it again to skip it: the
+                // header just pushed and no move of its own has followed. That pair is one
+                // operation, and whatever paths it already carries are the previous
+                // operation's (an Unchanged program repeats them).
+                let pair = {
                     let op = &self.operations[index];
-                    op.name == name
-                        && op.kind == kind
-                        && op.paths.is_empty()
-                        && op.status == PreviewStatus::Emitted
+                    op.name == name && op.kind == kind && !self.ran
                 };
-                if same {
+                if pair {
+                    self.begin();
                     let op = &mut self.operations[index];
+                    op.paths.clear();
                     op.status = PreviewStatus::Skipped(reason);
                     op.power = None;
                     op.feed = None;
@@ -201,22 +225,18 @@ impl State {
                     return;
                 }
             }
-            self.operations.push(OperationPreview {
-                name,
-                kind,
-                status: PreviewStatus::Skipped(reason),
-                power: None,
-                feed: None,
-                passes: None,
-                paths: Vec::new(),
-            });
-            self.current = Some(self.operations.len() - 1);
+            self.push(name, kind, PreviewStatus::Skipped(reason));
             return;
         }
+        self.push(name, kind, PreviewStatus::Emitted);
+    }
+
+    fn push(&mut self, name: String, kind: String, status: PreviewStatus) {
+        self.begin();
         self.operations.push(OperationPreview {
             name,
             kind,
-            status: PreviewStatus::Emitted,
+            status,
             power: None,
             feed: None,
             passes: Some(1),
@@ -225,11 +245,17 @@ impl State {
         self.current = Some(self.operations.len() - 1);
     }
 
+    /// A new operation's program starts here: nothing of it has run or written yet.
+    fn begin(&mut self) {
+        self.ran = false;
+        self.wrote = false;
+    }
+
     fn hidden(&mut self) {
-        self.finish_path();
+        self.settle();
         if let Some(index) = self.current {
             let op = &mut self.operations[index];
-            if op.status == PreviewStatus::Emitted {
+            if matches!(op.status, PreviewStatus::Emitted | PreviewStatus::Empty(_)) {
                 op.status = PreviewStatus::Skipped("hidden".to_string());
                 op.power = None;
                 op.feed = None;
@@ -252,6 +278,11 @@ impl State {
     }
 
     fn code(&mut self, code: &str, comment: Option<&str>, line: usize) -> Result<(), PreviewError> {
+        if comment == Some("tool off") {
+            // The program's final tool-off closes the last operation.
+            self.settle();
+            return Ok(());
+        }
         let mut g = None;
         let mut m = None;
         let mut x = None;
@@ -288,20 +319,26 @@ impl State {
         if let Some(g) = g {
             match g {
                 0 => {
+                    self.ran = true;
                     self.finish_path();
                     self.position = PreviewPoint {
                         x: x.unwrap_or(self.position.x),
                         y: y.unwrap_or(self.position.y),
                     };
                 }
-                1 => self.cut(x, y, s, line)?,
+                1 => {
+                    self.ran = true;
+                    self.cut(x, y, s, line)?;
+                }
                 _ => {}
             }
         }
         if let Some(m) = m {
             match m {
                 3 | 4 => self.beam(s, comment),
-                5 => self.finish_path(),
+                5 => {
+                    self.wrote |= self.finish_path();
+                }
                 _ => {}
             }
         }
@@ -346,32 +383,36 @@ impl State {
         let effective = power.or_else(|| self.current_op().and_then(|op| op.power));
         if effective == Some(0) {
             // A feed move with S0 keeps the head moving with the laser off (an
-            // overscan run); it is not a cut path.
+            // overscan run); it is not a cut path. It still proves this operation ran.
             self.finish_path();
         } else {
             let path = self.path.get_or_insert_with(|| vec![self.position]);
             path.push(point);
+            // A burn path of its own: an Unchanged program repeats the previous paths
+            // without new moves.
+            self.wrote = true;
         }
         self.position = point;
         Ok(())
     }
 
-    fn finish_path(&mut self) {
+    /// Pushes the in-progress path, if it is a real cut. Returns whether one was written.
+    fn finish_path(&mut self) -> bool {
         let Some(points) = self.path.take() else {
-            return;
+            return false;
         };
         if points.len() < 2 {
-            return;
+            return false;
         }
         let Some(index) = self.current else {
-            return;
+            return false;
         };
         let first = points[0];
         let closed = points
             .last()
             .is_some_and(|last| (last.x - first.x).hypot(last.y - first.y) <= 0.001);
         let op = &mut self.operations[index];
-        if op.status == PreviewStatus::Emitted {
+        if matches!(op.status, PreviewStatus::Emitted | PreviewStatus::Empty(_)) {
             let key = points
                 .iter()
                 .map(|p| ((p.x + 0.0).to_bits(), (p.y + 0.0).to_bits()))
@@ -379,7 +420,9 @@ impl State {
             if self.seen.insert((index, key)) {
                 op.paths.push(PreviewPath { points, closed });
             }
+            return true;
         }
+        false
     }
 
     fn current_op_mut(&mut self) -> Option<&mut OperationPreview> {
@@ -393,7 +436,45 @@ impl State {
     }
 
     fn finish(&mut self) {
-        self.finish_path();
+        self.settle();
+    }
+
+    /// Ends the current operation: one that wrote a burn path is emitted, one that ran
+    /// without writing a path of its own is empty (one of the scan crate's warnings
+    /// `operation <name>: <reason>` later names the reason).
+    fn settle(&mut self) {
+        let wrote_path = std::mem::take(&mut self.wrote);
+        let remainder = self.finish_path();
+        let wrote = wrote_path || remainder;
+        let Some(index) = self.current else {
+            return;
+        };
+        let op = &mut self.operations[index];
+        if wrote {
+            op.status = PreviewStatus::Emitted;
+        } else if !matches!(op.status, PreviewStatus::Skipped(_)) {
+            // The operation ran but wrote no burn path of its own.
+            op.status = PreviewStatus::Empty("no path emitted".to_string());
+        }
+    }
+
+    /// Fills in an empty operation's reason from a writer warning that names it.
+    fn operation_warning(&mut self, warning: &str) {
+        let Some((name, reason)) = warning
+            .strip_prefix("operation ")
+            .and_then(|rest| rest.split_once(": "))
+        else {
+            return;
+        };
+        let name = name.trim();
+        if let Some(op) = self
+            .operations
+            .iter_mut()
+            .rev()
+            .find(|op| op.name == name && matches!(op.status, PreviewStatus::Empty(_)))
+        {
+            op.status = PreviewStatus::Empty(reason.trim().to_string());
+        }
     }
 }
 

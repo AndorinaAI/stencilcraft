@@ -5201,8 +5201,30 @@ impl StencilApp {
             TopMenuAction::ShowPanel(panel) => self.show_panel(panel),
             TopMenuAction::DirectSelectTool => self.active_tool = ActiveTool::DirectSelect,
             TopMenuAction::DryRun => {
-                self.show_send();
-                self.send.summary = Some(self.encode_send_summary());
+                // The laser program the machine will run, not the cutter outline.
+                self.show_panel(WorkspacePanel::GcodePreview);
+                // Read the program now, not after the preview's debounce, so this is the same
+                // program Export and the preview show.
+                self.gcode_preview_cache.refresh_now(
+                    self.engine.revision(),
+                    &stencilcraft_gcode::GcodeSettings::default(),
+                    &self.engine.doc,
+                );
+                match self.gcode_preview_cache.state() {
+                    crate::preview_panel::GcodePreviewState::Ready { report, .. } => {
+                        self.status = format!(
+                            "dry run: {} move(s), {} warning(s) — see the G-code preview",
+                            crate::preview_panel::program_moves(&report.text),
+                            report.warnings.len()
+                        );
+                    }
+                    crate::preview_panel::GcodePreviewState::Error(error) => {
+                        self.status = format!("dry run: {error}");
+                    }
+                    crate::preview_panel::GcodePreviewState::Pending => {
+                        self.status = "dry run: preview updating".to_string();
+                    }
+                }
             }
             TopMenuAction::Quit => {
                 self.quit_requested = true;
@@ -8905,6 +8927,64 @@ mod tests {
         assert!(
             paths > 3,
             "the preview shows the fill as scan paths, got {paths}"
+        );
+    }
+
+    #[test]
+    fn dry_run_shows_the_laser_program_not_the_cutter_outline() {
+        let mut app = StencilApp::new(None);
+        app.run_command(Command::ShapeAddRect {
+            x: 10.0,
+            y: 10.0,
+            width: 30.0,
+            height: 30.0,
+        });
+        let shape = app.engine.doc.shapes().next().expect("one shape").id;
+        app.run_command(Command::Document(DocumentCommand::OperationCreate {
+            name: "engrave".to_string(),
+            kind: stencilcraft_doc::OperationKind::Engrave,
+            settings: stencilcraft_doc::OperationSettings {
+                power: 10.0,
+                speed_mm_per_min: 1000.0,
+                strategy: Some(stencilcraft_doc::Strategy::Fill),
+                fill: Some(stencilcraft_doc::SweepSettings::default()),
+                ..Default::default()
+            },
+            color: None,
+            icon: None,
+            members: vec![shape],
+        }));
+
+        app.handle_menu_action(TopMenuAction::DryRun);
+
+        assert!(
+            app.workspace
+                .layout()
+                .contains(&WorkspacePanel::GcodePreview),
+            "the dry run opens the G-code preview"
+        );
+        let crate::preview_panel::GcodePreviewState::Ready { report, .. } =
+            app.gcode_preview_cache.state()
+        else {
+            panic!("the dry run computes the program at once");
+        };
+        assert!(
+            !report.warnings.is_empty() || !report.text.is_empty(),
+            "the dry run read the program"
+        );
+        let burns = report
+            .text
+            .lines()
+            .filter(|line| line.starts_with("G1 ") && !line.contains(" S0 "))
+            .count();
+        assert!(
+            burns > 3,
+            "a Fill square is a mass of scan lines, not one outline:\n{}",
+            report.text
+        );
+        assert!(
+            app.send.summary.is_none(),
+            "the cutter dry run is not what this action produced"
         );
     }
 

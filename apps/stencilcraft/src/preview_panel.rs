@@ -87,11 +87,23 @@ impl GcodePreviewCache {
         }
         self.state = match export_gcode_text(doc, settings) {
             Err(error) => GcodePreviewState::Error(error.to_string()),
-            Ok(report) => match stencilcraft_gcode::preview::parse(&report.text) {
+            Ok(report) => match stencilcraft_gcode::preview::parse_with_warnings(
+                &report.text,
+                &report.warnings,
+            ) {
                 Ok(preview) => GcodePreviewState::Ready { report, preview },
                 Err(error) => GcodePreviewState::Error(format!("preview: {error}")),
             },
         };
+    }
+
+    /// Recompute now, skipping the debounce: a menu action wants the program this frame.
+    pub fn refresh_now(&mut self, revision: u64, settings: &GcodeSettings, doc: &Document) {
+        self.key = Some(PreviewKey {
+            revision,
+            settings: settings.clone(),
+        });
+        self.compute(doc, settings);
     }
 
     pub fn state(&self) -> &GcodePreviewState {
@@ -146,9 +158,32 @@ pub fn legend_rows(
         .collect()
 }
 
+/// The program's moves with their 1-based line numbers: `G0`/`G1` and the `M3`/`M4`/`M5`
+/// that switch the beam, so the list reads like the file a machine receives.
+fn program_lines(text: &str) -> Vec<(usize, String)> {
+    text.lines()
+        .enumerate()
+        .filter_map(|(index, line)| {
+            let code = line.trim();
+            let move_or_beam = code.starts_with("G0 ")
+                || code.starts_with("G1 ")
+                || code.starts_with("M3")
+                || code.starts_with("M4")
+                || code.starts_with("M5");
+            move_or_beam.then(|| (index + 1, line.to_string()))
+        })
+        .collect()
+}
+
+/// How many moves the program contains (the line list's rows).
+pub fn program_moves(text: &str) -> usize {
+    program_lines(text).len()
+}
+
 fn status_text(status: &PreviewStatus) -> String {
     match status {
         PreviewStatus::Emitted => i18n::t("emitted"),
+        PreviewStatus::Empty(reason) => format!("{}: {reason}", i18n::t("empty")),
         PreviewStatus::Skipped(reason) => format!("{}: {reason}", i18n::t("skipped")),
     }
 }
@@ -204,6 +239,20 @@ impl StencilApp {
                         let _ = Text::new(warning.clone()).show(ui);
                     }
                 }
+                let lines = program_lines(&report.text);
+                egui::CollapsingHeader::new(i18n::t("G-code lines"))
+                    .id_salt("gcode-preview-lines")
+                    .default_open(report.warnings.is_empty())
+                    .show(ui, |ui| {
+                        egui::ScrollArea::vertical()
+                            .max_height(ui.available_height().max(120.0))
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                for (number, line) in &lines {
+                                    let _ = Text::new(format!("{number:>5}  {line}")).show(ui);
+                                }
+                            });
+                    });
             }
         }
     }
@@ -231,7 +280,7 @@ impl StencilApp {
             .iter()
             .filter(|op| !op.kind.is_guide())
             .zip(&preview.operations)
-            .filter(|(_, parsed)| matches!(parsed.status, PreviewStatus::Emitted))
+            .filter(|(_, parsed)| !parsed.paths.is_empty())
             .flat_map(|(op, parsed)| {
                 let colour = self.operation_colour(op);
                 parsed
