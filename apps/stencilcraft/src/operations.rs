@@ -435,6 +435,20 @@ pub fn emission_label(kind: OperationKind) -> String {
     }
 }
 
+/// The tool and strategy a profile runs, even while its definition id is unresolved.
+pub fn profile_pair_label(profile: &Profile) -> String {
+    match profile.kind.process() {
+        Some(process) => pair_label(
+            process,
+            profile
+                .settings
+                .strategy
+                .unwrap_or_else(|| profile.kind.strategy()),
+        ),
+        None => kind_label(profile.kind),
+    }
+}
+
 /// The row label of a definition.
 pub fn definition_label(definition: &Definition) -> String {
     pair_label(definition.process, definition.strategy)
@@ -888,14 +902,18 @@ pub fn migrate_profiles(
         else {
             continue;
         };
-        let Some((process, strategy)) = pair_for_kind(kind) else {
+        let Some(process) = kind.process() else {
             report.unmigrated += 1;
             continue;
         };
+        let strategy = profiles.items[index]
+            .settings
+            .strategy
+            .unwrap_or_else(|| kind.strategy());
         let current = definition != 0
             && definitions
                 .iter()
-                .any(|d| d.id == definition && kind_for(d.process, d.strategy) == Some(kind));
+                .any(|d| d.id == definition && d.process == process && d.strategy == strategy);
         if current {
             report.already_current += 1;
             continue;
@@ -945,6 +963,20 @@ fn linked_profile<'a>(
         return None;
     }
     matching_profile(op, profiles)
+}
+
+/// The operations currently linked to `profile`, in document order.
+pub fn linked_operation_ids(
+    profile: &Profile,
+    ops: &[stencilcraft_doc::Operation],
+    detached: &std::collections::BTreeSet<u64>,
+) -> Vec<u64> {
+    ops.iter()
+        .filter(|op| {
+            !detached.contains(&op.id) && op.kind == profile.kind && op.settings == profile.settings
+        })
+        .map(|op| op.id)
+        .collect()
 }
 
 /// How many operations in the document are linked to `profile` right now.
@@ -1357,6 +1389,30 @@ mod tests {
         assert_eq!(profiles.len(), 2);
         assert_eq!(profiles[0].definition, 1);
         assert_eq!(profiles[1].definition, 1);
+    }
+
+    #[test]
+    fn migration_binds_a_raster_profile_to_the_raster_definition() {
+        let mut definitions = Lenient::default();
+        definitions.push(definition(1, Process::Laser, Strategy::Fill));
+        let mut profiles = Lenient::default();
+        let mut raster = profile(1, "Raster", OperationKind::Engrave);
+        raster.settings.strategy = Some(Strategy::Raster);
+        raster.settings.raster = Some(Default::default());
+        raster.definition = 1;
+        profiles.push(raster);
+
+        let report = migrate_profiles(&mut definitions, &mut profiles);
+        assert_eq!(report.repaired, 1);
+        assert_ne!(
+            profiles[0].definition, 1,
+            "fill definition must not be kept"
+        );
+        assert!(definitions.iter().any(|d| {
+            d.id == profiles[0].definition
+                && d.process == Process::Laser
+                && d.strategy == Strategy::Raster
+        }));
     }
 
     #[test]

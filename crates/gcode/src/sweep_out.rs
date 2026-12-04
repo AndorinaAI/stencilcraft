@@ -14,9 +14,7 @@ pub struct Fill;
 impl<'a, 'w> StrategyEmit<Block<'a>, Sink<'w>> for Fill {
     fn emit(&self, block: &Block<'a>, sink: &mut Sink<'w>) -> Result<(), DispatchError> {
         let op = block.operation;
-        let Some(settings) = op.settings.fill.clone() else {
-            return crate::laser::trace(block, sink);
-        };
+        let settings = op.settings.fill.clone().unwrap_or_default();
         let params = settings.as_scan();
         let max_level = sink.power.max(1);
         let mut lines = Vec::new();
@@ -24,6 +22,9 @@ impl<'a, 'w> StrategyEmit<Block<'a>, Sink<'w>> for Fill {
             lines.extend(
                 sweep(path, &params, max_level).map_err(|e| failed(&op.name, e.to_string()))?,
             );
+        }
+        if lines.is_empty() {
+            return crate::laser::trace(block, sink);
         }
         write_scan_lines(block, sink, &lines)
     }

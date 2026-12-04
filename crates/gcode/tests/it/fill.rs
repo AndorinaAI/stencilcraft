@@ -56,7 +56,7 @@ fn engrave_with_fill_sweeps_the_region() -> Result<(), Box<dyn std::error::Error
 }
 
 #[test]
-fn engrave_without_fill_keeps_the_phase_3_outline() -> Result<(), Box<dyn std::error::Error>> {
+fn engrave_without_fill_settings_sweeps_with_defaults() -> Result<(), Box<dyn std::error::Error>> {
     let mut doc = doc_with_layers();
     let shape = square(&mut doc)?;
     doc.operations
@@ -64,11 +64,26 @@ fn engrave_without_fill_keeps_the_phase_3_outline() -> Result<(), Box<dyn std::e
 
     let report = export_report(&doc, &GcodeSettings::default())?;
     assert!(report.warnings.is_empty());
-    assert_eq!(
-        report.text.matches("\nG1 ").count(),
-        4,
-        "the legacy trace still runs:\n{}",
+    assert!(
+        report.text.matches("\nG1 ").count() > 3,
+        "Fill is the Engrave default, even without stored fill parameters:\n{}",
         report.text
+    );
+    Ok(())
+}
+
+#[test]
+fn fill_export_previews_as_many_scan_paths() -> Result<(), Box<dyn std::error::Error>> {
+    let mut doc = doc_with_layers();
+    let shape = square(&mut doc)?;
+    doc.operations.push(fill_op(vec![shape]));
+
+    let report = export_report(&doc, &GcodeSettings::default())?;
+    let preview = stencilcraft_gcode::preview::parse(&report.text)?;
+    let paths = preview.operations[0].paths.len();
+    assert!(
+        paths > 3,
+        "the G-code preview shows the fill sweep as scan paths, got {paths}"
     );
     Ok(())
 }

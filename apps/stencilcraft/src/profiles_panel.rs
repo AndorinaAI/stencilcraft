@@ -654,7 +654,7 @@ pub fn extraction_status(found: &operations::Extraction) -> String {
 }
 
 /// The line under a profile's name: its definition and settings. A physical profile whose
-/// definition is missing is flagged for review; a Guide has no definition by design.
+/// definition is missing shows its kind and strategy; a Guide has no definition by design.
 fn profile_row_summary(
     profile: &operations::Profile,
     definitions: &[operations::Definition],
@@ -665,8 +665,11 @@ fn profile_row_summary(
             operations::definition_label(definition),
             profile.summary()
         ),
-        None if operations::pair_for_kind(profile.kind).is_none() => profile.summary(),
-        None => format!("needs review · {}", profile.summary()),
+        None => format!(
+            "{} · {}",
+            operations::profile_pair_label(profile),
+            profile.summary()
+        ),
     }
 }
 
@@ -824,12 +827,18 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_guide_profile_is_not_flagged_for_review() {
+    fn a_profile_without_a_definition_is_not_flagged_for_review() {
         let guide = imported("Guide", stencilcraft_doc::OperationKind::Guide, 10.0);
         let summary = profile_row_summary(&guide, &[]);
         assert!(!summary.contains("needs review"), "{summary}");
         let cut = imported("Cut", stencilcraft_doc::OperationKind::Cut, 10.0);
-        assert!(profile_row_summary(&cut, &[]).starts_with("needs review"));
+        let cut = profile_row_summary(&cut, &[]);
+        assert!(!cut.contains("needs review"), "{cut}");
+        assert!(cut.starts_with(&operations::profile_pair_label(&imported(
+            "Cut",
+            stencilcraft_doc::OperationKind::Cut,
+            10.0
+        ))));
     }
 
     #[test]

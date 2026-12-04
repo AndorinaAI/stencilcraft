@@ -48,7 +48,7 @@ Feature: Operation profiles
     Given the profiles panel is open
     When I click "Profile settings Cut"
     Then "Power" is on screen
-    When I click "Close"
+    When I click "Cancel"
     Then "Power" is not on screen
 
   @OP-03
