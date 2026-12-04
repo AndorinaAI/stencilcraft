@@ -872,3 +872,20 @@ fn real_dock_gcode_preview_shows_legend_rows_and_overlay_paths() {
         });
     assert!(!scrim_after, "closing the preview removes the dim scrim");
 }
+
+#[test]
+#[ignore = "writes PNGs; run explicitly to inspect the UI"]
+fn capture_e2e_screens() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/e2e-screens");
+    std::fs::create_dir_all(&dir).unwrap();
+    for (name, mut harness) in [
+        ("shell", boot_app()),
+        ("workspace", boot_workspace()),
+        ("profiles", boot_profiles()),
+    ] {
+        let image = harness.render().expect("offscreen render");
+        image
+            .save(dir.join(format!("{name}.png")))
+            .expect("write png");
+    }
+}
