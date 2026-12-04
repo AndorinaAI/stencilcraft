@@ -54,6 +54,18 @@ Feature: Operation profiles
     Then "Power" is not on screen
 
   @OP-03
+  Scenario: a Fill profile shows its own parameters and no kerf
+    Given the profiles panel is open
+    When I click "New profile"
+    And I click "Laser · Fill profile"
+    And I click "Profile settings Laser · Fill"
+    Then "Line interval" is on screen
+    And "Angle" is on screen
+    And "Cross hatch" is on screen
+    And "Kerf" is not on screen
+    When I click "Cancel"
+
+  @OP-03
   Scenario: extracting profiles adds an operation's settings
     Given the operations and profiles panels are open
     And a nested fixture with groups "outer" and "inner"

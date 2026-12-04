@@ -176,14 +176,29 @@ impl StencilApp {
                     -100.0..=100.0,
                     "{n} mm",
                 );
-                number(
-                    ui,
-                    "Kerf",
-                    "Material width removed by the cut, used for kerf compensation.",
-                    &mut draft.0.kerf_mm,
-                    0.0..=10.0,
-                    "{n} mm",
+                // Kerf compensates a contour; a swept area or a raster has no contour to
+                // compensate.
+                let swept = matches!(
+                    draft.0.strategy.unwrap_or_else(|| profile.kind.strategy()),
+                    stencilcraft_doc::Strategy::Fill | stencilcraft_doc::Strategy::Raster
                 );
+                if !swept {
+                    number(
+                        ui,
+                        "Kerf",
+                        "Material width removed by the cut, used for kerf compensation.",
+                        &mut draft.0.kerf_mm,
+                        0.0..=10.0,
+                        "{n} mm",
+                    );
+                }
+                // The strategy's own parameters, exactly as the operation popover shows them:
+                // strictly after the scalar fields, which share their editable names.
+                ui.add_space(4.0);
+                ui.separator();
+                ui.add_space(4.0);
+                let _ =
+                    crate::operation_popovers::strategy_parameters(ui, &mut draft.0, profile.kind);
                 ui.add_space(4.0);
                 let linked_text = if linked.len() == 1 {
                     "Affects 1 linked operation.".to_string()
