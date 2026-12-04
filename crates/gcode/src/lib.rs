@@ -1,7 +1,14 @@
-//! StencilCraft G-code job policy mapped onto the shared Craft-Libs G-code writer.
+//! Grbl-style G-code for StencilCraft: the local writer and Grbl reply parsers, the preview
+//! parser, and the per-operation job policy that maps a document onto them.
+//!
+//! The writer lives here rather than in Craft-Libs so the writer, the preview parser and the
+//! export policy can be validated and developed together; promote it to Craft-Libs once the
+//! dialect is settled.
 
+pub mod grbl;
 pub mod laser;
 pub mod preview;
+pub mod writer;
 
 pub use stencilcraft_dispatch::SkipReason;
 use stencilcraft_dispatch::{Outcome, Registry};
@@ -9,12 +16,12 @@ use stencilcraft_doc::{Document, OperationKind, Process, Strategy};
 
 use laser::Sink;
 
-pub use craft_gcode::LaserMode;
+pub use writer::{Error as WriterError, LaserMode, Settings, Writer, check_power};
 
 /// Most repeated passes a job may ask for.
-pub const MAX_PASSES: u32 = craft_gcode::MAX_PASSES;
+pub const MAX_PASSES: u32 = writer::MAX_PASSES;
 /// Highest power Grbl's `S` word conventionally accepts.
-pub const MAX_POWER: u32 = craft_gcode::MAX_POWER;
+pub const MAX_POWER: u32 = writer::MAX_POWER;
 
 #[derive(Debug, thiserror::Error)]
 pub enum GcodeError {
@@ -25,7 +32,7 @@ pub enum GcodeError {
 }
 
 /// Output settings shared by the CLI and UI. Mapping layers and selecting operation power is
-/// StencilCraft policy; command syntax and encoding belong to `craft-gcode`.
+/// StencilCraft policy; command syntax and encoding belong to [`writer`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct GcodeSettings {
     pub feed_mm_per_min: f64,
@@ -50,8 +57,8 @@ impl Default for GcodeSettings {
 }
 
 impl GcodeSettings {
-    fn shared(&self) -> craft_gcode::Settings {
-        craft_gcode::Settings {
+    fn shared(&self) -> Settings {
+        Settings {
             feed_mm_per_min: self.feed_mm_per_min,
             passes: self.passes,
             ramp_power: self.ramp_power,
@@ -63,11 +70,9 @@ impl GcodeSettings {
         self.shared()
             .validate()
             .map_err(|e| GcodeError::Invalid(e.to_string()))?;
-        craft_gcode::check_power("power", self.power)
-            .map_err(|e| GcodeError::Invalid(e.to_string()))?;
+        check_power("power", self.power).map_err(|e| GcodeError::Invalid(e.to_string()))?;
         if let Some(power) = self.engrave_power {
-            craft_gcode::check_power("engrave power", power)
-                .map_err(|e| GcodeError::Invalid(e.to_string()))?;
+            check_power("engrave power", power).map_err(|e| GcodeError::Invalid(e.to_string()))?;
         }
         Ok(())
     }
@@ -115,8 +120,8 @@ pub fn export_report(doc: &Document, settings: &GcodeSettings) -> Result<GcodeRe
         doc.shape_count(),
         doc.kerf.width_mm
     );
-    let mut writer = craft_gcode::Writer::new(settings.shared(), &banner)
-        .map_err(|e| GcodeError::Invalid(e.to_string()))?;
+    let mut writer =
+        Writer::new(settings.shared(), &banner).map_err(|e| GcodeError::Invalid(e.to_string()))?;
     let mut warnings: Vec<String> = Vec::new();
     for op in doc.operations.iter().filter(|op| !op.kind.is_guide()) {
         let kind = op.kind.kind_name();

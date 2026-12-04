@@ -143,7 +143,7 @@ crates/
   tiling/           # oversized-artboard → sheet tiling with overlap
   svg/              # SVG import/export
   dxf/              # DXF (R14 ASCII, LWPOLYLINE) export
-  gcode/            # Grbl-style G-code export
+  gcode/            # Grbl-style G-code writer, reply/export parsers, export policy
   dispatch/         # tool and strategy dispatch for output, std only
   engine/           # command model + undo/redo (serde-tagged commands)
   ui-egui/          # egui frontend: canvas painter, panels, theme tokens

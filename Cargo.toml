@@ -36,7 +36,6 @@ craft-jsonrpc = { git = "https://github.com/storytold/craft-libs", rev = "351401
 craft-mcp = { git = "https://github.com/storytold/craft-libs", rev = "351401b89f3a58c33535abc50f73f15c8c8181d6" }
 craft-dxf = { git = "https://github.com/storytold/craft-libs", rev = "351401b89f3a58c33535abc50f73f15c8c8181d6" }
 craft-eps = { git = "https://github.com/storytold/craft-libs", rev = "351401b89f3a58c33535abc50f73f15c8c8181d6", features = ["paths"] }
-craft-gcode = { git = "https://github.com/storytold/craft-libs", rev = "351401b89f3a58c33535abc50f73f15c8c8181d6" }
 craft-plotter = { git = "https://github.com/storytold/craft-libs", rev = "351401b89f3a58c33535abc50f73f15c8c8181d6", features = ["serde"] }
 craft-nest = { git = "https://github.com/storytold/craft-libs", rev = "d4f749b034fcdb1db79150a5f0fb99a924f4f996" }
 craft-pdf = { git = "https://github.com/storytold/craft-libs", rev = "351401b89f3a58c33535abc50f73f15c8c8181d6", features = ["write", "paths"] }

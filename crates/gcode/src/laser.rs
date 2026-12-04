@@ -10,7 +10,7 @@ use stencilcraft_dispatch::{DispatchError, StrategyEmit, ToolDriver};
 use stencilcraft_doc::{Operation, Process, Strategy};
 use stencilcraft_geom::path_to_polylines;
 
-use crate::{GcodeError, GcodeSettings, MAX_PASSES, MAX_POWER};
+use crate::{GcodeError, GcodeSettings, MAX_PASSES, MAX_POWER, Writer};
 
 /// One operation and the polylines its member shapes flatten to, in member order.
 pub struct Block<'a> {
@@ -51,7 +51,7 @@ impl<'a> Block<'a> {
 
 /// The export sink: the shared writer, the job settings and the warnings the prepare collected.
 pub struct Sink<'w> {
-    pub writer: &'w mut craft_gcode::Writer,
+    pub writer: &'w mut Writer,
     pub settings: &'w GcodeSettings,
     pub warnings: &'w mut Vec<String>,
     /// The S word chosen by `prepare` and used by the strategy bodies.

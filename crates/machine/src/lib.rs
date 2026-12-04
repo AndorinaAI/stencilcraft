@@ -15,15 +15,15 @@
 //! undocumented; encoding never touches hardware; a real send is a separate,
 //! explicit [`MachineDriver::send`]. See `docs/machine-architecture.md`.
 //!
-//! The command languages themselves live in craft-libs: `craft-plotter`
+//! The command languages themselves live in craft-libs `craft-plotter`
 //! (GP-GL incl. the Silhouette dialect, HP-GL, DMPL: job to bytes, device
-//! queries, reply parsers) and `craft-gcode` (G-code lines, Grbl replies).
-//! This crate maps a `CutJob` and a machine's `Capabilities` onto them and
-//! runs the send sessions over a transport. Protocol provenance: the
-//! `craft-plotter` README and `docs/machine.md`.
+//! queries, reply parsers) and the local `stencilcraft-gcode` (G-code lines,
+//! Grbl replies). This crate maps a `CutJob` and a machine's `Capabilities`
+//! onto them and runs the send sessions over a transport. Protocol
+//! provenance: the `craft-plotter` README and `docs/machine.md`.
 //!
 //! Layering: depends on `stencilcraft-geom` (points), `craft-plotter` and
-//! `craft-gcode` (protocols), `serde` + `toml` (the machine table), and
+//! `stencilcraft-gcode` (protocols), `serde` + `toml` (the machine table), and
 //! optionally `serialport` / `nusb`.
 
 mod capabilities;

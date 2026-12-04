@@ -9,7 +9,7 @@ description = "Vendor-neutral cutting-machine drivers for StencilCraft: capabili
 [dependencies]
 # The command languages (GP-GL, HP-GL, DMPL) and G-code: encoding and reply parsing.
 craft-plotter = { workspace = true }
-craft-gcode = { workspace = true }
+stencilcraft-gcode = { workspace = true }
 stencilcraft-geom = { workspace = true }
 # Weld on cut: the same boolean engine as the Pathfinder/Weld commands.
 vectorcraft-geom = { workspace = true }

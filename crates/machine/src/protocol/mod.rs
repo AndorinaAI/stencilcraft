@@ -3,7 +3,7 @@
 //! ready, stream, report status, and pause/cancel where the protocol has it.
 //!
 //! The languages themselves (commands, units, framing, reply formats) are in
-//! craft-libs (`craft-plotter`, `craft-gcode`). The implementations here map
+//! craft-libs (`craft-plotter`) and `stencilcraft-gcode` (Grbl). The implementations here map
 //! a job and a machine onto them and pump the session over a `Transport`:
 //! Silhouette GP-GL, three generations (`gpgl`), plain GP-GL, HP-GL and DMPL
 //! (`plotter`), Grbl G-code (`gcode`), and `Unsupported` for driver slots

@@ -66,10 +66,10 @@ clean-room posture for studying Silhouette Studio and Cricut Design Space.
    numbers for a diode on 3 mm ply are the operator's, not a guess), separate
    first/last-pass settings, Z-based knife/plotter mode with per-pass depth, lead-in
    and lead-out, and corner power compensation on acceleration-limited machines.
-   **Promotion pending:** until this feature ships, `Writer::set_passes` comes from a
-   local, out-of-repo craft-libs patch (`phase3-craft-libs-patch.toml`, craft-gcode only,
-   PR storytold/craft-libs#4636). Promote it to the monorepo after delivery and drop the
-   patch.
+   **Local ownership:** the Grbl writer and reply parsers live in `crates/gcode`
+   (`writer`, `grbl`) alongside the preview parser, so the dialect can be validated and
+   developed in one crate; `crates/machine` encodes through `stencilcraft-gcode`. Moving
+   the settled writer back to craft-libs remains a future option, not a Phase 3 blocker.
 5. **DXF**: layers carry operation colours (red cut, blue engrave; hidden layers are
    written with a negative index, the DXF "layer off" convention) so CAM tools that
    sort by colour do the right thing. Import reads LINE, LWPOLYLINE (bulges), POLYLINE,
