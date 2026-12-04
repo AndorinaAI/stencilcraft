@@ -525,7 +525,7 @@ impl Document {
     /// The operation whose members contain shape `id`, first in pass order. Image ids are
     /// never shapes, so they have no operation here.
     pub fn operation_of_shape(&self, id: u64) -> Option<&Operation> {
-        if !self.shapes.iter().any(|shape| shape.id == id) {
+        if self.images.iter().any(|image| image.id == id) {
             return None;
         }
         self.operations.iter().find(|o| o.members.contains(&id))
