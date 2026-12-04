@@ -48,6 +48,8 @@ Feature: Operation profiles
     Given the profiles panel is open
     When I click "Profile settings Cut"
     Then "Power" is on screen
+    And "Don't ask again" is on screen
+    And "Apply to 1 linked operation(s)" is not on screen
     When I click "Cancel"
     Then "Power" is not on screen
 

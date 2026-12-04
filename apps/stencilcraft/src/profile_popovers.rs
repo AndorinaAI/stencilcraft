@@ -59,9 +59,10 @@ impl StencilApp {
             return;
         };
         let key = egui::Id::unique(("profile-settings-draft", index));
+        let remembered = self.prefs.suppress_profile_apply_confirm;
         let mut draft: (stencilcraft_doc::OperationSettings, bool) = ui
             .data(|data| data.get_temp(key))
-            .unwrap_or_else(|| (profile.settings.clone(), true));
+            .unwrap_or_else(|| (profile.settings.clone(), false));
         let linked = operations::linked_operation_ids(
             &profile,
             &self.engine.doc.operations,
@@ -77,6 +78,16 @@ impl StencilApp {
                 FooterButton::new("Apply", DialogRole::Accept),
                 FooterButton::new("Cancel", DialogRole::Cancel),
             ])
+            .footer(|ui, _| {
+                // The question's own switch, in the same bar as Cancel and Apply.
+                if !remembered {
+                    let _ = Checkbox::new(Bind::bound(&mut draft.1))
+                        .label("Don't ask again")
+                        .id_salt("profile-dont-ask-again")
+                        .show(ui);
+                    ui.add_space(8.0);
+                }
+            })
             .show(ui, |ui, _| {
                 ui.set_min_width(460.0);
                 ui.horizontal(|ui| {
@@ -173,30 +184,21 @@ impl StencilApp {
                     0.0..=10.0,
                     "{n} mm",
                 );
-                ui.add_space(8.0);
-                ui.separator();
                 ui.add_space(4.0);
-                ui.horizontal(|ui| {
-                    let _ = Checkbox::new(Bind::bound(&mut draft.1))
-                        .label(format!("Apply to {} linked operation(s)", linked.len()))
-                        .id_salt("profile-apply-linked")
-                        .show(ui);
-                });
-                if draft.1 && !linked.is_empty() {
-                    let _ = Text::new(format!(
-                        "{} linked operation(s) will receive these values when you press Apply.",
-                        linked.len()
-                    ))
-                    .shade(Shade::Muted)
-                    .show(ui);
-                }
+                let linked_text = if linked.len() == 1 {
+                    "Affects 1 linked operation.".to_string()
+                } else {
+                    format!("Affects {} linked operations.", linked.len())
+                };
+                let _ = Text::new(linked_text).shade(Shade::Muted).show(ui);
             });
         ui.ctx()
             .options_mut(|options| options.warn_on_id_clash = warn_on_id_clash);
         let apply = shown.output.picked == Some(0);
         let cancel = shown.output.picked == Some(1) || shown.output.closed.is_some() || !open;
         if apply {
-            self.commit_profile_settings(index, draft.0.clone(), draft.1);
+            let remember = draft.1;
+            self.request_profile_apply(index, draft.0.clone(), remember);
             ui.data_mut(|data| data.remove::<(stencilcraft_doc::OperationSettings, bool)>(key));
             self.profile_edit = None;
             self.profile_edit_open = false;
@@ -207,6 +209,90 @@ impl StencilApp {
         } else {
             ui.data_mut(|data| data.insert_temp(key, draft));
             self.profile_edit = Some((index, anchor));
+        }
+    }
+
+    /// Applies a profile after its Apply button: when the Don't ask again box is unticked and
+    /// the linked operations carry shapes, the change waits behind the shape-count question
+    /// and this returns `false` (the confirmation dialog keeps the pending apply).
+    pub(crate) fn request_profile_apply(
+        &mut self,
+        index: usize,
+        settings: stencilcraft_doc::OperationSettings,
+        remember: bool,
+    ) -> bool {
+        let Some(profile) = self.prefs.profiles.get(index).cloned() else {
+            return false;
+        };
+        if remember {
+            self.prefs.suppress_profile_apply_confirm = true;
+            self.save_prefs();
+        }
+        let linked = operations::linked_operation_ids(
+            &profile,
+            &self.engine.doc.operations,
+            &self.detached_ops,
+        );
+        let shape_count = self.linked_shape_count(&linked);
+        let silenced = remember || self.prefs.suppress_profile_apply_confirm;
+        if silenced || shape_count == 0 {
+            self.commit_profile_settings(index, settings, true);
+            return true;
+        }
+        self.pending_profile_apply = Some(crate::PendingProfileApply {
+            index,
+            settings,
+            shape_count,
+            remember,
+        });
+        self.profile_apply_dialog_open = true;
+        false
+    }
+
+    /// Distinct shapes the given operations carry ("will affect N shapes").
+    fn linked_shape_count(&self, ids: &[u64]) -> usize {
+        let mut shapes = std::collections::BTreeSet::new();
+        for id in ids {
+            if let Some(op) = self.engine.doc.operations.iter().find(|op| op.id == *id) {
+                shapes.extend(op.members.iter().copied());
+            }
+        }
+        shapes.len()
+    }
+
+    /// The shape-count question a pending profile Apply raised.
+    pub(crate) fn profile_apply_confirm_dialog(&mut self, ui: &mut egui::Ui) {
+        let Some(pending) = self.pending_profile_apply.clone() else {
+            return;
+        };
+        let shape_word = if pending.shape_count == 1 {
+            "shape"
+        } else {
+            "shapes"
+        };
+        let body = format!(
+            "This operation change will affect {} {shape_word}. Continue?",
+            pending.shape_count
+        );
+        let mut open = self.profile_apply_dialog_open;
+        let shown = Dialog::new("Apply profile?")
+            .opened(Bind::bound(&mut open))
+            .buttons([
+                FooterButton::new("Continue", DialogRole::Accept),
+                FooterButton::new("Cancel", DialogRole::Cancel),
+            ])
+            .show(ui, |ui, _| {
+                let _ = Text::new(body.clone()).show(ui);
+            });
+        self.profile_apply_dialog_open = open;
+        if shown.output.picked == Some(0) {
+            self.pending_profile_apply = None;
+            self.profile_apply_dialog_open = false;
+            self.commit_profile_settings(pending.index, pending.settings, true);
+        } else if shown.output.picked == Some(1) || shown.output.closed.is_some() || !open {
+            // Cancel changes nothing, the profile included.
+            self.pending_profile_apply = None;
+            self.profile_apply_dialog_open = false;
         }
     }
 
@@ -302,6 +388,57 @@ mod tests {
         let id = app.engine.doc.operations.last().expect("one operation").id;
         app.apply_profile_to_selection(0, &[id]);
         (app, id)
+    }
+
+    #[test]
+    fn apply_asks_before_it_changes_linked_shapes() {
+        let (mut app, id) = app_with_linked_operation();
+        let before = app.engine.doc.operations[0].settings.power;
+        let mut settings = app.prefs.profiles[0].settings.clone();
+        settings.power = 37.0;
+
+        let applied = app.request_profile_apply(0, settings.clone(), false);
+
+        assert!(!applied, "an unticked question holds the change");
+        let pending = app.pending_profile_apply.clone().expect("a pending apply");
+        assert!(pending.shape_count >= 1, "the question names the shapes");
+        assert_eq!(app.engine.doc.operations[0].settings.power, before);
+        assert_eq!(
+            app.prefs.profiles[0].settings.power, before,
+            "the profile itself waits too"
+        );
+
+        app.commit_profile_settings(pending.index, pending.settings, true);
+        app.pending_profile_apply = None;
+        let op = app
+            .engine
+            .doc
+            .operations
+            .iter()
+            .find(|op| op.id == id)
+            .unwrap();
+        assert_eq!(op.settings.power, 37.0, "continuing applies the change");
+    }
+
+    #[test]
+    fn dont_ask_again_applies_at_once_and_is_remembered() {
+        let (mut app, _id) = app_with_linked_operation();
+        let mut settings = app.prefs.profiles[0].settings.clone();
+        settings.power = 41.0;
+
+        assert!(app.request_profile_apply(0, settings.clone(), true));
+        assert!(app.pending_profile_apply.is_none());
+        assert!(app.prefs.suppress_profile_apply_confirm);
+        assert_eq!(app.engine.doc.operations[0].settings.power, 41.0);
+
+        let mut again = settings;
+        again.power = 43.0;
+        assert!(
+            app.request_profile_apply(0, again, false),
+            "the remembered answer skips the question"
+        );
+        assert!(app.pending_profile_apply.is_none());
+        assert_eq!(app.engine.doc.operations[0].settings.power, 43.0);
     }
 
     #[test]

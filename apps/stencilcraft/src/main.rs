@@ -254,6 +254,18 @@ pub struct UserPrefs {
     /// How strongly the canvas dims behind the G-code preview (0 = no dim, 0.7 = the
     /// slider's maximum).
     pub gcode_preview_dim: f32,
+    /// Profile settings apply straight away, without the shape-count question.
+    pub suppress_profile_apply_confirm: bool,
+}
+
+/// A profile Apply held behind the shape-count question: the settings to commit, how many
+/// distinct shapes the linked operations carry, and whether the user silenced the question.
+#[derive(Clone, Debug)]
+pub struct PendingProfileApply {
+    pub index: usize,
+    pub settings: stencilcraft_doc::OperationSettings,
+    pub shape_count: usize,
+    pub remember: bool,
 }
 
 /// The current profile-model version (OUT-07: profiles carry definition ids).
@@ -375,6 +387,7 @@ impl Default for UserPrefs {
             definitions,
             profiles_version: PROFILE_MODEL_VERSION,
             gcode_preview_dim: 0.35,
+            suppress_profile_apply_confirm: false,
         }
     }
 }
@@ -1843,6 +1856,11 @@ pub struct StencilApp {
     pub pending_profile_link: Option<usize>,
     /// Whether the profile-link confirm dialog is open.
     pub profile_link_dialog_open: bool,
+    /// A profile Apply waiting for its "this affects N shapes" question, when the user has
+    /// not silenced it with the footer's Don't ask again.
+    pub pending_profile_apply: Option<PendingProfileApply>,
+    /// One-frame open command for the apply confirmation.
+    pub profile_apply_dialog_open: bool,
     /// The open profile-settings popup: the profile index and its anchor (OP-03).
     pub profile_edit: Option<(usize, egui::Response)>,
     /// One-frame open command for the profile-settings popup.
@@ -2260,6 +2278,8 @@ impl StencilApp {
             detached_ops: Default::default(),
             pending_profile_link: None,
             profile_link_dialog_open: false,
+            pending_profile_apply: None,
+            profile_apply_dialog_open: false,
             profile_edit: None,
             profile_edit_open: false,
             profile_color_popup: None,

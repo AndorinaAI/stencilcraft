@@ -39,6 +39,7 @@ impl StencilApp {
         self.operation_color_popup(ui);
         self.profile_color_popup(ui);
         self.profile_link_confirm_dialog(ui);
+        self.profile_apply_confirm_dialog(ui);
         self.profile_settings_popup(ui);
     }
 
@@ -133,6 +134,21 @@ impl StencilApp {
                 from: index,
                 to: index + 1,
             })),
+            OpAct::ClearMembers => {
+                let members = self
+                    .engine
+                    .doc
+                    .operations
+                    .get(index)
+                    .map(|op| op.members.clone())
+                    .unwrap_or_default();
+                if !members.is_empty() {
+                    self.run_command(Command::Document(DocumentCommand::OperationRemoveMembers {
+                        id,
+                        ids: members,
+                    }));
+                }
+            }
             OpAct::Delete => {
                 self.run_command(Command::Document(DocumentCommand::OperationDelete { id }))
             }
@@ -566,6 +582,12 @@ impl StencilApp {
             if index + 1 < count {
                 entries.push((format!("Move down {name}"), OpAct::Down));
             }
+            if !op.members.is_empty() {
+                entries.push((
+                    format!("Remove all members from {name}"),
+                    OpAct::ClearMembers,
+                ));
+            }
             entries.push((format!("Delete {name}"), OpAct::Delete));
             let mut chosen = None;
             Menu::context(format!("Operation actions for {name}"), response).show(ui, |ui, _| {
@@ -644,8 +666,9 @@ impl StencilApp {
         }
         if let OpKey::Op(id) = *key
             && let Some(op) = doc.operations.iter().find(|op| op.id == id)
-            && !op.members.is_empty()
         {
+            // Grouped even with no members: the row keeps its actions (delete included) and
+            // the disclosure arrow, so an emptied operation is never stuck in the list.
             row = row.group(self.open_ops.contains(&op.id));
         }
         if let Some(v) = visual {
@@ -759,6 +782,7 @@ impl StencilApp {
 enum OpAct {
     Rename,
     Settings,
+    ClearMembers,
     Kind(stencilcraft_doc::OperationKind),
     Up,
     Down,
@@ -956,6 +980,42 @@ mod tests {
             "the dropped operation moved above the target"
         );
         assert_eq!(app.engine.doc.operations[1].id, first);
+    }
+
+    #[test]
+    fn an_operation_emptied_of_members_can_still_be_deleted() {
+        let mut app = app_with_operations();
+        let id = app.engine.doc.operations[0].id;
+        let members = app.engine.doc.operations[0].members.clone();
+
+        let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx).unwrap();
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let anchor = ui.label("row");
+            app.apply_row_action(id, 0, OpAct::ClearMembers, anchor);
+        });
+        output.textures_delta.clear();
+        assert!(
+            app.engine.doc.operations[0].members.is_empty(),
+            "the row menu empties the operation"
+        );
+        let _ = members;
+
+        // A childless operation still groups its row (the disclosure arrow's anchor), so its
+        // actions, delete among them, stay reachable.
+        let doc = &app.engine.doc;
+        let op = &doc.operations[0];
+        assert_eq!(op.id, id);
+        output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let anchor = ui.label("row");
+            app.apply_row_action(id, 0, OpAct::Delete, anchor);
+        });
+        output.textures_delta.clear();
+
+        assert!(
+            app.engine.doc.operations.iter().all(|op| op.id != id),
+            "a childless operation is deleted"
+        );
     }
 
     #[test]
