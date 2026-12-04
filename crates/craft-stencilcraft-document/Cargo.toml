@@ -1,0 +1,20 @@
+[package]
+name = "craft-stencilcraft-document"
+description = "StencilCraft document model, validation, geometry, and native file codec"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+rust-version = "1.95"
+repository = "https://github.com/storytold/craft-libs"
+
+[lints]
+workspace = true
+
+[dependencies]
+craft-atomic = { workspace = true }
+craft-stencilcraft-format = { workspace = true }
+craft-svg = { workspace = true }
+kurbo = { workspace = true, features = ["serde"] }
+serde = { workspace = true, features = ["rc"] }
+serde_json = { workspace = true }
+thiserror = { workspace = true }

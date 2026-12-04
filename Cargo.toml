@@ -151,3 +151,6 @@ winit = { git = "https://github.com/storytold/winit", rev = "a517b3846ee8457d84e
 [workspace.metadata.cl]
 selection = ["stencilcraft", "stencilcraft-ui-egui"]
 tracked = ["egui", "eframe"]
+
+[patch."https://github.com/storytold/craft-libs"]
+craft-stencilcraft-document = { path = "crates/craft-stencilcraft-document" }
