@@ -959,6 +959,217 @@ fn real_dock_gcode_preview_shows_legend_rows_and_overlay_paths() {
 }
 
 #[test]
+fn a_just_imported_image_row_drags_onto_its_operation() {
+    use crate::pickers::{Pick, Picker};
+
+    let asset = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples/phase6/assets/cat-photo.png");
+    let mut h = boot_fresh();
+    h.state_mut().picker = Picker::scripted([Pick::Path(asset)]);
+    click(&mut h, "File");
+    click_menu(&mut h, "Import");
+    click_menu(&mut h, "Image…");
+    let image = h
+        .state()
+        .engine
+        .doc
+        .images
+        .first()
+        .map(|image| image.id)
+        .expect("the import places the photo");
+    let row = h.state().engine.doc.images[0].name.clone();
+    h.state_mut().sync_geometry_with_selection();
+    assert!(has_row_containing(&h, &row), "the photo has a geometry row");
+
+    click(&mut h, "New operation from all selected");
+    h.run_steps(8);
+    let op = h
+        .state()
+        .engine
+        .doc
+        .operations
+        .first()
+        .map(|operation| operation.id)
+        .expect("the operation exists");
+    h.state_mut()
+        .run_command(stencilcraft_engine::Command::Document(
+            stencilcraft_engine::document::DocumentCommand::OperationRename {
+                id: op,
+                name: "Raster Photo".to_string(),
+            },
+        ));
+    h.state_mut()
+        .run_command(stencilcraft_engine::Command::Document(
+            stencilcraft_engine::document::DocumentCommand::OperationRemoveMembers {
+                id: op,
+                ids: vec![image],
+            },
+        ));
+    h.run_steps(8);
+
+    // No click on the row first: the person drags straight from the imported photo's row,
+    // which is not in the app's selection after the operation took the image.
+    drag_row_containing(&mut h, &row, "Raster Photo");
+    h.run_steps(8);
+
+    assert_eq!(
+        h.state()
+            .engine
+            .doc
+            .operations
+            .iter()
+            .find(|operation| operation.id == op)
+            .map(|operation| operation.members.clone()),
+        Some(vec![image]),
+        "the image row drags onto the operation it was imported for"
+    );
+}
+
+/// The same drop on the real docked Geometry and Operations panels a person uses.
+#[test]
+fn real_dock_an_image_row_drags_onto_an_operation() {
+    let mut h = boot_app();
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples/phase6/raster-photo.stencilcraft");
+    h.state_mut().open_document(&path.to_string_lossy());
+    h.state_mut()
+        .open_geo_groups
+        .insert(stencilcraft_ui_egui::layers::UNASSIGNED_GROUP);
+    h.run_steps(10);
+
+    let image = h.state().engine.doc.images[0].id;
+    let op = h.state().engine.doc.operations[0].id;
+    h.state_mut()
+        .run_command(stencilcraft_engine::Command::Document(
+            stencilcraft_engine::document::DocumentCommand::OperationRename {
+                id: op,
+                name: "Raster Photo".to_string(),
+            },
+        ));
+    h.state_mut()
+        .run_command(stencilcraft_engine::Command::Document(
+            stencilcraft_engine::document::DocumentCommand::OperationRemoveMembers {
+                id: op,
+                ids: vec![image],
+            },
+        ));
+    h.run_steps(10);
+    assert!(
+        has_row_containing(&h, "cat-photo.png"),
+        "image row on screen"
+    );
+    assert!(
+        has_row_containing(&h, "Raster Photo"),
+        "operation row on screen"
+    );
+
+    // The dock repaints forever (its shell requests one every frame), so drive the drag
+    // with fixed steps instead of the settle-based helper.
+    let center = |h: &App, needle: &str| {
+        h.query_all_by_label_contains(needle)
+            .find(|n| is_row(n, |l| l.contains(needle)))
+            .map(|n| n.rect().center())
+            .unwrap_or_else(|| panic!("no row containing {needle:?}"))
+    };
+    let start = center(&h, "cat-photo.png");
+    let end = center(&h, "Raster Photo");
+    let button = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    h.event(egui::Event::PointerMoved(start));
+    h.event(button(start, true));
+    h.run_steps(2);
+    h.event(egui::Event::PointerMoved(start + (end - start) * 0.5));
+    h.run_steps(2);
+    h.event(egui::Event::PointerMoved(end));
+    h.run_steps(2);
+    h.event(button(end, false));
+    h.run_steps(6);
+
+    assert_eq!(
+        h.state()
+            .engine
+            .doc
+            .operations
+            .iter()
+            .find(|operation| operation.id == op)
+            .map(|operation| operation.members.clone()),
+        Some(vec![image]),
+        "the docked panels take the image drop"
+    );
+}
+
+/// The human gesture: click the photo's Geometry row (which selects the placed image), then
+/// drag that row onto the operation. The row must be draggable *after* it is selected, not
+/// only on a press that starts from an unselected row.
+#[test]
+fn dragging_a_selected_image_row_onto_an_operation_adds_it() {
+    let mut h = boot();
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples/phase6/raster-photo.stencilcraft");
+    h.state_mut().open_document(&path.to_string_lossy());
+    h.state_mut()
+        .open_geo_groups
+        .insert(stencilcraft_ui_egui::layers::UNASSIGNED_GROUP);
+    h.run_steps(10);
+
+    let image = h
+        .state()
+        .engine
+        .doc
+        .images
+        .first()
+        .map(|image| image.id)
+        .expect("the fixture holds a placed image");
+    let op = h
+        .state()
+        .engine
+        .doc
+        .operations
+        .first()
+        .map(|operation| operation.id)
+        .expect("the fixture holds an operation");
+    h.state_mut()
+        .run_command(stencilcraft_engine::Command::Document(
+            stencilcraft_engine::document::DocumentCommand::OperationRemoveMembers {
+                id: op,
+                ids: vec![image],
+            },
+        ));
+    h.run_steps(10);
+    assert!(
+        has_row_containing(&h, "cat-photo.png"),
+        "the image row is on screen"
+    );
+
+    raw_click_row_containing(&mut h, "cat-photo.png");
+    h.run_steps(10);
+    assert_eq!(
+        h.state().selected_image,
+        Some(image),
+        "clicking the image row selects the placed image"
+    );
+
+    drag_row_containing(&mut h, "cat-photo.png", "cat photo");
+    h.run_steps(10);
+
+    assert_eq!(
+        h.state()
+            .engine
+            .doc
+            .operations
+            .iter()
+            .find(|operation| operation.id == op)
+            .map(|operation| operation.members.clone()),
+        Some(vec![image]),
+        "the selected image row drags onto the operation like a shape row"
+    );
+}
+
+#[test]
 #[ignore = "writes PNGs; run explicitly to inspect the UI"]
 fn capture_e2e_screens() {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/e2e-screens");

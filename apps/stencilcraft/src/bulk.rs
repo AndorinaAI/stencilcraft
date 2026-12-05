@@ -175,7 +175,7 @@ impl StencilApp {
 
     /// One Raster Engrave operation over a placed image: the operation an
     /// imported photo gets from "New operation from all selected".
-    fn create_raster_operation_over_image(&mut self, image: u64) {
+    pub(crate) fn create_raster_operation_over_image(&mut self, image: u64) {
         let Some(placed) = self.engine.doc.get_image(image) else {
             self.status = "the selected image is gone".to_string();
             return;

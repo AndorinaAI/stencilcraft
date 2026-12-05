@@ -142,9 +142,10 @@ impl StencilApp {
         self.status = format!("added {} {what}(s) to {name}", ids.len());
     }
 
-    /// Add a Geometry row drag to operation `id`. A Raster operation takes the placed
-    /// images it carries; any other operation takes the shapes. What the target cannot
-    /// take is reported, and the drop never changes the document when it can take none.
+    /// Add a Geometry row drag to operation `id`, the same way for every kind of geometry:
+    /// the target takes what it can hold, and turns Raster when it is empty and gets an
+    /// image, the way a photo makes a layer raster in a cutting app. What the target cannot
+    /// take is reported, and the drop never deletes members it did not receive.
     pub(crate) fn add_geometry_to_operation(&mut self, id: u64, drag: &GeometryDrag) {
         let Some(op) = self.engine.doc.operations.iter().find(|op| op.id == id) else {
             self.status = "the target operation no longer exists".to_string();
@@ -154,8 +155,27 @@ impl StencilApp {
             self.status = format!("{} is locked", op.name);
             return;
         }
-        let raster = op.effective_strategy() == stencilcraft_doc::Strategy::Raster;
         let name = op.name.clone();
+        let mut raster = op.effective_strategy() == stencilcraft_doc::Strategy::Raster;
+        if !raster && !drag.images.is_empty() {
+            // An operation with no members of its own has nothing to lose: the dropped
+            // photo turns it Raster, exactly as dropping a photo on a layer does.
+            if op.members.is_empty() {
+                self.turn_operation_raster(id);
+                raster = true;
+            } else {
+                // A shape operation cannot hold an image (the engine refuses mixed
+                // members), and deleting the shapes it holds is not a drop's business.
+                // Honour the drop with a Raster operation for the photo instead.
+                let target = name.clone();
+                self.create_raster_operation_over_image(drag.images[0]);
+                self.status = format!(
+                    "{target} holds shapes and cannot take an image; {}",
+                    self.status
+                );
+                return;
+            }
+        }
         let (taken, skipped) = if raster {
             (&drag.images, drag.shapes.len())
         } else {
@@ -175,7 +195,33 @@ impl StencilApp {
             (count, false) => format!(" (left {count} image(s) out: not a Raster operation)"),
         };
         self.add_shapes_to_operation(id, taken);
-        self.status = format!("{}{left_out}", self.status);
+        let turned = if raster && !drag.images.is_empty() {
+            " (now a Raster operation)".to_string()
+        } else {
+            String::new()
+        };
+        self.status = format!("{}{left_out}{turned}", self.status);
+    }
+
+    /// Make an empty operation raster: Engrave (with its default name following the kind)
+    /// and the Raster strategy. Safe because the caller checked it holds no members.
+    fn turn_operation_raster(&mut self, id: u64) {
+        let Some(op) = self.engine.doc.operations.iter().find(|op| op.id == id) else {
+            return;
+        };
+        let settings = stencilcraft_doc::OperationSettings {
+            strategy: Some(stencilcraft_doc::Strategy::Raster),
+            raster: Some(stencilcraft_doc::RasterSettings::default()),
+            ..op.settings.clone()
+        };
+        if op.kind != stencilcraft_doc::OperationKind::Engrave {
+            self.set_operation_kind(id, stencilcraft_doc::OperationKind::Engrave);
+        }
+        self.run_command(Command::Document(DocumentCommand::OperationSetSettings {
+            id,
+            settings,
+            drop_incompatible_members: true,
+        }));
     }
 
     /// Add the geometry selection to the current operation. A Raster operation
@@ -325,11 +371,90 @@ mod tests {
                 .find(|op| op.id == cut)
                 .map(|op| op.members.clone()),
             Some(vec![shape]),
-            "a Cut operation takes no image member"
+            "a Cut operation keeps the shapes it holds"
+        );
+        let created = app
+            .engine
+            .doc
+            .operations
+            .iter()
+            .find(|op| op.members == vec![dragged])
+            .map(|op| op.id)
+            .unwrap_or_else(|| panic!("the drop creates a Raster operation for the photo"));
+        assert_ne!(created, cut);
+        assert!(
+            app.status.contains("cannot take an image"),
+            "status says why the photo went to its own operation: {}",
+            app.status
+        );
+    }
+
+    #[test]
+    fn an_image_dropped_on_an_empty_cut_operation_turns_it_raster() {
+        let mut app = StencilApp::new(None);
+        let image = stencilcraft_doc::RasterImage {
+            id: 0,
+            name: "photo.png".to_string(),
+            x_mm: 0.0,
+            y_mm: 0.0,
+            width_mm: 10.0,
+            height_mm: 10.0,
+            width_px: 1,
+            height_px: 1,
+            png_base64: "x".into(),
+            original_png_base64: None,
+        };
+        let image = match app.engine.run(Command::ImagePlace { image }) {
+            Ok(stencilcraft_engine::Effect::ImageAdded { id }) => id,
+            other => panic!("image.place: {other:?}"),
+        };
+        app.run_command(Command::ShapeAddRect {
+            x: 0.0,
+            y: 0.0,
+            width: 10.0,
+            height: 10.0,
+        });
+        let shape = app
+            .engine
+            .doc
+            .shapes()
+            .last()
+            .map(|shape| shape.id)
+            .expect("one shape");
+        app.run_command_result(Command::Document(DocumentCommand::OperationCreate {
+            name: "Cut".to_string(),
+            kind: stencilcraft_doc::OperationKind::Cut,
+            settings: Default::default(),
+            color: None,
+            icon: None,
+            members: vec![shape],
+        }))
+        .expect("operation.create");
+        let op = app.engine.doc.operations[0].id;
+        app.run_command(Command::Document(DocumentCommand::OperationRemoveMembers {
+            id: op,
+            ids: vec![shape],
+        }));
+        assert!(app.engine.doc.operations[0].members.is_empty());
+
+        app.add_geometry_to_operation(
+            op,
+            &GeometryDrag {
+                shapes: Vec::new(),
+                images: vec![image],
+            },
+        );
+
+        let op = &app.engine.doc.operations[0];
+        assert_eq!(op.members, vec![image], "the dropped photo is a member");
+        assert_eq!(
+            op.effective_strategy(),
+            stencilcraft_doc::Strategy::Raster,
+            "an empty operation turns raster to take the photo"
         );
         assert!(
             app.status.contains("Raster"),
-            "status says an image needs a Raster operation: {}",
+            "status says the operation turned raster: {}",
             app.status
         );
     }
