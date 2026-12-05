@@ -169,6 +169,51 @@ pub(crate) fn boot_menu() -> App {
     h
 }
 
+/// Boot the real menu, Operations panel and G-code preview over the fixture at
+/// `examples/<name>`: the export and dry-run UAT items drive this surface.
+pub(crate) fn boot_path(name: &str) -> App {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples")
+        .join(name);
+    let mut app = StencilApp::new(None);
+    app.open_document(&path.to_string_lossy());
+    let mut h = Harness::builder()
+        .with_size([1100.0, 1000.0])
+        .with_step_dt(0.05)
+        .with_max_steps(40)
+        .with_context_setup(|ctx| {
+            crate::framework::install_headless(ctx).expect("install runtime");
+        })
+        .build_ui_state(
+            |ui, app: &mut StencilApp| {
+                app.top_panel(ui);
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(ui.available_width(), 320.0),
+                        egui::Layout::top_down(egui::Align::Min),
+                        |ui| app.operations_panel(ui),
+                    );
+                    app.gcode_preview_panel(ui);
+                });
+                app.operation_overlays(ui);
+            },
+            app,
+        );
+    h.run();
+    h
+}
+
+/// Pick `option` from the `Select` named `label`: click the closed face, then the row.
+pub(crate) fn choose_option(h: &mut App, label: &str, option: &str) {
+    h.get_by_role_and_label(egui::accesskit::Role::ComboBox, label)
+        .click();
+    h.run();
+    h.get_by_role_and_label(egui::accesskit::Role::ListBoxOption, option)
+        .click();
+    h.run();
+    h.run();
+}
+
 pub(crate) fn click(h: &mut App, label: &str) {
     h.get_by_label(label).click();
     h.run();

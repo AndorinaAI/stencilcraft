@@ -281,6 +281,20 @@ fn fail(msg: impl Into<String>) -> Result<(), String> {
 
 fn step(w: &mut World, text: &str) -> Result<(), String> {
     // --- Given -------------------------------------------------------------
+    if text == "a 20 by 20 mm square on the board" {
+        w.state_mut()
+            .engine
+            .run(stencilcraft_engine::Command::ShapeAddRect {
+                x: 20.0,
+                y: 20.0,
+                width: 20.0,
+                height: 20.0,
+            })
+            .map_err(|error| error.to_string())?;
+        w.state_mut().select_all_shapes();
+        w.run();
+        return Ok(());
+    }
     if text == "a nested fixture with groups \"outer\" and \"inner\"" {
         add_nested_fixture(w.state_mut());
         w.run();
@@ -429,6 +443,15 @@ fn step(w: &mut World, text: &str) -> Result<(), String> {
     }
     if text == "the menu bar is open" {
         return w.surface(Surface::Menu);
+    }
+    if let Some(name) = between(text, "the fixture \"", "\" is open") {
+        let path = format!(
+            "{}/../../examples/phase6/{name}",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        w.state_mut().open_document(&path);
+        w.run();
+        return Ok(());
     }
 
     // --- When --------------------------------------------------------------
@@ -604,6 +627,16 @@ fn step(w: &mut World, text: &str) -> Result<(), String> {
         click_menu(w.h(), &format!("Delete {name}"));
         return Ok(());
     }
+    if let Some(rest) = text.strip_prefix("I remove all members from operation ") {
+        let n = nums(rest)
+            .first()
+            .copied()
+            .ok_or("operation number missing")? as usize;
+        let (_, name) = op_at(w, n)?;
+        open_op_menu(w, &name);
+        click_menu(w.h(), &format!("Remove all members from {name}"));
+        return Ok(());
+    }
     if let Some(rest) = text.strip_prefix("I drag the geometry row \"")
         && let Some((from, tail)) = rest.split_once("\" onto the operation row \"")
         && let Some(to) = tail.strip_suffix('"')
@@ -756,6 +789,38 @@ fn step(w: &mut World, text: &str) -> Result<(), String> {
     }
 
     // --- Then --------------------------------------------------------------
+    if text == "the G-code preview is open" {
+        return if w
+            .state()
+            .workspace
+            .layout()
+            .contains(&crate::WorkspacePanel::GcodePreview)
+        {
+            Ok(())
+        } else {
+            fail("the G-code preview panel is not open")
+        };
+    }
+    if text == "the dry run has a burn move" {
+        let burn = match w.state().gcode_preview_cache.state() {
+            crate::preview_panel::GcodePreviewState::Ready { report, .. } => report
+                .text
+                .lines()
+                .filter(|line| line.starts_with("G1 ") && !line.contains(" S0 "))
+                .count(),
+            crate::preview_panel::GcodePreviewState::Error(error) => {
+                return fail(format!("the dry run failed: {error}"));
+            }
+            crate::preview_panel::GcodePreviewState::Pending => {
+                return fail("the dry run is still pending");
+            }
+        };
+        return if burn > 0 {
+            Ok(())
+        } else {
+            fail("the dry run has no G1 move that burns")
+        };
+    }
     if let Some(n) = text
         .strip_prefix("the document has ")
         .or_else(|| text.strip_prefix("the document still has "))

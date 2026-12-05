@@ -1,0 +1,241 @@
+//! Phase 6 UAT, driven through the real UI where the app can do it (06-23).
+//!
+//! Each test names the item in `06-UAT.md` it answers. Items that need a physical
+//! cutter, or a mouse gesture the harness cannot stage, stay human; the rest either
+//! run here, through the Gherkin specs, or in the CLI/MCP suites named in the UAT's
+//! `Covered by:` column.
+
+use crate::WorkspacePanel;
+use crate::pickers::{Pick, Picker};
+use crate::preview_panel::{GcodePreviewState, legend_rows};
+use crate::ui_e2e::{App, boot_path, click, click_menu, has_label_containing};
+
+/// A fresh file under the test's directory, unique per call.
+fn temp_file(tag: &str) -> std::path::PathBuf {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    let n = NEXT.fetch_add(1, Ordering::Relaxed);
+    std::env::temp_dir().join(format!(
+        "stencilcraft-uat-{}-{tag}-{n}.gcode",
+        std::process::id()
+    ))
+}
+
+/// Answer the next File › Export G-code picker with `path`.
+fn script_export(h: &mut App, path: &std::path::Path) {
+    h.state_mut().picker = Picker::scripted([Pick::Path(path.to_path_buf())]);
+}
+
+/// File › Export G-code for Laser… through the menu: the written text and the status.
+fn export_gcode(h: &mut App) -> (String, String) {
+    let out = temp_file("export");
+    script_export(h, &out);
+    click(h, "Machine");
+    click_menu(h, "Export G-code for Laser…");
+    let text = std::fs::read_to_string(&out).unwrap_or_default();
+    let _ = std::fs::remove_file(&out);
+    (text, h.state().status.clone())
+}
+
+/// Every `G1` move with its X, Y and S word.
+fn g1_lines(text: &str) -> Vec<(f64, f64, String)> {
+    text.lines()
+        .filter_map(|line| {
+            let rest = line.strip_prefix("G1 ")?;
+            let mut x = None;
+            let mut y = None;
+            let mut s = String::new();
+            for word in rest.split_whitespace() {
+                if let Some(v) = word.strip_prefix('X').and_then(|v| v.parse().ok()) {
+                    x = Some(v);
+                } else if let Some(v) = word.strip_prefix('Y').and_then(|v| v.parse().ok()) {
+                    y = Some(v);
+                } else if let Some(v) = word.strip_prefix('S') {
+                    s = v.to_string();
+                }
+            }
+            Some((x?, y?, s))
+        })
+        .collect()
+}
+
+/// The moves that switch the beam on (`S` above zero).
+fn burns(text: &str) -> Vec<(f64, f64, u32)> {
+    g1_lines(text)
+        .into_iter()
+        .filter_map(|(x, y, s)| {
+            let power: u32 = s.parse().ok()?;
+            (power > 0).then_some((x, y, power))
+        })
+        .collect()
+}
+
+/// The preview after a Dry Run or an export, once the debounce has passed.
+fn preview_ready(h: &App) -> &GcodePreviewState {
+    h.state().gcode_preview_cache.state()
+}
+
+#[test]
+fn uat02_fill_exports_scan_lines_and_the_preview_lists_them() {
+    let mut h = boot_path("phase6/sweep-fill.stencilcraft");
+    let (text, status) = export_gcode(&mut h);
+    assert!(status.contains("exported G-code"), "status: {status}");
+    let g1 = g1_lines(&text);
+    assert!(g1.len() > 20, "one move per scan line, got {}", g1.len());
+    assert!(
+        g1.iter().any(|(_, _, s)| s == "0"),
+        "overscan runs are laser-off moves"
+    );
+    assert!(
+        burns(&text).len() > 10,
+        "the fill burns scan lines, got {}",
+        burns(&text).len()
+    );
+
+    h.state_mut().show_panel(WorkspacePanel::GcodePreview);
+    h.run_steps(12);
+    assert!(
+        has_label_containing(&h, "G-code lines"),
+        "the preview lists the program's lines"
+    );
+}
+
+#[test]
+fn uat03_a_strategy_round_trip_keeps_both_blocks() {
+    let mut h = boot_path("phase6/raster-missing-image.stencilcraft");
+    click(&mut h, "Operation settings no image");
+    assert!(
+        has_label_containing(&h, "Strategy"),
+        "the Engrave settings choose a strategy"
+    );
+    crate::ui_e2e::choose_option(&mut h, "Strategy", "Fill");
+    crate::ui_e2e::choose_option(&mut h, "Strategy", "Raster");
+    crate::ui_e2e::choose_option(&mut h, "Strategy", "Fill");
+    assert!(
+        !has_label_containing(&h, "Members need review"),
+        "an operation with no members has nothing to review"
+    );
+    let op = h.state().engine.doc.operations.first().expect("operation");
+    assert!(op.settings.fill.is_some(), "the Fill block survives");
+    assert!(op.settings.raster.is_some(), "the Raster block survives");
+    assert!(op.members.is_empty(), "no member was dropped or added");
+}
+
+#[test]
+fn uat04_cross_hatch_has_two_families_and_the_shallow_strip_one_line() {
+    let mut cross = boot_path("phase6/sweep-crosshatch.stencilcraft");
+    let (text, status) = export_gcode(&mut cross);
+    assert!(status.contains("exported G-code"), "status: {status}");
+    let moves = burns(&text);
+    assert!(moves.len() > 10, "cross hatch has many runs");
+    let (mut up, mut down) = (0, 0);
+    for pair in moves.windows(2) {
+        let (dx, dy) = (pair[1].0 - pair[0].0, pair[1].1 - pair[0].1);
+        if dx.abs() < 0.01 || dy.abs() < 0.01 {
+            continue;
+        }
+        if dx.signum() == dy.signum() {
+            up += 1;
+        } else {
+            down += 1;
+        }
+    }
+    assert!(
+        up > 0 && down > 0,
+        "two line families at 45 and -45 degrees: {up} up, {down} down"
+    );
+
+    let mut shallow = boot_path("phase6/sweep-shallow-edge.stencilcraft");
+    let (text, _) = export_gcode(&mut shallow);
+    assert_eq!(
+        burns(&text).len(),
+        1,
+        "a strip narrower than the interval exports one middle line"
+    );
+}
+
+#[test]
+fn uat06_the_gradient_raster_burns_eight_rows_with_its_ramp() {
+    let mut h = boot_path("phase6/raster-gradient.stencilcraft");
+    let (text, status) = export_gcode(&mut h);
+    assert!(status.contains("exported G-code"), "status: {status}");
+    let moves = burns(&text);
+    let mut rows: Vec<f64> = moves.iter().map(|(_, y, _)| *y).collect();
+    rows.sort_by(f64::total_cmp);
+    rows.dedup_by(|a, b| (*a - *b).abs() < 0.01);
+    assert_eq!(rows.len(), 8, "eight scan lines: {rows:?}");
+
+    // The fixture's dark side is at low X: within the first row power falls with X.
+    let first = rows[0];
+    let mut row: Vec<(f64, u32)> = moves
+        .iter()
+        .filter(|(_, y, _)| (*y - first).abs() < 0.01)
+        .map(|(x, _, p)| (*x, *p))
+        .collect();
+    row.sort_by(|a, b| a.0.total_cmp(&b.0));
+    assert!(
+        row.windows(2).all(|pair| pair[0].1 >= pair[1].1),
+        "power follows the gradient across the row: {row:?}"
+    );
+}
+
+#[test]
+fn uat07_a_missing_image_warns_and_burns_nothing() {
+    let mut h = boot_path("phase6/raster-missing-image.stencilcraft");
+    let (text, status) = export_gcode(&mut h);
+    assert!(
+        status.contains("no image") && status.contains("raster has no image"),
+        "status: {status}"
+    );
+    assert!(burns(&text).is_empty(), "no burn move: {text}");
+    // The app is still usable: the same window opens the preview after a Dry Run.
+    h.state_mut()
+        .handle_menu_action(crate::TopMenuAction::DryRun);
+    h.run_steps(4);
+    assert!(
+        !matches!(preview_ready(&h), GcodePreviewState::Pending),
+        "the dry run settles instead of hanging"
+    );
+}
+
+#[test]
+fn uat13_an_open_path_warns_and_the_legend_says_empty() {
+    let mut h = boot_path("phase6/fill-open-path.stencilcraft");
+    let (text, status) = export_gcode(&mut h);
+    assert!(
+        status.contains("Fill skipped 1 path(s) with no closed region"),
+        "status: {status}"
+    );
+    assert!(burns(&text).is_empty(), "no burn move: {text}");
+
+    h.state_mut().show_panel(WorkspacePanel::GcodePreview);
+    h.run_steps(12);
+    let GcodePreviewState::Ready { preview, .. } = preview_ready(&h) else {
+        panic!("the preview is ready");
+    };
+    let rows = legend_rows(&h.state().engine.doc, preview, |_| {
+        eframe::egui::Color32::WHITE
+    });
+    assert!(
+        rows.iter().any(|row| row.status.contains("empty")),
+        "the legend reports the skipped operation: {rows:?}"
+    );
+
+    // The starter's closed engrave band still fills without a warning.
+    let mut starter = boot_path("starter.stencilcraft");
+    let (text, status) = export_gcode(&mut starter);
+    assert!(status.contains("exported G-code"), "status: {status}");
+    assert!(!burns(&text).is_empty(), "the starter's band fills");
+    assert!(!status.contains("skipped"), "no path is skipped: {status}");
+}
+
+#[test]
+fn uat16_the_imported_photo_matches_its_golden() {
+    let mut h = boot_path("phase6/raster-photo.stencilcraft");
+    let (text, status) = export_gcode(&mut h);
+    assert!(status.contains("exported G-code"), "status: {status}");
+    let golden = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples/phase6/expected/raster-photo.gcode");
+    let expected = std::fs::read_to_string(golden).expect("read golden");
+    assert_eq!(text, expected, "the photo export matches its golden");
+}
