@@ -1,8 +1,8 @@
 use crate::StencilApp;
 use crate::bulk::BulkKind;
 use crate::rows::{
-    EYE_COLUMN, Highlight, LINK_COLUMN, LOCK_COLUMN, MembersDrag, NAME_COLUMN, OpKey,
-    OpReorderDrag, OpRowInfo, OpSource, OpsDrag, RowVisual, ShapesDrag, operation_icon,
+    EYE_COLUMN, GeometryDrag, Highlight, LINK_COLUMN, LOCK_COLUMN, MembersDrag, NAME_COLUMN, OpKey,
+    OpReorderDrag, OpRowInfo, OpSource, OpsDrag, RowVisual, operation_icon,
 };
 use craft_behavior::{EditEvent, IconId, Selection};
 use craft_theme::{ControlSize, Srgba};
@@ -203,8 +203,8 @@ impl StencilApp {
                     let Some(OpKey::Op(target)) = at.key().copied() else {
                         continue;
                     };
-                    if let Some(ShapesDrag(ids)) = payload.get::<ShapesDrag>() {
-                        self.add_shapes_to_operation(target, ids);
+                    if let Some(drag) = payload.get::<GeometryDrag>() {
+                        self.add_geometry_to_operation(target, drag);
                     } else if let Some(drag) = payload.get::<OpsDrag>() {
                         match drag {
                             OpsDrag::Members(drag) => {
@@ -518,7 +518,7 @@ impl StencilApp {
                     OpKey::Op(id) => Some(OpsDrag::Reorder(OpReorderDrag { id })),
                 },
             )
-            .takes_drop(craft_ui::contract::DropKind::new::<ShapesDrag>(
+            .takes_drop(craft_ui::contract::DropKind::new::<GeometryDrag>(
                 craft_ui::contract::DropPlace::Onto,
                 move |_, at| onto_operation(at),
             ))

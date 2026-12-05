@@ -1,6 +1,6 @@
 use crate::StencilApp;
 use crate::rows::{
-    GeoKey, GeoRowInfo, GeoSource, RowVisual, ShapesDrag, TagTarget, image_of_geo_selection,
+    GeoKey, GeoRowInfo, GeoSource, GeometryDrag, RowVisual, TagTarget, image_of_geo_selection,
     parent_group, push_shape_row, shapes_of_geo_selection,
 };
 use craft_behavior::{IconId, Selection};
@@ -290,17 +290,21 @@ impl StencilApp {
                         let out = List::new("Geometry")
                             .id_salt("geometry-tree")
                             .tree(true)
-                            // Shape rows drag onto an Operations row; the list never reorders.
+                            // Shape and image rows drag onto an Operations row; the list
+                            // never reorders.
                             .drag_payload(|drag: &craft_ui::contract::ListDrag<GeoKey>| {
-                                let ids: Vec<u64> = drag
-                                    .keys
-                                    .iter()
-                                    .filter_map(|key| match key {
-                                        GeoKey::Shape(id) => Some(*id),
-                                        _ => None,
-                                    })
-                                    .collect();
-                                (!ids.is_empty()).then_some(ShapesDrag(ids))
+                                let mut payload = GeometryDrag {
+                                    shapes: Vec::new(),
+                                    images: Vec::new(),
+                                };
+                                for key in &drag.keys {
+                                    match key {
+                                        GeoKey::Shape(id) => payload.shapes.push(*id),
+                                        GeoKey::Image(id) => payload.images.push(*id),
+                                        _ => {}
+                                    }
+                                }
+                                (!payload.is_empty()).then_some(payload)
                             })
                             .natural_height(true)
                             .selection(Bind::bound(&mut pass.selection))
