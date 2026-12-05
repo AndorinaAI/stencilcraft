@@ -147,6 +147,21 @@ Feature: Operation profiles
     And a label containing "This operation change will affect" is not on screen
 
   @OP-03
+  Scenario: Continue applies the profile after asking
+    Given the operations and profiles panels are open
+    And a nested fixture with groups "outer" and "inner"
+    And an operation "Cut 2" over shapes 1, 2, 3
+    When I select operation 2
+    And I click "Score profile"
+    And I click "Link anyway"
+    When I click "Profile settings Score"
+    And I set the power to 50
+    And I click "Apply"
+    Then a label containing "This operation change will affect 3 shapes. Continue?" is on screen
+    When I click "Continue"
+    Then operation 2 has power 50
+
+  @OP-03
   Scenario: don't ask again applies the profile without asking
     Given the operations and profiles panels are open
     And a nested fixture with groups "outer" and "inner"
