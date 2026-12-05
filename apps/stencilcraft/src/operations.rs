@@ -1010,6 +1010,34 @@ pub fn profile_differs(op: &stencilcraft_doc::Operation, profile: &Profile) -> b
     op.kind != profile.kind || op.settings != profile.settings
 }
 
+/// The profile an operation's link toggle takes it to: a profile whose kind and
+/// settings it already runs, else one on the same kind and strategy, else any
+/// profile of its kind. `None` when no profile runs that kind at all.
+pub fn link_candidate<'a>(
+    op: &stencilcraft_doc::Operation,
+    profiles: &'a [Profile],
+) -> Option<&'a Profile> {
+    let of_kind = || {
+        profiles
+            .iter()
+            .filter(move |profile| profile.kind == op.kind)
+    };
+    of_kind()
+        .find(|profile| !profile_differs(op, profile))
+        .or_else(|| {
+            of_kind().find(|profile| effective_strategy_of(profile) == op.effective_strategy())
+        })
+        .or_else(|| of_kind().next())
+}
+
+/// The strategy a profile's settings ask for.
+fn effective_strategy_of(profile: &Profile) -> stencilcraft_doc::Strategy {
+    profile
+        .settings
+        .strategy
+        .unwrap_or_else(|| profile.kind.strategy())
+}
+
 /// `#rrggbb` → egui colour; unparseable text falls back to the muted ink.
 pub fn profile_color(profile: &Profile) -> egui::Color32 {
     stencilcraft_ui_egui::parse_hex_colour(&profile.color)
@@ -1049,6 +1077,43 @@ mod tests {
             members: Vec::new(),
             icon: None,
         }
+    }
+
+    #[test]
+    fn link_candidate_prefers_the_same_kind_and_strategy_then_any_of_the_kind() {
+        let mut exact = profile(1, "Engrave", OperationKind::Engrave);
+        exact.settings.power = 40.0;
+        let mut other_engrave = profile(2, "Score hint", OperationKind::Engrave);
+        other_engrave.settings.power = 90.0;
+        let mut raster = profile(3, "Laser · Raster", OperationKind::Engrave);
+        raster.settings.strategy = Some(Strategy::Raster);
+        let profiles = vec![exact.clone(), other_engrave.clone(), raster.clone()];
+
+        // An operation that already runs a profile takes that one.
+        let mut op = operation(10, "op", OperationKind::Engrave, 40.0);
+        op.settings = exact.settings.clone();
+        assert_eq!(
+            link_candidate(&op, &profiles).map(|p| p.name.clone()),
+            Some("Engrave".to_string())
+        );
+
+        // A Raster operation takes the Raster profile, not the first of its kind.
+        let mut op = operation(11, "photo", OperationKind::Engrave, 80.0);
+        op.settings.strategy = Some(Strategy::Raster);
+        assert_eq!(
+            link_candidate(&op, &profiles).map(|p| p.name.clone()),
+            Some("Laser · Raster".to_string())
+        );
+
+        // With no profile of its strategy, any profile of its kind, and none for
+        // a kind no profile runs.
+        let line = vec![other_engrave.clone()];
+        assert_eq!(
+            link_candidate(&op, &line).map(|p| p.name.clone()),
+            Some("Score hint".to_string())
+        );
+        let cut = operation(12, "cut", OperationKind::Cut, 100.0);
+        assert!(link_candidate(&cut, &profiles).is_none());
     }
 
     #[test]

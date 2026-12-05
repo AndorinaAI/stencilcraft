@@ -77,6 +77,27 @@ Feature: Operation profiles
     Then "Cut 2 profile" is on screen
 
   @OP-03
+  Scenario: the operation row's link glyph links the profile that runs its kind
+    Given the operations and profiles panels are open
+    And a placed image "photo.png"
+    And a raster operation "photo" over image 1
+    When I click "New profile"
+    And I click "Laser · Raster profile"
+    And I select operation 1
+    And I click the dialog button "Close"
+    Then the selected operations are 1
+    # The unlinked operation's glyph names the profile that would take it.
+    Then a label names "Link Profile Laser · Raster"
+    When I click the link glyph "Link Profile Laser · Raster"
+    Then "1 operation differs. Link anyway?" is on screen
+    When I click the dialog button "Link anyway"
+    # The status is set when every command applied; the row follows on repaint.
+    Then "1 operation differs. Link anyway?" is not on screen
+    And the status says "linked 1 operation(s) to Profile Laser · Raster"
+    When I click "Profile settings Laser · Raster"
+    Then a label names "Affects 1 linked operation."
+
+  @OP-03
   Scenario: a profile row shows how many operations are linked to it
     Given the operations and profiles panels are open
     And a nested fixture with groups "outer" and "inner"

@@ -231,23 +231,26 @@ impl StencilApp {
                         } else if after.column == LINK_COLUMN {
                             let id = op.id;
                             let name = op.name.clone();
-                            let color =
-                                crate::operations::matching_profile(op, &self.prefs.profiles)
-                                    .map(|profile| profile.color.clone());
-                            if after.on {
-                                self.detached_ops.remove(&id);
-                                if let Some(color) = color {
-                                    self.run_command(Command::Document(
-                                        DocumentCommand::OperationSetColor {
-                                            id,
-                                            color: Some(color),
-                                        },
-                                    ));
-                                }
-                                self.status = format!("linked operation {name}");
-                            } else {
+                            let candidate =
+                                crate::operations::link_candidate(op, &self.prefs.profiles)
+                                    .map(|profile| profile.name.clone());
+                            if !after.on {
                                 self.detached_ops.insert(id);
                                 self.status = format!("unlinked operation {name}");
+                            } else if let Some(index) =
+                                self.prefs.profiles.iter().position(|profile| {
+                                    profile.name == op.name
+                                        || Some(&profile.name) == candidate.as_ref()
+                                })
+                            {
+                                // Linking means applying the profile that runs this
+                                // kind, asking first when the settings differ.
+                                self.detached_ops.remove(&id);
+                                self.request_profile_link_to(index, &[id]);
+                            } else {
+                                self.status = format!(
+                                    "no profile runs {name}: create one from a definition first"
+                                );
                             }
                         } else if after.column == LOCK_COLUMN {
                             self.run_command(Command::Document(
@@ -630,10 +633,14 @@ impl StencilApp {
                             Some(name) => {
                                 format!("Unlink Profile {name}")
                             }
+                            // Name the profile the glyph would link: the one that
+                            // runs this operation's kind and strategy.
                             None => format!(
                                 "Link Profile {}",
-                                crate::operations::matching_profile(op, &self.prefs.profiles)
-                                    .map_or(op.name.as_str(), |profile| { profile.name.as_str() })
+                                crate::operations::link_candidate(op, &self.prefs.profiles)
+                                    .map_or("no matching profile", |profile| {
+                                        profile.name.as_str()
+                                    })
                             ),
                         },
                     )

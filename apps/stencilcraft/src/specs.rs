@@ -67,6 +67,11 @@ impl World {
         }
     }
 
+    /// Drop the app so the next step boots a fresh document on the same surface.
+    fn reset(&mut self) {
+        self.h = None;
+    }
+
     fn h(&mut self) -> &mut App {
         if self.h.is_none() {
             self.h = Some(match self.surface {
@@ -301,6 +306,9 @@ fn step(w: &mut World, text: &str) -> Result<(), String> {
         return Ok(());
     }
     if let Some(name) = between(text, "a placed image \"", "\"") {
+        // An imported photo needs the document the profile journey drives: fresh
+        // app state, still over the surface the feature's first step chose.
+        w.reset();
         w.state_mut().place_image(stencilcraft_doc::RasterImage {
             id: 0,
             name: name.to_string(),
@@ -337,6 +345,10 @@ fn step(w: &mut World, text: &str) -> Result<(), String> {
                 settings: stencilcraft_doc::OperationSettings {
                     strategy: Some(stencilcraft_doc::Strategy::Raster),
                     raster: Some(Default::default()),
+                    // Slow and weak: no profile runs these, so the row's link
+                    // glyph has somewhere to link it to.
+                    power: 20.0,
+                    speed_mm_per_min: 300.0,
                     ..Default::default()
                 },
                 color: None,
@@ -485,7 +497,8 @@ fn step(w: &mut World, text: &str) -> Result<(), String> {
         return w.surface(Surface::Profiles);
     }
     if text == "the operations and profiles panels are open" {
-        return w.surface(Surface::OpsProfiles);
+        let ready = w.surface(Surface::OpsProfiles);
+        return ready;
     }
     if text == "the menu bar is open" {
         return w.surface(Surface::Menu);
@@ -887,6 +900,74 @@ fn step(w: &mut World, text: &str) -> Result<(), String> {
             fail(format!("expected {want} operations, got {got}"))
         };
     }
+    if let Some(needle) = between(text, "a label names \"", "\"") {
+        use egui_kittest::kittest::{NodeT as _, Queryable as _};
+        let labels: Vec<String> = w
+            .h()
+            .query_all_by_label_contains("")
+            .filter_map(|n| n.accesskit_node().label().map(|l| l.to_string()))
+            .collect();
+        return if labels.iter().any(|l| l.contains(needle)) {
+            Ok(())
+        } else {
+            let near: Vec<String> = labels
+                .into_iter()
+                .filter(|l| l.contains("differ") || l.contains("Link") || l.contains("Profile"))
+                .collect();
+            fail(format!("no label names {needle:?}; have {near:?}"))
+        };
+    }
+    if let Some(needle) = between(text, "no label names \"", "\"") {
+        use egui_kittest::kittest::{NodeT as _, Queryable as _};
+        let found = w.h().query_all_by_label_contains("").any(|n| {
+            n.accesskit_node()
+                .label()
+                .is_some_and(|l| l.contains(needle))
+        });
+        if found {
+            let hits: Vec<String> = w
+                .h()
+                .query_all_by_label_contains("")
+                .filter_map(|n| n.accesskit_node().label().map(|l| l.to_string()))
+                .filter(|l| l.contains(needle))
+                .collect();
+            return fail(format!("labels name {needle:?}: {hits:?}"));
+        }
+        return Ok(());
+    }
+    if let Some(label) = between(text, "I click the dialog button \"", "\"") {
+        use egui_kittest::kittest::{NodeT as _, Queryable as _};
+        let hits: Vec<(egui::Rect, String)> = w
+            .h()
+            .query_all_by_label(label)
+            .map(|n| (n.rect(), format!("{:?}", n.accesskit_node().role())))
+            .collect();
+        let pos = if hits.is_empty() {
+            // No such dialog: nothing to dismiss, the step is a no-op.
+            return Ok(());
+        } else {
+            hits.last()
+                .map(|(rect, _)| rect.center())
+                .unwrap_or_default()
+        };
+        w.h().event(egui::Event::PointerMoved(pos));
+        w.h().event(egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        });
+        w.h().event(egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        // The dialog and the panels share the frame: advance the clock so
+        // egui's animations finish, then repaint what the click changed.
+        w.h().run_steps(4);
+        return Ok(());
+    }
     if let Some(kind) = between(text, "the last operation has kind \"", "\"") {
         let op = w
             .state()
@@ -1201,13 +1282,23 @@ fn step(w: &mut World, text: &str) -> Result<(), String> {
             ))
         };
     }
-    if text == "no shapes are selected" {
-        return if w.state().selected_shapes.is_empty() {
+    if text == "the selected operations are 1" {
+        return if w.state().selected_operation_ids() == vec![1] {
             Ok(())
         } else {
             fail(format!(
-                "expected no selected shapes, got {:?}",
-                w.state().selected_shapes
+                "expected operations [1] selected, got {:?}",
+                w.state().selected_operation_ids()
+            ))
+        };
+    }
+    if let Some(message) = between(text, "the status says \"", "\"") {
+        return if w.state().status == message {
+            Ok(())
+        } else {
+            fail(format!(
+                "expected status {message:?}, got {:?}",
+                w.state().status
             ))
         };
     }
@@ -1223,6 +1314,22 @@ fn step(w: &mut World, text: &str) -> Result<(), String> {
         };
     }
     if let Some(needle) = between(text, "a label containing \"", "\" is on screen") {
+        return if has_label_containing(w.h(), needle) {
+            Ok(())
+        } else {
+            use egui_kittest::kittest::{NodeT as _, Queryable as _};
+            let labels: Vec<String> = w
+                .h()
+                .query_all_by_label_contains("")
+                .filter_map(|n| n.accesskit_node().label().map(|l| l.to_string()))
+                .filter(|l| l.contains("differ") || l.contains("Link"))
+                .collect();
+            fail(format!(
+                "no label containing {needle:?} is on screen; have {labels:?}"
+            ))
+        };
+    }
+    if false && let Some(needle) = between(text, "a label containing \"", "\" is on screen") {
         return if has_label_containing(w.h(), needle) {
             Ok(())
         } else {

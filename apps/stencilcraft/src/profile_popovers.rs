@@ -12,14 +12,13 @@ use stencilcraft_engine::document::DocumentCommand;
 
 impl StencilApp {
     pub(crate) fn profile_link_confirm_dialog(&mut self, ui: &mut egui::Ui) {
-        let Some(index) = self.pending_profile_link else {
+        let Some((index, ids)) = self.pending_profile_link.clone() else {
             return;
         };
         let Some(profile) = self.prefs.profiles.get(index) else {
             self.pending_profile_link = None;
             return;
         };
-        let ids = self.selected_operation_ids();
         let differing = ids
             .iter()
             .filter_map(|id| self.engine.doc.operations.iter().find(|op| op.id == *id))

@@ -1856,7 +1856,9 @@ pub struct StencilApp {
     /// Links are derived from kind+settings; this detach marker is session-only.
     pub detached_ops: std::collections::BTreeSet<u64>,
     /// A profile application waiting for its differing-settings confirm (OP-03).
-    pub pending_profile_link: Option<usize>,
+    /// A pending operation → profile link: the profile index and the operations
+    /// that asked, captured when the dialog opened.
+    pub pending_profile_link: Option<(usize, Vec<u64>)>,
     /// Whether the profile-link confirm dialog is open.
     pub profile_link_dialog_open: bool,
     /// A profile Apply waiting for its "this affects N shapes" question, when the user has
