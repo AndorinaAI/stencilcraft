@@ -115,7 +115,13 @@ impl StencilApp {
     pub(crate) fn request_bulk(&mut self, kind: BulkKind) {
         let shapes = self.selected_shapes.clone();
         if shapes.is_empty() {
-            self.status = "select shapes first".to_string();
+            // An imported photo is a member a Raster operation can take; the
+            // Geometry panel selects it without selecting any shape.
+            if let Some(image) = self.selected_image {
+                self.create_raster_operation_over_image(image);
+            } else {
+                self.status = "select shapes first".to_string();
+            }
             return;
         }
         if shapes.len() as u32 > self.prefs.bulk_confirm_threshold {
@@ -165,6 +171,40 @@ impl StencilApp {
             let first = first_error.unwrap_or_default();
             format!("created {created} operation(s); {failed} failed: {first}")
         };
+    }
+
+    /// One Raster Engrave operation over a placed image: the operation an
+    /// imported photo gets from "New operation from all selected".
+    fn create_raster_operation_over_image(&mut self, image: u64) {
+        let Some(placed) = self.engine.doc.get_image(image) else {
+            self.status = "the selected image is gone".to_string();
+            return;
+        };
+        let name = std::path::Path::new(&placed.name)
+            .file_stem()
+            .and_then(std::ffi::OsStr::to_str)
+            .unwrap_or(&placed.name)
+            .to_string();
+        let result = self.run_command_result(Command::Document(DocumentCommand::OperationCreate {
+            name: name.clone(),
+            kind: stencilcraft_doc::OperationKind::Engrave,
+            settings: stencilcraft_doc::OperationSettings {
+                strategy: Some(stencilcraft_doc::Strategy::Raster),
+                raster: Some(stencilcraft_doc::RasterSettings::default()),
+                ..Default::default()
+            },
+            color: None,
+            icon: Some(operations::OperationPreset::Engrave.icon_name().to_string()),
+            members: vec![image],
+        }));
+        match result {
+            Ok(_) => {
+                self.adopt_profile_colour_of_last_operation();
+                self.selected_image = None;
+                self.status = format!("created raster operation {name}");
+            }
+            Err(error) => self.status = format!("could not create the raster operation: {error}"),
+        }
     }
 
     /// A new operation that matches a profile (its kind and settings) is linked to it, so
@@ -281,6 +321,35 @@ impl StencilApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_selected_image_and_no_shape_gets_one_raster_operation() {
+        let mut app = StencilApp::new(None);
+        app.place_image(stencilcraft_doc::RasterImage {
+            id: 0,
+            name: "cat-photo.png".to_string(),
+            x_mm: 0.0,
+            y_mm: 0.0,
+            width_mm: 10.0,
+            height_mm: 10.0,
+            width_px: 120,
+            height_px: 144,
+            png_base64: String::new().into(),
+            original_png_base64: None,
+        });
+        let image = app.engine.doc.images[0].id;
+        assert!(app.selected_shapes.is_empty());
+        app.request_bulk(BulkKind::AllSelected);
+        let op = app.engine.doc.operations.first().expect("one operation");
+        assert_eq!(op.members, vec![image]);
+        assert_eq!(op.effective_strategy(), stencilcraft_doc::Strategy::Raster);
+        assert!(
+            op.name.contains("cat-photo"),
+            "named after the file: {}",
+            op.name
+        );
+        assert!(app.status.contains("cat-photo"), "status: {}", app.status);
+    }
 
     fn app_with_shapes(count: u32) -> StencilApp {
         let mut app = StencilApp::new(None);

@@ -16,6 +16,8 @@ pub enum GeoKey {
     Group(u64),
     /// A shape leaf (inside a group or under Unassigned).
     Shape(u64),
+    /// A placed raster image row (always under Unassigned).
+    Image(u64),
     Unassigned,
 }
 
@@ -231,10 +233,23 @@ pub(crate) fn shapes_of_geo_selection(
                     out.push(*id);
                 }
             }
-            GeoKey::Up | GeoKey::Unassigned => {}
+            GeoKey::Up | GeoKey::Unassigned | GeoKey::Image(_) => {}
         }
     }
     out
+}
+
+/// The placed image a geometry selection names: every key must be an image row
+/// (images are never selected together with shapes). The lead image is returned.
+pub(crate) fn image_of_geo_selection(keys: &[GeoKey]) -> Option<u64> {
+    let mut image = None;
+    for key in keys {
+        match key {
+            GeoKey::Image(id) => image = Some(*id),
+            _ => return None,
+        }
+    }
+    image
 }
 
 /// The group that directly contains `id`, if any (for the ".." navigation row).

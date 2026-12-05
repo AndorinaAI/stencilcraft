@@ -203,6 +203,42 @@ pub(crate) fn boot_path(name: &str) -> App {
     h
 }
 
+/// Boot the real menu, Geometry and Operations over an empty document: the
+/// surface a person meets after File ▸ New…, before they import anything.
+pub(crate) fn boot_fresh() -> App {
+    let app = StencilApp::new(None);
+    let mut h = Harness::builder()
+        .with_size([1100.0, 1000.0])
+        .with_step_dt(0.05)
+        .with_max_steps(40)
+        .with_context_setup(|ctx| {
+            crate::framework::install_headless(ctx).expect("install runtime");
+        })
+        .build_ui_state(
+            |ui, app: &mut StencilApp| {
+                app.top_panel(ui);
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(ui.available_width(), 360.0),
+                        egui::Layout::top_down(egui::Align::Min),
+                        |ui| app.geometry_panel(ui),
+                    );
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(ui.available_width(), 320.0),
+                        egui::Layout::top_down(egui::Align::Min),
+                        |ui| app.operations_panel(ui),
+                    );
+                    app.gcode_preview_panel(ui);
+                });
+                app.operation_overlays(ui);
+                app.new_document_dialog(ui);
+            },
+            app,
+        );
+    h.run();
+    h
+}
+
 /// Pick `option` from the `Select` named `label`: click the closed face, then the row.
 pub(crate) fn choose_option(h: &mut App, label: &str, option: &str) {
     h.get_by_role_and_label(egui::accesskit::Role::ComboBox, label)

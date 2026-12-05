@@ -22,6 +22,26 @@ Feature: Geometry panel
     When I click the geometry row "inner, 2 shapes"
     Then the selected shapes are 1, 2
 
+  @GEO-04
+  Scenario: a placed image is a geometry row that selects the image
+    Given a placed image "photo.png"
+    And all groups are expanded
+    Then the geometry panel shows "photo.png"
+    When I click the geometry row "photo.png"
+    Then the selected image is 1
+    And no shapes are selected
+
+  @GEO-04
+  Scenario: the geometry image row feeds a raster operation
+    Given a placed image "photo.png"
+    And a raster operation "Photo" over image 1
+    And all groups are expanded
+    When I click the geometry row "photo.png"
+    And I select operation 1
+    And I click "Add selected to current operation"
+    And I expand operation 1
+    Then a label containing "photo.png · Photo" is on screen
+
   Scenario: selecting a shape elsewhere selects its geometry row
     Given a nested fixture with groups "outer" and "inner"
     When shape 2 is selected

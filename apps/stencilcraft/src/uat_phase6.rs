@@ -8,7 +8,10 @@
 use crate::WorkspacePanel;
 use crate::pickers::{Pick, Picker};
 use crate::preview_panel::{GcodePreviewState, legend_rows};
-use crate::ui_e2e::{App, boot_path, click, click_menu, has_label_containing};
+use crate::ui_e2e::{
+    App, boot_fresh, boot_path, click, click_menu, has_label_containing, has_row_containing,
+    raw_click_row_containing,
+};
 
 /// A fresh file under the test's directory, unique per call.
 fn temp_file(tag: &str) -> std::path::PathBuf {
@@ -195,6 +198,77 @@ fn uat07_a_missing_image_warns_and_burns_nothing() {
     assert!(
         !matches!(preview_ready(&h), GcodePreviewState::Pending),
         "the dry run settles instead of hanging"
+    );
+}
+
+#[test]
+fn uat05_new_file_import_photo_and_burn_it_as_a_raster() {
+    let asset = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples/phase6/assets/cat-photo.png");
+    let mut h = boot_fresh();
+
+    // File ▸ New… → Create: an empty board.
+    click(&mut h, "File");
+    click_menu(&mut h, "New…");
+    click(&mut h, "Create");
+    assert!(
+        h.state().engine.doc.shapes.is_empty() && h.state().engine.doc.images.is_empty(),
+        "the new board is empty"
+    );
+
+    // File ▸ Import ▸ Image… with the picker answered by the photo.
+    h.state_mut().picker = Picker::scripted([Pick::Path(asset)]);
+    click(&mut h, "File");
+    click_menu(&mut h, "Import");
+    click_menu(&mut h, "Image…");
+    let image = h
+        .state()
+        .engine
+        .doc
+        .images
+        .first()
+        .map(|image| image.id)
+        .expect("the import places the photo");
+
+    // The photo is a Geometry row named by its file, and it arrives selected;
+    // no shape is.
+    let row = h.state().engine.doc.images[0].name.clone();
+    h.state_mut().sync_geometry_with_selection();
+    assert!(has_row_containing(&h, &row), "the photo has a geometry row");
+    assert_eq!(h.state().selected_image, Some(image));
+    raw_click_row_containing(&mut h, &row);
+    assert_eq!(h.state().selected_image, Some(image));
+    assert!(h.state().selected_shapes.is_empty());
+
+    // New operation from all selected: a Raster operation over the photo.
+    click(&mut h, "New operation from all selected");
+    let op = h
+        .state()
+        .engine
+        .doc
+        .operations
+        .first()
+        .expect("the operation exists")
+        .clone();
+    assert_eq!(op.members, vec![image]);
+    assert_eq!(
+        op.effective_strategy(),
+        stencilcraft_doc::Strategy::Raster,
+        "the photo operation rasters"
+    );
+
+    // Machine ▸ Dry Run: the preview lists the burn moves the operation makes.
+    click(&mut h, "Machine");
+    click_menu(&mut h, "Dry Run (G-code)");
+    h.run_steps(12);
+    let GcodePreviewState::Ready { report, .. } = preview_ready(&h) else {
+        panic!("the dry run settles into a preview");
+    };
+    let lines = g1_lines(&report.text);
+    assert!(
+        lines.len() > 20,
+        "the preview lists the scan lines, got {}",
+        lines.len()
     );
 }
 

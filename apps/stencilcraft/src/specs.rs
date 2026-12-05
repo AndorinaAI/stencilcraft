@@ -300,6 +300,52 @@ fn step(w: &mut World, text: &str) -> Result<(), String> {
         w.run();
         return Ok(());
     }
+    if let Some(name) = between(text, "a placed image \"", "\"") {
+        w.state_mut().place_image(stencilcraft_doc::RasterImage {
+            id: 0,
+            name: name.to_string(),
+            x_mm: 0.0,
+            y_mm: 0.0,
+            width_mm: 10.0,
+            height_mm: 10.0,
+            width_px: 1,
+            height_px: 1,
+            png_base64: String::new().into(),
+            original_png_base64: None,
+        });
+        // A placed image arrives selected, the Unassigned group it lives in is
+        // open; the row click is what the scenario proves, so start unselected.
+        w.state_mut().selected_image = None;
+        w.state_mut()
+            .open_geo_groups
+            .insert(stencilcraft_ui_egui::layers::UNASSIGNED_GROUP);
+        w.state_mut().set_selection([]);
+        w.run();
+        return Ok(());
+    }
+    if let Some(rest) = text.strip_prefix("a raster operation \"")
+        && let Some((name, tail)) = rest.split_once("\" over image ")
+    {
+        let members = nums(tail);
+        if members.is_empty() {
+            return fail(format!("expected at least one image id in {tail:?}"));
+        }
+        w.state_mut()
+            .run_command(Command::Document(DocumentCommand::OperationCreate {
+                name: name.to_string(),
+                kind: stencilcraft_doc::OperationKind::Engrave,
+                settings: stencilcraft_doc::OperationSettings {
+                    strategy: Some(stencilcraft_doc::Strategy::Raster),
+                    raster: Some(Default::default()),
+                    ..Default::default()
+                },
+                color: None,
+                icon: None,
+                members,
+            }));
+        w.run();
+        return Ok(());
+    }
     if let Some(name) = between(text, "a second operation \"", "\" over all shapes") {
         let members: Vec<u64> = w.state().engine.doc.shapes.iter().map(|s| s.id).collect();
         let cut = operations::OperationPreset::Cut;
@@ -700,7 +746,7 @@ fn step(w: &mut World, text: &str) -> Result<(), String> {
         return Ok(());
     }
     if let Some(label) = between(text, "I click the geometry row \"", "\"") {
-        raw_click_label(w.h(), label);
+        raw_click_row_containing(w.h(), label);
         return Ok(());
     }
     if let Some(label) = between(text, "I click the operation row \"", "\"") {
@@ -1139,6 +1185,30 @@ fn step(w: &mut World, text: &str) -> Result<(), String> {
             Ok(())
         } else {
             fail(format!("expected selected shapes {want:?}, got {got:?}"))
+        };
+    }
+    if let Some(n) = text.strip_prefix("the selected image is ") {
+        let want: u64 = n
+            .trim()
+            .parse()
+            .map_err(|_| format!("not an image id: {n:?}"))?;
+        return if w.state().selected_image == Some(want) {
+            Ok(())
+        } else {
+            fail(format!(
+                "expected selected image {want}, got {:?}",
+                w.state().selected_image
+            ))
+        };
+    }
+    if text == "no shapes are selected" {
+        return if w.state().selected_shapes.is_empty() {
+            Ok(())
+        } else {
+            fail(format!(
+                "expected no selected shapes, got {:?}",
+                w.state().selected_shapes
+            ))
         };
     }
     if let Some(label) = between(text, "the menu item \"", "\" is on screen") {

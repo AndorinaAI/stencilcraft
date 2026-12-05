@@ -1,38 +1,29 @@
 //! Regenerates `examples/phase6/raster-photo.stencilcraft` and its G-code golden.
 //!
-//! The fixture is a 12 × 12 RGBA PNG built here (three grey bands and a transparent right
-//! column), placed through the import path, then engraved as a Raster with a 1 mm interval
-//! so each scanline sweeps one pixel row. `cargo run -p stencilcraft-cli --bin
-//! make-raster-photo` rewrites both files; review the diff by hand.
+//! The source is `examples/phase6/assets/cat-photo.png`, a real CC0 cat photograph (see
+//! `ASSETS.md`). It enters the document through `stencilcraft_import::import_bytes`, the
+//! same path a user's Import ▸ Image… takes, and is engraved as a Raster with a 1 mm
+//! interval. `cargo run -p stencilcraft-cli --bin make-raster-photo` rewrites both files;
+//! review the diff by hand.
 
-use craft_raster_codecs::common::{Pixel, Pixels, encode_for_path};
 use stencilcraft_doc::{OperationKind, OperationSettings, RasterSettings, Strategy};
 use stencilcraft_engine::document::DocumentCommand;
 use stencilcraft_engine::{Command, Engine};
 
-const SIZE: u32 = 12;
-
-fn photo() -> Pixels {
-    Pixels::from_fn(SIZE, SIZE, |x, y| {
-        if x == SIZE - 1 {
-            return Pixel([0, 0, 0, 0]);
-        }
-        let value = match y {
-            0..4 => 16,
-            4..8 => 128,
-            _ => 240,
-        };
-        Pixel([value, value, value, 255])
-    })
-}
+const ASSET: &str = "examples/phase6/assets/cat-photo.png";
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let png = encode_for_path("photo.png", &photo())?;
-    let doc = stencilcraft_import::import_bytes(&png, "photo.png", &Default::default())?;
+    let png = std::fs::read(ASSET)?;
+    // 300 dpi, exactly what the desktop's Import ▸ Image… uses.
+    let options = stencilcraft_import::ImportOptions {
+        dpi: 300.0,
+        ..Default::default()
+    };
+    let doc = stencilcraft_import::import_bytes(&png, ASSET, &options)?;
     let image = doc.images.first().ok_or("the PNG imports as an image")?.id;
     let mut engine = Engine::new(doc);
     engine.run(Command::Document(DocumentCommand::OperationCreate {
-        name: "photo".to_string(),
+        name: "cat photo".to_string(),
         kind: OperationKind::Engrave,
         settings: OperationSettings {
             power: 80.0,

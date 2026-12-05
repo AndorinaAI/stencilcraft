@@ -26,6 +26,9 @@ pub enum GeoRow {
     UnassignedGroup,
     /// A shape that belongs to no group, listed under Unassigned in document order.
     UnassignedShape { id: u64 },
+    /// A placed raster image, listed under Unassigned after the shapes (images
+    /// never belong to a group).
+    Image { id: u64 },
 }
 
 fn group_by_id(doc: &Document, id: u64) -> Option<&Group> {
@@ -147,6 +150,9 @@ pub fn build_geometry_rows(
         for id in ungrouped_shape_ids(doc) {
             rows.push(GeoRow::UnassignedShape { id });
         }
+        for image in &doc.images {
+            rows.push(GeoRow::Image { id: image.id });
+        }
     }
     rows
 }
@@ -259,6 +265,36 @@ mod tests {
         );
         // Nothing is persisted: the Unassigned group is derived only.
         assert_eq!(doc.groups.len(), 2);
+    }
+
+    #[test]
+    fn placed_images_close_the_unassigned_list_after_the_shapes() {
+        let mut doc = fixture();
+        let image = doc
+            .push_image(stencilcraft_doc::RasterImage {
+                id: 0,
+                name: "photo.png".to_string(),
+                x_mm: 0.0,
+                y_mm: 0.0,
+                width_mm: 10.0,
+                height_mm: 10.0,
+                width_px: 1,
+                height_px: 1,
+                png_base64: String::new().into(),
+                original_png_base64: None,
+            })
+            .unwrap();
+        let open: BTreeSet<u64> = [UNASSIGNED_GROUP].into_iter().collect();
+        let rows = build_geometry_rows(&doc, &open, None);
+        assert_eq!(
+            rows,
+            vec![
+                GeoRow::Group { id: 1, depth: 0 },
+                GeoRow::UnassignedGroup,
+                GeoRow::UnassignedShape { id: 4 },
+                GeoRow::Image { id: image },
+            ]
+        );
     }
 
     #[test]

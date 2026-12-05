@@ -1,7 +1,7 @@
 use crate::StencilApp;
 use crate::rows::{
-    GeoKey, GeoRowInfo, GeoSource, RowVisual, ShapesDrag, TagTarget, parent_group, push_shape_row,
-    shapes_of_geo_selection,
+    GeoKey, GeoRowInfo, GeoSource, RowVisual, ShapesDrag, TagTarget, image_of_geo_selection,
+    parent_group, push_shape_row, shapes_of_geo_selection,
 };
 use craft_behavior::{IconId, Selection};
 use craft_theme::{ControlSize, Srgba};
@@ -33,8 +33,11 @@ struct GeoPass {
 impl StencilApp {
     /// Make the Geometry tree follow the shape selection made elsewhere (the canvas):
     /// select those shapes' rows and open the groups that hold them.
-    fn sync_geometry_with_selection(&mut self) {
+    pub(crate) fn sync_geometry_with_selection(&mut self) {
         use stencilcraft_ui_egui::layers;
+        if self.selected_image.is_some() {
+            self.open_geo_groups.insert(layers::UNASSIGNED_GROUP);
+        }
         if self.selected_shapes == self.geo_synced {
             return;
         }
@@ -59,6 +62,11 @@ impl StencilApp {
                     entered_ok = true;
                 }
             }
+        }
+        // A selected placed image lives in the Unassigned group's list (opened
+        // above); a group the tree had entered no longer holds the selection.
+        if self.selected_image.is_some() && keys.is_empty() {
+            self.entered_group = None;
         }
         // A selected shape outside the group the tree entered leaves that group.
         if !entered_ok && !keys.is_empty() {
@@ -205,6 +213,27 @@ impl StencilApp {
                             label: "Layer 0".to_string(),
                             detail: String::new(),
                             icon: Some(IconId::new("layers")),
+                            swatch: None,
+                            dimmed: false,
+                        },
+                    ));
+                }
+                GeoRow::Image { id } => {
+                    let Some(image) = doc.images.iter().find(|image| image.id == id) else {
+                        continue;
+                    };
+                    row_infos.push(GeoRowInfo {
+                        key: GeoKey::Image(id),
+                        depth: 1,
+                        has_children: false,
+                        open: false,
+                    });
+                    visuals.push((
+                        GeoKey::Image(id),
+                        RowVisual {
+                            label: image.name.clone(),
+                            detail: format!("{:.1} × {:.1} mm", image.width_mm, image.height_mm),
+                            icon: Some(IconId::new("image")),
                             swatch: None,
                             dimmed: false,
                         },
@@ -385,6 +414,11 @@ impl StencilApp {
         if (tree_changed || !shapes.is_empty()) && shapes != self.selected_shapes {
             self.select_exact(shapes);
         }
+        // An image row stands for the placed image, never for a shape: shapes and an
+        // image are not selected together.
+        if tree_changed && self.selected_shapes.is_empty() {
+            self.selected_image = image_of_geo_selection(&self.geo_selection.items);
+        }
         // The tree itself made (or left) this selection: nothing to follow.
         self.geo_synced = self.selected_shapes.clone();
     }
@@ -437,7 +471,7 @@ impl StencilApp {
             match key {
                 GeoKey::Shape(id) => ids.push(*id),
                 GeoKey::Group(id) => groups.push(*id),
-                GeoKey::Up | GeoKey::Unassigned => {}
+                GeoKey::Up | GeoKey::Unassigned | GeoKey::Image(_) => {}
             }
         }
         if ids.len() + groups.len() >= 2 {
