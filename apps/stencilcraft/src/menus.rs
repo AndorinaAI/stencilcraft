@@ -1600,6 +1600,83 @@ mod tests {
         }
     }
 
+    /// Every leaf as "Menu › Submenu › Row", with enabled state and command.
+    fn leaves(items: &[MenuItem<A>], prefix: &str, out: &mut Vec<(String, bool, A)>) {
+        fn walk(entries: &[MenuEntry<A>], prefix: &str, out: &mut Vec<(String, bool, A)>) {
+            for entry in entries {
+                let Some(item) = entry.item() else { continue };
+                let path = format!("{prefix} › {}", item.label());
+                if let Some(children) = item.children() {
+                    walk(children, &path, out);
+                } else if let Some(command) = item.command() {
+                    out.push((path, item.is_enabled(), *command));
+                }
+            }
+        }
+        for item in items {
+            let path = if prefix.is_empty() {
+                item.label().to_string()
+            } else {
+                format!("{prefix} › {}", item.label())
+            };
+            if let Some(children) = item.children() {
+                walk(children, &path, out);
+            } else if let Some(command) = item.command() {
+                out.push((path, item.is_enabled(), *command));
+            }
+        }
+    }
+
+    /// A menu path that is live must do something: a `NotYet` row is a planned row and
+    /// stays disabled. This is the sweep that would have caught Dry Run doing nothing.
+    #[test]
+    fn every_enabled_menu_row_has_a_handler_and_the_phase_paths_are_there() {
+        let mut app = StencilApp::new(None);
+        app.engine
+            .run(stencilcraft_engine::Command::ShapeAddRect {
+                x: 10.0,
+                y: 10.0,
+                width: 20.0,
+                height: 20.0,
+            })
+            .expect("add a shape");
+        let mut out = Vec::new();
+        leaves(&build(&app), "", &mut out);
+
+        for (path, enabled, action) in &out {
+            if *enabled {
+                assert_ne!(
+                    *action,
+                    A::NotYet,
+                    "the enabled menu row {path:?} is a placeholder"
+                );
+            }
+        }
+        assert!(
+            out.iter()
+                .any(|(_, enabled, action)| !enabled && *action == A::NotYet),
+            "the table still names its planned rows explicitly"
+        );
+
+        for path in [
+            "Machine › Dry Run (G-code)",
+            "Machine › Export G-code for Laser…",
+            "File › Open…",
+            "File › Save As…",
+            "File › Import › Image…",
+            "File › Import › SVG…",
+            "File › Import › DXF…",
+            "File › Export › Export As SVG…",
+            "File › Export › DXF (R14 ASCII)…",
+        ] {
+            let row = out
+                .iter()
+                .find(|(p, _, _)| p == path)
+                .unwrap_or_else(|| panic!("no menu row {path:?}"));
+            assert!(row.1, "the menu row {path:?} is enabled on a document");
+        }
+    }
+
     #[test]
     fn menu_labels_show_their_ampersands() {
         // Regression: the pin's menu read the `&` of "Print & Cut" as a mnemonic marker and

@@ -192,3 +192,24 @@ Feature: Operations panel
     And I shift-drag member 3 of operation 1 onto operation 2
     Then operation 1 has members 1, 2, 3
     And operation 2 has members 1, 3
+
+  @UI-05
+  Scenario: a Fill operation shows every strategy field and no kerf
+    Given the fixture "sweep-fill.stencilcraft" is open
+    When I open the settings for operation 1
+    Then "Line interval" is on screen
+    And "Angle" is on screen
+    And "Overscan" is on screen
+    And "Flatten tolerance" is on screen
+    And "Serpentine" is on screen
+    And "Cross hatch" is on screen
+    And "Kerf" is not on screen
+    When I click "Close"
+
+  @UI-05
+  Scenario: an emptied operation can still be deleted
+    Given a nested fixture with groups "outer" and "inner"
+    And an operation "Cut 2" over shapes 1, 2, 3
+    When I remove all members from operation 2
+    And I delete operation 2
+    Then the document has 1 operation

@@ -409,7 +409,15 @@ impl StencilApp {
                         "{n} mm",
                     )
                 });
-                ui.horizontal(|ui| number(ui, "Kerf", &mut settings.kerf_mm, 0.0..=10.0, "{n} mm"));
+                // Kerf offsets a contour; a Fill or Raster pass has none to offset.
+                if !matches!(
+                    strategy,
+                    stencilcraft_doc::Strategy::Fill | stencilcraft_doc::Strategy::Raster
+                ) {
+                    ui.horizontal(|ui| {
+                        number(ui, "Kerf", &mut settings.kerf_mm, 0.0..=10.0, "{n} mm")
+                    });
+                }
                 if Button::new("Close")
                     .size(ControlSize::Sm)
                     .show(ui)
