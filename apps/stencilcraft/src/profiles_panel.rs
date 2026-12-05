@@ -473,10 +473,7 @@ impl StencilApp {
     /// Write the profile library to a JSON file the user picks (OP-03).
     #[cfg(not(target_arch = "wasm32"))]
     fn export_profiles(&mut self) {
-        let Some(path) = rfd::FileDialog::new()
-            .set_file_name("profiles.json")
-            .save_file()
-        else {
+        let Some(path) = self.picker.save(&[], "profiles.json") else {
             return;
         };
         let written = serde_json::to_string_pretty(&self.prefs.profiles)
@@ -501,10 +498,7 @@ impl StencilApp {
     /// Merge profiles from a JSON file, skipping kinds+settings already present.
     #[cfg(not(target_arch = "wasm32"))]
     fn import_profiles(&mut self) {
-        let Some(path) = rfd::FileDialog::new()
-            .add_filter("Profiles", &["json"])
-            .pick_file()
-        else {
+        let Some(path) = self.picker.open(&[("Profiles", &["json"])]) else {
             return;
         };
         let parsed = std::fs::read_to_string(&path)

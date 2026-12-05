@@ -71,10 +71,7 @@ impl StencilApp {
             .filter(|capability| capability.raster)
             .flat_map(|capability| capability.extensions.iter().copied())
             .collect();
-        if let Some(path) = rfd::FileDialog::new()
-            .add_filter("Raster images", &extensions)
-            .pick_file()
-        {
+        if let Some(path) = self.picker.open(&[("Raster images", &extensions)]) {
             self.import_image(path);
         }
     }
@@ -82,10 +79,7 @@ impl StencilApp {
     #[cfg(not(target_arch = "wasm32"))]
     pub fn import_vector_dialog(&mut self, kind: ImportKind) {
         let (name, extensions) = kind.filter();
-        if let Some(path) = rfd::FileDialog::new()
-            .add_filter(name, extensions)
-            .pick_file()
-        {
+        if let Some(path) = self.picker.open(&[(name, extensions)]) {
             self.import_svg(path);
         }
     }
@@ -103,10 +97,10 @@ impl StencilApp {
 
     #[cfg(not(target_arch = "wasm32"))]
     pub fn export_dialog(&mut self, kind: ExportKind) {
-        let Some(path) = rfd::FileDialog::new()
-            .add_filter(kind.label(), &[kind.extension()])
-            .set_file_name(format!("{}.{}", kind.file_stem(), kind.extension()))
-            .save_file()
+        let suggested = format!("{}.{}", kind.file_stem(), kind.extension());
+        let Some(path) = self
+            .picker
+            .save(&[(kind.label(), &[kind.extension()])], &suggested)
         else {
             return;
         };
@@ -136,11 +130,10 @@ impl StencilApp {
             self.doc_title,
             stencilcraft_doc::FORMAT_EXTENSION
         );
-        let Some(path) = rfd::FileDialog::new()
-            .add_filter("StencilCraft", &[stencilcraft_doc::FORMAT_EXTENSION])
-            .set_file_name(suggested_name)
-            .save_file()
-        else {
+        let Some(path) = self.picker.save(
+            &[("StencilCraft", &[stencilcraft_doc::FORMAT_EXTENSION])],
+            &suggested_name,
+        ) else {
             return;
         };
         let Some(path) = path.to_str() else {
@@ -176,11 +169,11 @@ impl StencilApp {
             self.status = "select shapes to save".to_string();
             return;
         };
-        let Some(path) = rfd::FileDialog::new()
-            .add_filter("StencilCraft", &[stencilcraft_doc::FORMAT_EXTENSION])
-            .set_file_name(format!("selection.{}", stencilcraft_doc::FORMAT_EXTENSION))
-            .save_file()
-        else {
+        let suggested = format!("selection.{}", stencilcraft_doc::FORMAT_EXTENSION);
+        let Some(path) = self.picker.save(
+            &[("StencilCraft", &[stencilcraft_doc::FORMAT_EXTENSION])],
+            &suggested,
+        ) else {
             return;
         };
         let path = path.to_string_lossy().into_owned();

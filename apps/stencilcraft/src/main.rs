@@ -107,6 +107,7 @@ mod operations;
 /// Silhouette-style Transform, Replicate, Offset, Modify and Point Editing panels.
 mod page_setup;
 mod panels;
+mod pickers;
 mod pixscan;
 mod print_marks;
 mod send_modes;
@@ -1820,6 +1821,8 @@ pub struct StencilApp {
     /// This pass the app's canvas widget only hovers: the pointer is over a framework canvas
     /// control's part (the node overlay, the selection box, a guide).
     pub canvas_hover_only: bool,
+    /// The file and folder dialogs; a test or a headless run scripts the answers.
+    pub picker: pickers::Picker,
     pub status: String,
     pub open_path: Option<String>,
     pub send_mode: bool,
@@ -2257,6 +2260,7 @@ impl StencilApp {
             snap_suspended: false,
             group_name_draft: None,
             canvas_hover_only: false,
+            picker: pickers::Picker::from_env(),
             status,
             open_path: open_path.clone(),
             send_mode: false,
@@ -4843,11 +4847,10 @@ impl StencilApp {
             TopMenuAction::NewFromTemplate => self.open_new_document(2),
             #[cfg(not(target_arch = "wasm32"))]
             TopMenuAction::OpenDoc => {
-                if let Some(path) = rfd::FileDialog::new()
-                    .add_filter("StencilCraft", &[stencilcraft_doc::FORMAT_EXTENSION])
-                    .add_filter("Silhouette Studio", &["studio3", "studio"])
-                    .pick_file()
-                {
+                if let Some(path) = self.picker.open(&[
+                    ("StencilCraft", &[stencilcraft_doc::FORMAT_EXTENSION]),
+                    ("Silhouette Studio", &["studio3", "studio"]),
+                ]) {
                     self.open_document(&path.to_string_lossy());
                 }
             }
@@ -4862,14 +4865,14 @@ impl StencilApp {
             TopMenuAction::SaveDoc => {
                 let pick = match &self.open_path {
                     Some(p) => Some(std::path::PathBuf::from(p)),
-                    None => rfd::FileDialog::new()
-                        .add_filter("StencilCraft", &[stencilcraft_doc::FORMAT_EXTENSION])
-                        .set_file_name(format!(
-                            "{}.{}",
-                            self.doc_title,
-                            stencilcraft_doc::FORMAT_EXTENSION
-                        ))
-                        .save_file(),
+                    None => {
+                        let suggested =
+                            format!("{}.{}", self.doc_title, stencilcraft_doc::FORMAT_EXTENSION);
+                        self.picker.save(
+                            &[("StencilCraft", &[stencilcraft_doc::FORMAT_EXTENSION])],
+                            &suggested,
+                        )
+                    }
                 };
                 if let Some(path) = pick {
                     self.save_to(path.to_string_lossy().into_owned());
@@ -4877,34 +4880,28 @@ impl StencilApp {
             }
             #[cfg(not(target_arch = "wasm32"))]
             TopMenuAction::SaveAsDoc => {
-                if let Some(path) = rfd::FileDialog::new()
-                    .add_filter("StencilCraft", &[stencilcraft_doc::FORMAT_EXTENSION])
-                    .set_file_name(self.open_path.clone().unwrap_or_else(|| {
-                        format!("untitled.{}", stencilcraft_doc::FORMAT_EXTENSION)
-                    }))
-                    .save_file()
-                {
+                let suggested = self
+                    .open_path
+                    .clone()
+                    .unwrap_or_else(|| format!("untitled.{}", stencilcraft_doc::FORMAT_EXTENSION));
+                if let Some(path) = self.picker.save(
+                    &[("StencilCraft", &[stencilcraft_doc::FORMAT_EXTENSION])],
+                    &suggested,
+                ) {
                     self.save_to(path.to_string_lossy().into_owned());
                 }
             }
             TopMenuAction::SaveCopyDoc => self.save_copy_dialog(),
             #[cfg(not(target_arch = "wasm32"))]
             TopMenuAction::ImportSvg => {
-                if let Some(path) = rfd::FileDialog::new()
-                    .add_filter("SVG", &["svg", "svgz"])
-                    .pick_file()
-                {
+                if let Some(path) = self.picker.open(&[("SVG", &["svg", "svgz"])]) {
                     self.import_svg(path);
                 }
             }
             TopMenuAction::ImportImage => self.import_image_dialog(),
             #[cfg(not(target_arch = "wasm32"))]
             TopMenuAction::ExportSvg => {
-                if let Some(path) = rfd::FileDialog::new()
-                    .add_filter("SVG", &["svg"])
-                    .set_file_name("export.svg")
-                    .save_file()
-                {
+                if let Some(path) = self.picker.save(&[("SVG", &["svg"])], "export.svg") {
                     match stencilcraft_import::write_document(&self.engine.doc, "svg", 300.0) {
                         Ok(svg) => {
                             if let Err(e) = std::fs::write(&path, svg) {
@@ -4919,11 +4916,7 @@ impl StencilApp {
             }
             #[cfg(not(target_arch = "wasm32"))]
             TopMenuAction::ExportPrintCutSvg => {
-                if let Some(path) = rfd::FileDialog::new()
-                    .add_filter("SVG", &["svg"])
-                    .set_file_name("print_and_cut.svg")
-                    .save_file()
-                {
+                if let Some(path) = self.picker.save(&[("SVG", &["svg"])], "print_and_cut.svg") {
                     match self.print_sheet_svg() {
                         Ok(svg) => {
                             if let Err(e) = std::fs::write(&path, svg) {
@@ -4939,11 +4932,7 @@ impl StencilApp {
             }
             #[cfg(not(target_arch = "wasm32"))]
             TopMenuAction::ExportDxf => {
-                if let Some(path) = rfd::FileDialog::new()
-                    .add_filter("DXF", &["dxf"])
-                    .set_file_name("export.dxf")
-                    .save_file()
-                {
+                if let Some(path) = self.picker.save(&[("DXF", &["dxf"])], "export.dxf") {
                     match stencilcraft_import::write_document(&self.engine.doc, "dxf", 300.0) {
                         Ok(dxf) => {
                             if let Err(e) = std::fs::write(&path, dxf) {
@@ -4958,10 +4947,9 @@ impl StencilApp {
             }
             #[cfg(not(target_arch = "wasm32"))]
             TopMenuAction::ExportGcode => {
-                if let Some(path) = rfd::FileDialog::new()
-                    .add_filter("G-code", &["gcode", "nc"])
-                    .set_file_name("export.gcode")
-                    .save_file()
+                if let Some(path) = self
+                    .picker
+                    .save(&[("G-code", &["gcode", "nc"])], "export.gcode")
                 {
                     match export_gcode_text(&self.engine.doc, &desktop_gcode_settings()) {
                         Ok(report) => {
@@ -4980,7 +4968,7 @@ impl StencilApp {
             }
             #[cfg(not(target_arch = "wasm32"))]
             TopMenuAction::ExportTiledSvg => {
-                if let Some(dir) = rfd::FileDialog::new().pick_folder() {
+                if let Some(dir) = self.picker.folder() {
                     // Sheets carry registration marks: tiled jobs are assembled by hand.
                     let options = stencilcraft_tiling::SheetOptions {
                         sheet_w: 300.0,
