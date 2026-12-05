@@ -188,6 +188,12 @@ fn status_text(status: &PreviewStatus) -> String {
     }
 }
 
+/// The stroke width the preview draws for a document, in millimetres: the kerf when the
+/// document sets one, else the hairline a focused beam actually burns.
+pub fn preview_line_width_mm(kerf_mm: f64) -> f32 {
+    if kerf_mm > 0.0 { kerf_mm as f32 } else { 0.1 }
+}
+
 impl StencilApp {
     pub fn gcode_preview_panel(&mut self, ui: &mut egui::Ui) {
         let now = ui.input(|input| input.time);
@@ -276,6 +282,7 @@ impl StencilApp {
         let Some((_, preview)) = self.gcode_preview_cache.ready() else {
             return Vec::new();
         };
+        let width_mm = preview_line_width_mm(doc.kerf.width_mm);
         doc.operations
             .iter()
             .filter(|op| !op.kind.is_guide())
@@ -295,6 +302,7 @@ impl StencilApp {
                             .map(|point| stencilcraft_geom::Point::new(point.x, point.y))
                             .collect(),
                         closed: path.closed,
+                        width_mm,
                     })
             })
             .collect()
@@ -484,5 +492,18 @@ mod tests {
         assert!(!rows[1].label.contains("skipped"));
         assert_eq!(rows[0].power, Some(500));
         assert_eq!(rows[0].passes, Some(1));
+    }
+
+    #[test]
+    fn the_stroke_width_is_the_document_line_width() {
+        assert_eq!(
+            preview_line_width_mm(0.3),
+            0.3,
+            "a set kerf is the line width"
+        );
+        assert!(
+            (0.0..0.2).contains(&preview_line_width_mm(0.0)),
+            "an unset kerf falls back to a hairline below the default 0.2 mm fill step"
+        );
     }
 }

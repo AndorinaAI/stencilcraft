@@ -1951,20 +1951,25 @@ pub struct GcodePreviewPath {
     pub points: Vec<stencilcraft_geom::Point>,
     /// Whether the last point joins the first.
     pub closed: bool,
+    /// The line the machine burns, in millimetres. The stroke covers this width in the
+    /// document, so zooming in separates scan lines instead of fattening them.
+    pub width_mm: f32,
 }
 
-/// Paint the parsed G-code preview over the document: one solid operation-coloured
-/// line per emitted path.
+/// Paint the parsed G-code preview over the document: one operation-coloured line per
+/// emitted path, as wide as its [`GcodePreviewPath::width_mm`] in the document.
 ///
 /// The document is dimmed by a scrim before this runs, so the preview reads against it
 /// without a halo. A path with fewer than two points draws nothing. Colour is a secondary
 /// signal; the preview panel carries the matching text row.
 pub fn paint_gcode_preview(painter: &egui::Painter, view: &View, paths: &[GcodePreviewPath]) {
-    let width = 1.5_f32.max(0.4 * view.zoom);
     for path in paths {
         if path.points.len() < 2 {
             continue;
         }
+        // The stroke is a physical width, never a screen constant: at high zoom a 0.2 mm
+        // Fill step shows gaps instead of the solid mass a zoom-scaled stroke produces.
+        let width = (path.width_mm * view.zoom).max(0.75);
         let points: Vec<egui::Pos2> = path
             .points
             .iter()
@@ -2678,11 +2683,13 @@ mod tests {
                             stencilcraft_geom::Point::new(5.0, 0.0),
                         ],
                         closed: false,
+                        width_mm: 0.1,
                     },
                     GcodePreviewPath {
                         colour,
                         points: vec![stencilcraft_geom::Point::new(1.0, 1.0)],
                         closed: false,
+                        width_mm: 0.1,
                     },
                 ],
             );
@@ -2705,6 +2712,50 @@ mod tests {
             line.stroke.color,
             egui::epaint::ColorMode::Solid(colour),
             "the line takes the supplied operation colour"
+        );
+    }
+
+    #[test]
+    fn gcode_preview_stroke_is_a_physical_width() {
+        use super::{GcodePreviewPath, paint_gcode_preview};
+
+        let stroke_at = |zoom: f32, width_mm: f32| {
+            let shapes = painted(|painter| {
+                paint_gcode_preview(
+                    painter,
+                    &View {
+                        zoom,
+                        ..View::default()
+                    },
+                    &[GcodePreviewPath {
+                        colour: egui::Color32::BLACK,
+                        points: vec![
+                            stencilcraft_geom::Point::new(0.0, 0.0),
+                            stencilcraft_geom::Point::new(5.0, 0.0),
+                        ],
+                        closed: false,
+                        width_mm,
+                    }],
+                );
+            });
+            shapes
+                .iter()
+                .find_map(|shape| match shape {
+                    egui::Shape::Path(path) => Some(path.stroke.width),
+                    _ => None,
+                })
+                .expect("one painted path")
+        };
+
+        let near = stroke_at(10.0, 0.1) / 10.0;
+        let far = stroke_at(40.0, 0.1) / 40.0;
+        assert!(
+            (near - far).abs() < 0.01,
+            "the same physical width at any zoom: {near} mm at 10 px/mm, {far} mm at 40 px/mm"
+        );
+        assert!(
+            stroke_at(40.0, 0.1) < 0.2 * 40.0,
+            "a hairline stays narrower than a 0.2 mm scan step"
         );
     }
 
