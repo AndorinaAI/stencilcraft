@@ -7323,7 +7323,7 @@ impl StencilApp {
                     painter.rect_filled(clip, 0.0, scrim);
                 }
                 let overlay = self.gcode_preview_overlay(&doc);
-                stencilcraft_ui_egui::paint_gcode_preview(&painter, &view, &overlay);
+                stencilcraft_ui_egui::paint_gcode_preview(&painter, &view, overlay);
             }
             // The picked image: its outline, moved with a drag in progress.
             if let Some(image) = self

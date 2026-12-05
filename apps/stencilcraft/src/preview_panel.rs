@@ -37,15 +37,27 @@ pub enum GcodePreviewState {
     Error(String),
 }
 
+/// The overlay built for one preview: the operation colours and line width it was drawn
+/// with, so a colour or kerf change rebuilds it and an unchanged frame reuses it.
+#[derive(Clone)]
+struct CachedOverlay {
+    colours: Vec<(u64, egui::Color32)>,
+    width_mm: f32,
+    paths: Vec<stencilcraft_ui_egui::GcodePreviewPath>,
+}
+
 /// The desktop's preview cache. It recomputes only when `(instance, revision, settings)` changes and
-/// the debounce has elapsed, never once per frame.
+/// the debounce has elapsed, never once per frame. The painted overlay is cached beside it.
 #[derive(Default)]
 pub struct GcodePreviewCache {
     key: Option<PreviewKey>,
     state: GcodePreviewState,
     pending_since: Option<f64>,
+    overlay: Option<CachedOverlay>,
     #[cfg(test)]
     computations: u32,
+    #[cfg(test)]
+    overlay_builds: u32,
 }
 
 impl GcodePreviewCache {
@@ -67,6 +79,7 @@ impl GcodePreviewCache {
         if self.key.as_ref() != Some(&key) {
             self.key = Some(key);
             self.state = GcodePreviewState::Pending;
+            self.overlay = None;
             self.pending_since = Some(now);
             return;
         }
@@ -81,6 +94,7 @@ impl GcodePreviewCache {
 
     fn compute(&mut self, doc: &Document, settings: &GcodeSettings) {
         self.pending_since = None;
+        self.overlay = None;
         #[cfg(test)]
         {
             self.computations += 1;
@@ -115,11 +129,72 @@ impl GcodePreviewCache {
         matches!(self.state, GcodePreviewState::Pending)
     }
 
+    #[cfg(test)]
     fn ready(&self) -> Option<(&GcodeReport, &Preview)> {
         match &self.state {
             GcodePreviewState::Ready { report, preview } => Some((report, preview)),
             GcodePreviewState::Pending | GcodePreviewState::Error(_) => None,
         }
+    }
+
+    /// The painted overlay, rebuilt only when the parsed preview, the operation colours or
+    /// the line width changed. One `Vec` per emitted path lives here instead of one per frame.
+    fn overlay(
+        &mut self,
+        doc: &Document,
+        colours: &[(u64, egui::Color32)],
+        width_mm: f32,
+    ) -> &[stencilcraft_ui_egui::GcodePreviewPath] {
+        if self
+            .overlay
+            .as_ref()
+            .is_none_or(|cached| cached.colours != colours || cached.width_mm != width_mm)
+        {
+            let built = match &self.state {
+                GcodePreviewState::Ready { preview, .. } => doc
+                    .operations
+                    .iter()
+                    .filter(|op| !op.kind.is_guide())
+                    .zip(&preview.operations)
+                    .filter(|(_, parsed)| !parsed.paths.is_empty())
+                    .flat_map(|(op, parsed)| {
+                        let colour = colours
+                            .iter()
+                            .find(|(id, _)| *id == op.id)
+                            .map(|(_, colour)| *colour)
+                            .unwrap_or(egui::Color32::WHITE);
+                        parsed
+                            .paths
+                            .iter()
+                            .filter(|path| path.points.len() >= 2)
+                            .map(move |path| stencilcraft_ui_egui::GcodePreviewPath {
+                                colour,
+                                points: path
+                                    .points
+                                    .iter()
+                                    .map(|point| stencilcraft_geom::Point::new(point.x, point.y))
+                                    .collect(),
+                                closed: path.closed,
+                                width_mm,
+                            })
+                    })
+                    .collect(),
+                GcodePreviewState::Pending | GcodePreviewState::Error(_) => Vec::new(),
+            };
+            #[cfg(test)]
+            {
+                self.overlay_builds += 1;
+            }
+            self.overlay = Some(CachedOverlay {
+                colours: colours.to_vec(),
+                width_mm,
+                paths: built,
+            });
+        }
+        self.overlay
+            .as_ref()
+            .map(|cached| cached.paths.as_slice())
+            .unwrap_or(&[])
     }
 }
 
@@ -276,36 +351,17 @@ impl StencilApp {
 
     /// The emitted paths, matched to their document operation's colour, in millimetres.
     pub fn gcode_preview_overlay(
-        &self,
+        &mut self,
         doc: &Document,
-    ) -> Vec<stencilcraft_ui_egui::GcodePreviewPath> {
-        let Some((_, preview)) = self.gcode_preview_cache.ready() else {
-            return Vec::new();
-        };
-        let width_mm = preview_line_width_mm(doc.kerf.width_mm);
-        doc.operations
+    ) -> &[stencilcraft_ui_egui::GcodePreviewPath] {
+        let colours: Vec<(u64, egui::Color32)> = doc
+            .operations
             .iter()
             .filter(|op| !op.kind.is_guide())
-            .zip(&preview.operations)
-            .filter(|(_, parsed)| !parsed.paths.is_empty())
-            .flat_map(|(op, parsed)| {
-                let colour = self.operation_colour(op);
-                parsed
-                    .paths
-                    .iter()
-                    .filter(|path| path.points.len() >= 2)
-                    .map(move |path| stencilcraft_ui_egui::GcodePreviewPath {
-                        colour,
-                        points: path
-                            .points
-                            .iter()
-                            .map(|point| stencilcraft_geom::Point::new(point.x, point.y))
-                            .collect(),
-                        closed: path.closed,
-                        width_mm,
-                    })
-            })
-            .collect()
+            .map(|op| (op.id, self.operation_colour(op)))
+            .collect();
+        let width_mm = preview_line_width_mm(doc.kerf.width_mm);
+        self.gcode_preview_cache.overlay(doc, &colours, width_mm)
     }
 }
 
@@ -492,6 +548,41 @@ mod tests {
         assert!(!rows[1].label.contains("skipped"));
         assert_eq!(rows[0].power, Some(500));
         assert_eq!(rows[0].passes, Some(1));
+    }
+
+    #[test]
+    fn the_overlay_is_built_once_and_reused_between_frames() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../examples/starter.stencilcraft"
+        );
+        let doc = stencilcraft_doc::load_from(path).expect("starter document");
+        let settings = GcodeSettings::default();
+        let mut cache = GcodePreviewCache::default();
+        cache.refresh(0, &settings, &doc, 0.0);
+        cache.refresh(0, &settings, &doc, 0.2);
+        let colours: Vec<(u64, egui::Color32)> = doc
+            .operations
+            .iter()
+            .map(|op| (op.id, egui::Color32::WHITE))
+            .collect();
+
+        let first = cache.overlay(&doc, &colours, 0.1).len();
+        assert!(first > 0, "the starter document paints paths");
+        let builds = cache.overlay_builds;
+        let second = cache.overlay(&doc, &colours, 0.1).len();
+        assert_eq!(second, first);
+        assert_eq!(
+            cache.overlay_builds, builds,
+            "an unchanged frame reuses the cached overlay"
+        );
+
+        cache.overlay(&doc, &colours, 0.3);
+        assert_eq!(
+            cache.overlay_builds,
+            builds + 1,
+            "a changed line width rebuilds the overlay"
+        );
     }
 
     #[test]

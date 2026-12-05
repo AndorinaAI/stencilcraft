@@ -909,10 +909,14 @@ fn real_dock_gcode_preview_shows_legend_rows_and_overlay_paths() {
         h.query_all_by_label_contains("Laser (Line)").count() >= 1,
         "legend row for the cut operation"
     );
-    let overlay = h.state().gcode_preview_overlay(&h.state().engine.doc);
-    assert!(!overlay.is_empty(), "overlay builder yields paths");
+    let doc = h.state().engine.doc.clone();
+    let overlay_paths = h.state_mut().gcode_preview_overlay(&doc).len();
+    assert!(overlay_paths > 0, "overlay builder yields paths");
     assert!(
-        !overlay.iter().all(|path| path.points.len() < 2),
+        h.state_mut()
+            .gcode_preview_overlay(&doc)
+            .iter()
+            .any(|path| path.points.len() >= 2),
         "overlay paths have drawable points"
     );
     let painted = h

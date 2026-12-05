@@ -1970,11 +1970,12 @@ pub fn paint_gcode_preview(painter: &egui::Painter, view: &View, paths: &[GcodeP
         // The stroke is a physical width, never a screen constant: at high zoom a 0.2 mm
         // Fill step shows gaps instead of the solid mass a zoom-scaled stroke produces.
         let width = (path.width_mm * view.zoom).max(0.75);
-        let points: Vec<egui::Pos2> = path
+        let screen: Vec<egui::Pos2> = path
             .points
             .iter()
             .map(|point| view.world_to_screen(*point))
             .collect();
+        let points = thin_screen_points(&screen, 0.6);
         let shape = if path.closed {
             egui::Shape::closed_line(points, (width, path.colour))
         } else {
@@ -1982,6 +1983,31 @@ pub fn paint_gcode_preview(painter: &egui::Painter, view: &View, paths: &[GcodeP
         };
         painter.add(shape);
     }
+}
+
+/// Drop the screen points that land within `min_px` of the last point kept, so a dense
+/// scan samples a line the same shape with far fewer vertices. The first and last points
+/// always survive, so a run never shortens.
+fn thin_screen_points(points: &[egui::Pos2], min_px: f32) -> Vec<egui::Pos2> {
+    let Some((last, inner)) = points.split_last() else {
+        return Vec::new();
+    };
+    let Some((first, middle)) = inner.split_first() else {
+        return vec![*last];
+    };
+    let mut kept = Vec::with_capacity(middle.len().min(4096));
+    kept.push(*first);
+    let min_sq = min_px * min_px;
+    for point in middle {
+        if kept
+            .last()
+            .is_none_or(|previous| previous.distance_sq(*point) >= min_sq)
+        {
+            kept.push(*point);
+        }
+    }
+    kept.push(*last);
+    kept
 }
 
 /// The range the canvas scroll bars cover: the mat/board extent (`width_mm` × `height_mm`
@@ -2756,6 +2782,43 @@ mod tests {
         assert!(
             stroke_at(40.0, 0.1) < 0.2 * 40.0,
             "a hairline stays narrower than a 0.2 mm scan step"
+        );
+    }
+
+    #[test]
+    fn thinning_a_dense_run_keeps_its_shape_and_endpoints() {
+        use super::thin_screen_points;
+        let line = |span: f32| -> Vec<egui::Pos2> {
+            (0..1_000)
+                .map(|i| egui::Pos2::new(span * i as f32 / 999.0, 0.0))
+                .collect()
+        };
+
+        let tiny = line(2.0);
+        let thinned = thin_screen_points(&tiny, 0.6);
+        assert!(
+            thinned.len() < 10,
+            "2 px of a 1 000-point run: {}",
+            thinned.len()
+        );
+        assert_eq!(
+            thinned.first(),
+            tiny.first(),
+            "the run still starts where it did"
+        );
+        assert_eq!(
+            thinned.last(),
+            tiny.last(),
+            "the run still ends where it did"
+        );
+
+        let long = line(1_000.0);
+        let kept = thin_screen_points(&long, 0.6);
+        assert!(
+            kept.len() > long.len() / 2,
+            "a run that spans the view keeps its detail: {} of {}",
+            kept.len(),
+            long.len()
         );
     }
 
