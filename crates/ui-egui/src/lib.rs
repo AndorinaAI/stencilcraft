@@ -1639,6 +1639,52 @@ pub fn hit_test_image(
         .map(|image| image.id)
 }
 
+/// The placed images a selection box covers: those wholly inside it (`Contain`) or whose
+/// turned box touches it (`Intersect`), in document order. An image with no area on screen
+/// is never picked.
+pub fn select_image_ids_in_rect(
+    doc: &stencilcraft_doc::Document,
+    view: &View,
+    rect: egui::Rect,
+    mode: SelectionMode,
+) -> Vec<u64> {
+    if !rect.is_finite() || !view.zoom.is_finite() || view.zoom <= 0.0 {
+        return Vec::new();
+    }
+    doc.images
+        .iter()
+        .filter(|image| {
+            let corners = image_corners(image);
+            let xs = corners.map(|p| p.x);
+            let ys = corners.map(|p| p.y);
+            let (x0, x1) = xs
+                .iter()
+                .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), v| {
+                    (lo.min(*v), hi.max(*v))
+                });
+            let (y0, y1) = ys
+                .iter()
+                .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), v| {
+                    (lo.min(*v), hi.max(*v))
+                });
+            if !(x0.is_finite() && y0.is_finite() && x1 > x0 && y1 > y0) {
+                return false;
+            }
+            let bounds = egui::Rect::from_two_pos(
+                view.world_to_screen(stencilcraft_geom::Point::new(x0, y0)),
+                view.world_to_screen(stencilcraft_geom::Point::new(x1, y1)),
+            );
+            match mode {
+                SelectionMode::Contain => rect.contains_rect(bounds),
+                // A placed image is its pixels: the box touching it takes it, like a shape's
+                // outline.
+                SelectionMode::Intersect => rect.intersects(bounds),
+            }
+        })
+        .map(|image| image.id)
+        .collect()
+}
+
 fn paint_image_quad(
     painter: &ContentPainterCx<'_>,
     view: &View,

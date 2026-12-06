@@ -35,6 +35,30 @@ impl StencilApp {
     /// select those shapes' rows and open the groups that hold them.
     pub(crate) fn sync_geometry_with_selection(&mut self) {
         use stencilcraft_ui_egui::layers;
+        if !self.selected_images.is_empty() {
+            self.open_geo_groups.insert(layers::UNASSIGNED_GROUP);
+            // The tree lists images after the shapes: a canvas marquee that took both puts
+            // its image rows in the tree too.
+            let mut keys: Vec<GeoKey> = Vec::with_capacity(self.selected_shapes.len());
+            for &id in &self.selected_shapes {
+                if self.engine.doc.get_shape(id).is_some() {
+                    keys.push(GeoKey::Shape(id));
+                }
+            }
+            for &id in &self.selected_images {
+                if self.engine.doc.get_image(id).is_some() {
+                    keys.push(GeoKey::Image(id));
+                }
+            }
+            if self.selected_shapes != self.geo_synced
+                || keys.len() != self.geo_selection.items.len()
+            {
+                self.geo_selection =
+                    Selection::new(keys.clone(), keys.last().copied(), keys.first().copied());
+                self.geo_synced = self.selected_shapes.clone();
+            }
+            return;
+        }
         if self.selected_image.is_some() {
             self.open_geo_groups.insert(layers::UNASSIGNED_GROUP);
         }

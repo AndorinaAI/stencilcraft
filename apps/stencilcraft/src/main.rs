@@ -2026,6 +2026,9 @@ pub struct StencilApp {
     pub canvas_drag_shape: Option<u64>,
     pub canvas_selection_start: Option<egui::Pos2>,
     pub canvas_selection_additive: bool,
+    /// The picked images before an additive drag, so sweeping back drops images again.
+    pub canvas_image_base: Vec<u64>,
+    pub selected_images: Vec<u64>,
     /// The selection before a Shift marquee started, so the marquee can shrink back.
     pub canvas_selection_base: Vec<u64>,
     /// Moves applied while dragging the selection, folded into one undo step on release.
@@ -2535,6 +2538,8 @@ impl StencilApp {
             canvas_drag_shape: None,
             canvas_selection_start: None,
             canvas_selection_additive: false,
+            canvas_image_base: Vec::new(),
+            selected_images: Vec::new(),
             canvas_selection_base: Vec::new(),
             drag_steps: 0,
             canvas_selection_points: Vec::new(),
@@ -3370,6 +3375,18 @@ impl StencilApp {
             .map(|shape| shape.id)
             .collect::<Vec<_>>();
         self.set_selection(ids);
+        // Select All takes the placed images too, so a following Nesting (or delete, or zoom
+        // to selection) works on everything on the page.
+        self.selected_images = self
+            .engine
+            .doc
+            .images
+            .iter()
+            .map(|image| image.id)
+            .collect();
+        if self.selected_shapes.is_empty() {
+            self.selected_image = self.selected_images.last().copied();
+        }
     }
 
     /// One screen pixel in millimetres at the current zoom.
@@ -3962,19 +3979,27 @@ impl StencilApp {
     }
 
     pub fn delete_selection(&mut self) {
-        if self.selected_shapes.is_empty() {
+        if self.selected_shapes.is_empty() && self.selected_images.is_empty() {
             if let Some(id) = self.selected_image.take() {
                 self.run_command(Command::ImageRemove { id });
             }
             return;
         }
-        let ids = self.selected_shapes.clone();
-        match self.engine.run(Command::ShapesRemove { ids }) {
-            Ok(_) => {
-                self.set_selection([]);
-                self.status = "deleted".to_string();
+        // Shapes and images can be picked together (Select All, a marquee): delete them all.
+        let images = std::mem::take(&mut self.selected_images);
+        self.selected_image = None;
+        if !self.selected_shapes.is_empty() {
+            let ids = self.selected_shapes.clone();
+            match self.engine.run(Command::ShapesRemove { ids }) {
+                Ok(_) => {
+                    self.set_selection([]);
+                    self.status = "deleted".to_string();
+                }
+                Err(error) => self.status = error.to_string(),
             }
-            Err(error) => self.status = error.to_string(),
+        }
+        for id in images {
+            self.run_command(Command::ImageRemove { id });
         }
     }
 
@@ -8628,11 +8653,18 @@ impl StencilApp {
                 && let Some(pointer) = gesture.at
             {
                 let hit = stencilcraft_ui_egui::hit_test_shape(&doc, &view, pointer, 8.0);
+                // Shift adds to (or takes from) the selection; the marquee and a press on a
+                // placed image start from the images already picked too.
                 self.canvas_selection_additive = gesture.pointer.mods.shift;
                 let lasso = self.active_tool == ActiveTool::LassoSelect;
                 let box_select = self.active_tool == ActiveTool::BoxSelect;
                 self.canvas_selection_base = if self.canvas_selection_additive {
                     self.selected_shapes.clone()
+                } else {
+                    Vec::new()
+                };
+                self.canvas_image_base = if self.canvas_selection_additive {
+                    self.selected_images.clone()
                 } else {
                     Vec::new()
                 };
@@ -8654,22 +8686,47 @@ impl StencilApp {
                         self.set_selection([]);
                         self.selected_image = None;
                     }
-                } else if let Some(id) = hit
-                    && !self.canvas_selection_additive
-                {
-                    if !self.selected_shapes.contains(&id) {
+                } else if let Some(id) = hit {
+                    if self.canvas_selection_additive {
+                        // Shift+press on a shape adds or takes away its whole group and leaves
+                        // the picked images alone.
+                        let mut ids = self.canvas_selection_base.clone();
+                        let members = self.with_group(id);
+                        if ids.contains(&id) {
+                            ids.retain(|selected| !members.contains(selected));
+                        } else {
+                            ids.extend(members);
+                        }
+                        self.set_selection(ids);
+                        self.selected_images = self.canvas_image_base.clone();
+                        self.selected_image = self.selected_images.last().copied();
+                    } else if !self.selected_shapes.contains(&id) {
                         self.set_selection([id]);
                         self.canvas_drag_shape = Some(id);
                     }
-                } else if !self.canvas_selection_additive
-                    && let press = gesture.origin.unwrap_or(pointer)
-                    && let Some(image) = stencilcraft_ui_egui::hit_test_image(&doc, &view, press)
-                {
-                    // A press on a placed image (and no shape) drags the image. The drag starts
-                    // only once the pointer has moved, so test where the button went down.
-                    self.set_selection([]);
-                    self.selected_image = Some(image);
-                    self.image_drag = Some((image, press));
+                } else if let Some(image) = stencilcraft_ui_egui::hit_test_image(
+                    &doc,
+                    &view,
+                    gesture.origin.unwrap_or(pointer),
+                ) {
+                    if self.canvas_selection_additive {
+                        let mut images = self.canvas_image_base.clone();
+                        if images.contains(&image) {
+                            images.retain(|picked| *picked != image);
+                        } else {
+                            images.push(image);
+                        }
+                        self.selected_images = images;
+                        self.selected_image = self.selected_images.last().copied();
+                    } else {
+                        // A press on a placed image (and no shape) drags the image. The drag
+                        // starts only once the pointer has moved, so test where the button went
+                        // down. The shapes already picked stay picked: a marquee that took them
+                        // is not thrown away by pressing one of its images.
+                        self.selected_image = Some(image);
+                        self.selected_images = vec![image];
+                        self.image_drag = Some((image, pointer));
+                    }
                 } else {
                     self.canvas_selection_start = Some(pointer);
                     if !self.canvas_selection_additive {
@@ -8680,26 +8737,41 @@ impl StencilApp {
                 self.last_drag_delta = egui::Vec2::ZERO;
             } else if let Some(pointer) = gesture.click {
                 let hit = stencilcraft_ui_egui::hit_test_shape(&doc, &view, pointer, 8.0);
-                if gesture.pointer.mods.shift {
-                    let mut ids = self.selected_shapes.clone();
+                let additive = gesture.pointer.mods.shift;
+                let image = hit
+                    .is_none()
+                    .then(|| stencilcraft_ui_egui::hit_test_image(&doc, &view, pointer))
+                    .flatten();
+                if additive {
+                    // Shift adds or takes away what the press landed on: a shape's whole group,
+                    // or a placed image. Shapes and images are picked in one selection, which
+                    // is what Nesting and Delete act on.
                     if let Some(id) = hit {
-                        // Toggle the shape's whole group, which is selected as one object.
+                        let mut ids = self.selected_shapes.clone();
                         let members = self.with_group(id);
                         if ids.contains(&id) {
                             ids.retain(|selected| !members.contains(selected));
                         } else {
                             ids.extend(members);
                         }
+                        self.set_selection(ids);
+                        self.selected_images = self.canvas_image_base.clone();
+                        self.selected_image = self.selected_images.last().copied();
+                    } else if let Some(id) = image {
+                        let mut images = self.selected_images.clone();
+                        if images.contains(&id) {
+                            images.retain(|picked| *picked != id);
+                        } else {
+                            images.push(id);
+                        }
+                        self.selected_images = images;
+                        self.selected_image = self.selected_images.last().copied();
                     }
-                    self.set_selection(ids);
                 } else {
                     self.set_selection(hit);
                     // No shape there: a placed image under the click is picked instead.
-                    self.selected_image = if hit.is_none() {
-                        stencilcraft_ui_egui::hit_test_image(&doc, &view, pointer)
-                    } else {
-                        None
-                    };
+                    self.selected_images = image.into_iter().collect();
+                    self.selected_image = self.selected_images.last().copied();
                 }
             }
             // Silhouette's point editing: double-click a shape to edit its points, double-click
@@ -8811,6 +8883,18 @@ impl StencilApp {
                         .filter(|id| !self.canvas_selection_base.contains(id)),
                 );
                 self.set_selection(ids);
+                // The placed images in the same box join the same selection.
+                let image_rect = egui::Rect::from_two_pos(start, end);
+                let mut images = self.canvas_image_base.clone();
+                images.extend(
+                    stencilcraft_ui_egui::select_image_ids_in_rect(
+                        &doc, &view, image_rect, drag_mode,
+                    )
+                    .into_iter()
+                    .filter(|id| !self.canvas_image_base.contains(id)),
+                );
+                self.selected_images = images;
+                self.selected_image = self.selected_images.last().copied();
             }
             if !point_tool {
                 // Silhouette's right-click menu: a right-click on a shape selects it (and its group)
@@ -8837,6 +8921,7 @@ impl StencilApp {
                 }
                 self.canvas_drag_shape = None;
                 self.canvas_selection_base.clear();
+                self.canvas_image_base.clear();
                 self.canvas_selection_start = None;
                 self.canvas_selection_points.clear();
                 self.last_drag_delta = egui::Vec2::ZERO;
@@ -12163,6 +12248,72 @@ mod tests {
         let shape = app.engine.doc.layers[0].members[0];
         app.set_selection([shape]);
         assert_eq!(app.selected_image, None, "picking shapes drops the image");
+    }
+
+    #[test]
+    fn select_all_and_a_marquee_take_placed_images() {
+        use craft_raster_codecs::common::{Pixel, Pixels};
+        let mut app = StencilApp::new(None);
+        // 300 dpi: 60 px is 5.08 mm, 480 px is 40.64 mm.
+        let mut image = |name: &str, side: u32| {
+            let pixels = Pixels::from_pixel(side, side, Pixel([20, 200, 20, 255]));
+            let placed = stencilcraft_raster::place(&pixels, name, 300.0).expect("placed");
+            app.place_image(placed);
+            app.selected_image.expect("the placed image is picked")
+        };
+        let small = image("small.png", 60);
+        let big = image("big.png", 480);
+        app.run_command(Command::ShapeAddRect {
+            x: 30.0,
+            y: 30.0,
+            width: 2.0,
+            height: 2.0,
+        });
+        let shape = app.engine.doc.layers[0].members[0];
+
+        // Select All takes the shapes and every placed image together.
+        app.select_all_shapes();
+        assert_eq!(app.selected_shapes, vec![shape]);
+        assert_eq!(app.selected_images, vec![small, big]);
+
+        // A marquee round the small pieces takes both of them and only them.
+        app.engine.doc.board.width_mm = 100.0;
+        app.engine.doc.board.height_mm = 100.0;
+        app.view = stencilcraft_ui_egui::View {
+            zoom: 1.0,
+            pan_mm: egui::Vec2::ZERO,
+            quarter_turns: 0,
+        };
+        let ids = stencilcraft_ui_egui::select_image_ids_in_rect(
+            &app.engine.doc,
+            &app.view,
+            egui::Rect::from_min_max(egui::pos2(-1.0, -1.0), egui::pos2(10.0, 10.0)),
+            stencilcraft_ui_egui::SelectionMode::Contain,
+        );
+        let touching = stencilcraft_ui_egui::select_image_ids_in_rect(
+            &app.engine.doc,
+            &app.view,
+            egui::Rect::from_min_max(egui::pos2(-1.0, -1.0), egui::pos2(10.0, 10.0)),
+            stencilcraft_ui_egui::SelectionMode::Intersect,
+        );
+        assert_eq!(ids, vec![small], "the 40 mm image is not inside the box");
+        assert_eq!(
+            touching,
+            vec![small, big],
+            "a box that touches the big image takes it too"
+        );
+        let all = stencilcraft_ui_egui::select_image_ids_in_rect(
+            &app.engine.doc,
+            &app.view,
+            egui::Rect::from_min_max(egui::pos2(-1.0, -1.0), egui::pos2(99.0, 99.0)),
+            stencilcraft_ui_egui::SelectionMode::Contain,
+        );
+        assert_eq!(all, vec![small, big], "a box that holds them takes them");
+
+        // Delete acts on the whole selection.
+        press_key(&mut app, egui::Key::Delete, egui::Modifiers::NONE);
+        assert!(app.engine.doc.images.is_empty());
+        assert_eq!(app.engine.doc.shapes().count(), 0);
     }
 
     #[test]
