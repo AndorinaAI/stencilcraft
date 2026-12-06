@@ -1526,16 +1526,9 @@ pub fn join_path_ends(
     true
 }
 
-/// The corners of a placed image in millimetres, clockwise from the top left.
+/// The corners of a placed image in millimetres, clockwise from the top left, after its turn.
 pub fn image_corners(image: &stencilcraft_doc::RasterImage) -> [stencilcraft_geom::Point; 4] {
-    let (x0, y0) = (image.x_mm, image.y_mm);
-    let (x1, y1) = (x0 + image.width_mm, y0 + image.height_mm);
-    [
-        stencilcraft_geom::Point::new(x0, y0),
-        stencilcraft_geom::Point::new(x1, y0),
-        stencilcraft_geom::Point::new(x1, y1),
-        stencilcraft_geom::Point::new(x0, y1),
-    ]
+    image.corners()
 }
 
 /// The topmost placed image under the screen point `at`, if any.
@@ -1548,12 +1541,7 @@ pub fn hit_test_image(
     doc.images
         .iter()
         .rev()
-        .find(|image| {
-            p.x >= image.x_mm
-                && p.y >= image.y_mm
-                && p.x <= image.x_mm + image.width_mm
-                && p.y <= image.y_mm + image.height_mm
-        })
+        .find(|image| image.contains(p))
         .map(|image| image.id)
 }
 

@@ -305,6 +305,7 @@ mod tests {
             y_mm: 0.0,
             width_mm: 10.0,
             height_mm: 10.0,
+            rotation_deg: 0.0,
             width_px: 120,
             height_px: 144,
             png_base64: String::new().into(),

@@ -401,7 +401,7 @@ impl GcodePreviewCache {
                             );
                             rasters.push(stencilcraft_ui_egui::GcodeRasterQuad {
                                 texture: texture.id(),
-                                corners: stencilcraft_ui_egui::image_corners(image),
+                                corners: burn_corners(image),
                             });
                             textures.push(texture);
                         }
@@ -550,6 +550,28 @@ pub fn program_moves(text: &str) -> usize {
         .count()
 }
 
+/// The axis-aligned rectangle a burn covers for `image`: its own placement when upright, or
+/// its turned bounds when turned (the encoder resamples the turn into that rectangle).
+fn burn_rect(image: &stencilcraft_doc::RasterImage) -> [f64; 4] {
+    if image.rotation_deg == 0.0 {
+        [image.x_mm, image.y_mm, image.width_mm, image.height_mm]
+    } else {
+        let bounds = image.bounds();
+        [bounds.x0, bounds.y0, bounds.width(), bounds.height()]
+    }
+}
+
+/// The corners of [`burn_rect`], clockwise from the top left.
+fn burn_corners(image: &stencilcraft_doc::RasterImage) -> [stencilcraft_geom::Point; 4] {
+    let [x, y, w, h] = burn_rect(image);
+    [
+        stencilcraft_geom::Point::new(x, y),
+        stencilcraft_geom::Point::new(x + w, y),
+        stencilcraft_geom::Point::new(x + w, y + h),
+        stencilcraft_geom::Point::new(x, y + h),
+    ]
+}
+
 /// The burned scan grid of one image, tinted with its operation's colour, at the image's
 /// native resolution (sampled down past [`MAX_RASTER_SIDE`]). Built from the parsed G-code
 /// runs, so the alternating direction and the real power cells are what the machine runs.
@@ -565,16 +587,17 @@ fn raster_bitmap(
     {
         return egui::ColorImage::filled([1, 1], egui::Color32::TRANSPARENT);
     }
-    let w = image.width_px as usize;
-    let h = image.height_px as usize;
+    let [x_mm, y_mm, width_mm, height_mm] = burn_rect(image);
+    let w = ((width_mm * f64::from(image.width_px) / image.width_mm).round() as usize).max(1);
+    let h = ((height_mm * f64::from(image.height_px) / image.height_mm).round() as usize).max(1);
     let scale = (MAX_RASTER_SIDE as f64 / w.max(h) as f64).min(1.0);
     let tw = ((w as f64 * scale).round() as usize).max(1);
     let th = ((h as f64 * scale).round() as usize).max(1);
     let mut bitmap = egui::ColorImage::filled([tw, th], egui::Color32::TRANSPARENT);
     let to_px = |point: &stencilcraft_gcode::preview::PreviewPoint| {
-        let fx = (point.x - image.x_mm) / image.width_mm;
+        let fx = (point.x - x_mm) / width_mm;
         // Texture rows run top-down; document Y runs bottom-up.
-        let fy = (image.y_mm + image.height_mm - point.y) / image.height_mm;
+        let fy = (y_mm + height_mm - point.y) / height_mm;
         (
             (fx * tw as f64).clamp(0.0, tw as f64 - 1.0) as i32,
             (fy * th as f64).clamp(0.0, th as f64 - 1.0) as i32,

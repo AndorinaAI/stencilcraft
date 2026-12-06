@@ -495,7 +495,8 @@ document coordinates (y down) and holes negative. `image_remove_background` floo
 from the border through colours within `tolerance` % of the border's dominant colour and
 makes them transparent. The underlying engine commands are `image.place`, `image.remove`,
 `image.fit-board {id}` (centre and fit the entire image on the main board using its pixel aspect ratio),
-`image.set-bounds {id, x, y, width, height}`, `image.trace` and `image.remove-background`,
+`image.set-bounds {id, x, y, width, height, rotation_deg?}`, `image.trace` and
+`image.remove-background`,
 all reachable through `command_execute` too.
 
 `export_pdf` writes one vector page the size of the board (cut red, engrave blue; placed

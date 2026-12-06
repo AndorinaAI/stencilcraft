@@ -57,6 +57,7 @@ fn operation_create_takes_shapes_and_images_whatever_the_strategy() {
         y_mm: 0.0,
         width_mm: 10.0,
         height_mm: 10.0,
+        rotation_deg: 0.0,
         width_px: 1,
         height_px: 1,
         png_base64: "x".into(),

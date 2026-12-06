@@ -719,6 +719,7 @@ fn parity_doc() -> stencilcraft_doc::Document {
             y_mm: 0.0,
             width_mm: 4.0,
             height_mm: 4.0,
+            rotation_deg: 0.0,
             width_px: 2,
             height_px: 2,
             png_base64: png.into(),

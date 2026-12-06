@@ -23,6 +23,7 @@ fn checkerboard(doc: &mut stencilcraft_doc::Document) -> Result<u64, Box<dyn std
         y_mm: 0.0,
         width_mm: 4.0,
         height_mm: 4.0,
+        rotation_deg: 0.0,
         width_px: 2,
         height_px: 2,
         png_base64: png.into(),
@@ -119,11 +120,82 @@ fn image_with_pixels(
         y_mm: 0.0,
         width_mm,
         height_mm,
+        rotation_deg: 0.0,
         width_px,
         height_px,
         png_base64: png.into(),
         original_png_base64: None,
     })?)
+}
+
+#[test]
+fn a_turned_image_burns_inside_its_turned_bounds() -> Result<(), Box<dyn std::error::Error>> {
+    // A square turned 45° burns as the diamond it is: the scan spans the turned bounds and
+    // leaves the corners of those bounds untouched, so a rotated placement really turns.
+    let mut doc = doc_with_layers();
+    let black = [0u8, 0, 0, 255].repeat(16);
+    let id = image_with_pixels(&mut doc, 4, 4, black, 4.0, 4.0)?;
+    if let Some(slot) = doc.images.iter_mut().find(|image| image.id == id) {
+        slot.rotation_deg = 45.0;
+    }
+    let mut engrave = raster_op(vec![id]);
+    engrave.settings.raster.as_mut().unwrap().line_interval_mm = 0.5;
+    doc.operations.push(engrave);
+    let report = export_report(&doc, &GcodeSettings::default())?;
+    let points = g1_points(&report.text);
+    assert!(
+        !points.is_empty(),
+        "the turned image burns:\n{}",
+        report.text
+    );
+    let xs = points.iter().map(|p| p.0);
+    let ys = points.iter().map(|p| p.1);
+    let (min_x, max_x) = xs.fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), v| {
+        (lo.min(v), hi.max(v))
+    });
+    let (min_y, max_y) = ys.fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), v| {
+        (lo.min(v), hi.max(v))
+    });
+    assert!(
+        max_x - min_x > 4.5,
+        "the burn spans the turned width: {} to {min_x}",
+        max_x
+    );
+    for (cx, cy) in [
+        (min_x, min_y),
+        (max_x, min_y),
+        (max_x, max_y),
+        (min_x, max_y),
+    ] {
+        assert!(
+            !points
+                .iter()
+                .any(|p| (p.0 - cx).abs() < 0.3 && (p.1 - cy).abs() < 0.3),
+            "the turned image leaves the bounds corner ({cx}, {cy}) clear"
+        );
+    }
+    Ok(())
+}
+
+/// Every `G1` move's X and Y, millimetres.
+fn g1_points(text: &str) -> Vec<(f64, f64)> {
+    text.lines()
+        .filter(|line| line.starts_with("G1 "))
+        .filter_map(|line| {
+            let mut x = None;
+            let mut y = None;
+            for word in line.split_whitespace().skip(1) {
+                let (key, value) = word.split_at(1);
+                let value = value.parse::<f64>().ok()?;
+                match key {
+                    "X" => x = Some(value),
+                    "Y" => y = Some(value),
+                    _ => {}
+                }
+            }
+            Some((x?, y?))
+        })
+        .collect()
 }
 
 #[test]
@@ -193,6 +265,7 @@ fn a_fully_transparent_image_emits_no_burn_and_warns() -> Result<(), Box<dyn std
         y_mm: 0.0,
         width_mm: 4.0,
         height_mm: 4.0,
+        rotation_deg: 0.0,
         width_px: 2,
         height_px: 2,
         png_base64: png.into(),

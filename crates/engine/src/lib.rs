@@ -299,7 +299,8 @@ pub enum Command {
     #[serde(rename = "image.fit-board")]
     ImageFitBoard { id: u64 },
 
-    /// Move/resize a placed image, millimetres.
+    /// Move/resize a placed image, millimetres. `rotation_deg` (when given) turns it clockwise
+    /// about its centre, in degrees; omitted keeps the current turn.
     #[serde(rename = "image.set-bounds")]
     ImageSetBounds {
         id: u64,
@@ -307,6 +308,8 @@ pub enum Command {
         y: f64,
         width: f64,
         height: f64,
+        #[serde(default)]
+        rotation_deg: Option<f64>,
     },
 
     /// Trace a placed image into closed paths (`options` as
@@ -1744,7 +1747,13 @@ impl Engine {
                 y,
                 width,
                 height,
+                rotation_deg,
             } => {
+                if rotation_deg.is_some_and(|deg| !deg.is_finite()) {
+                    return Err(EngineError::Invalid(
+                        "image.set-bounds: the rotation must be a finite angle".to_string(),
+                    ));
+                }
                 let image = self
                     .doc
                     .images
@@ -1755,6 +1764,9 @@ impl Engine {
                 image.y_mm = y;
                 image.width_mm = width;
                 image.height_mm = height;
+                if let Some(deg) = rotation_deg {
+                    image.rotation_deg = normalized_deg(deg);
+                }
                 self.doc.validate().map_err(invalid("image.set-bounds"))?;
                 Ok(Effect::ImageChanged { id })
             }
@@ -1812,6 +1824,7 @@ impl Engine {
                         y_mm: 0.0,
                         width_mm,
                         height_mm,
+                        rotation_deg: 0.0,
                         ..straight
                     };
                 }
@@ -1886,7 +1899,10 @@ impl Engine {
                 );
                 let points: Vec<[f64; 2]> = points_mm
                     .iter()
-                    .map(|p| [(p[0] - image.x_mm) * sx, (p[1] - image.y_mm) * sy])
+                    .map(|p| {
+                        let local = image.to_local(kurbo::Point::new(p[0], p[1]));
+                        [local.x * sx, local.y * sy]
+                    })
                     .collect();
                 let pixels = stencilcraft_raster::image_pixels(image)
                     .and_then(|pixels| {
@@ -1918,8 +1934,9 @@ impl Engine {
                     )));
                 }
                 // The pixel under the point; one off the image changes nothing.
-                let u = (x_mm - image.x_mm) / image.width_mm * f64::from(image.width_px);
-                let v = (y_mm - image.y_mm) / image.height_mm * f64::from(image.height_px);
+                let local = image.to_local(kurbo::Point::new(x_mm, y_mm));
+                let u = local.x / image.width_mm * f64::from(image.width_px);
+                let v = local.y / image.height_mm * f64::from(image.height_px);
                 if !(u >= 0.0
                     && v >= 0.0
                     && u < f64::from(image.width_px)
@@ -2677,8 +2694,9 @@ impl Engine {
             image.height_mm / f64::from(image.height_px),
         );
         let (fx, fy) = (f64::from(ox), f64::from(oy));
+        let turn = kurbo::Affine::rotate_about(image.rotation_deg.to_radians(), image.centre());
         let map = |p: kurbo::Point| {
-            kurbo::Point::new(image.x_mm + (p.x + fx) * sx, image.y_mm + (p.y + fy) * sy)
+            turn * kurbo::Point::new(image.x_mm + (p.x + fx) * sx, image.y_mm + (p.y + fy) * sy)
         };
         let kind = document::op_of_style(style)
             .ok_or_else(|| EngineError::Invalid("image.trace: unknown style".to_string()))?;
@@ -2820,8 +2838,9 @@ impl Engine {
             image.height_mm / f64::from(image.height_px.max(1)),
         );
         let (fx, fy) = (f64::from(ox), f64::from(oy));
+        let turn = kurbo::Affine::rotate_about(image.rotation_deg.to_radians(), image.centre());
         let map = |p: kurbo::Point| {
-            kurbo::Point::new(image.x_mm + (p.x + fx) * sx, image.y_mm + (p.y + fy) * sy)
+            turn * kurbo::Point::new(image.x_mm + (p.x + fx) * sx, image.y_mm + (p.y + fy) * sy)
         };
         let mut ids = Vec::new();
         for (colour, mask) in rgb.iter().zip(&masks) {
@@ -3930,6 +3949,12 @@ fn invalid<E: std::fmt::Display>(command: &'static str) -> impl Fn(E) -> EngineE
 
 fn no_image(command: &str, id: u64) -> EngineError {
     EngineError::Invalid(format!("{command}: no image with id {id}"))
+}
+
+/// A clockwise angle in degrees folded into (-180, 180], so a turned image keeps one value.
+fn normalized_deg(deg: f64) -> f64 {
+    let deg = deg.rem_euclid(360.0);
+    if deg > 180.0 { deg - 360.0 } else { deg }
 }
 
 /// Non-empty, duplicate-free shape ids, in the order given.
@@ -6382,7 +6407,8 @@ mod tests {
                     x: 0.0,
                     y: 0.0,
                     width: -1.0,
-                    height: 1.0
+                    height: 1.0,
+                    rotation_deg: None
                 })
                 .is_err()
         );

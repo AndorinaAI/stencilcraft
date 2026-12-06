@@ -284,10 +284,13 @@ fn build_piece(
     let x0 = image.x_mm + fx * sx;
     let y0 = image.y_mm + fy * sy;
     let (cw, ch) = crop.dimensions();
-    let corners = area_corners([x0, y0, f64::from(cw) * sx, f64::from(ch) * sy]);
+    // The crop's rectangle in the image's own millimetres, placed in the document (a turned
+    // image puts the preview where the pixels will burn).
+    let corners =
+        area_corners([x0, y0, f64::from(cw) * sx, f64::from(ch) * sy]).map(|p| image.to_world(p));
     if outline {
         let traced = stencilcraft_raster::trace(&crop, options).map_err(|e| e.to_string())?;
-        let map = |p: Point| Point::new(x0 + p.x * sx, y0 + p.y * sy);
+        let map = |p: Point| image.to_world(Point::new(x0 + p.x * sx, y0 + p.y * sy));
         let outlines = traced
             .contours
             .iter()

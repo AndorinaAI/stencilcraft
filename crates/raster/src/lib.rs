@@ -75,8 +75,9 @@ pub fn image_pixels(image: &RasterImage) -> Result<RgbaImage, RasterError> {
 }
 
 /// The pixels of `image` inside the document rectangle `area` (millimetres: x, y, width,
-/// height), with the pixel offset of the crop's top-left. `None` when the area misses the
-/// image or is not finite.
+/// height), with the pixel offset of the crop's top-left. A turned image takes the pixels under
+/// the area's turned footprint (its local bounding box). `None` when the area misses the image
+/// or is not finite.
 pub fn crop_to_area(
     image: &RasterImage,
     pixels: &RgbaImage,
@@ -89,16 +90,30 @@ pub fn crop_to_area(
     if !(image.width_mm > 0.0 && image.height_mm > 0.0) {
         return None;
     }
+    let local = if image.rotation_deg == 0.0 {
+        [x - image.x_mm, y - image.y_mm, w, h]
+    } else {
+        let corners = [(x, y), (x + w, y), (x + w, y + h), (x, y + h)]
+            .map(|(px, py)| image.to_local(kurbo::Point::new(px, py)));
+        let xs = corners.map(|p| p.x);
+        let ys = corners.map(|p| p.y);
+        let x0 = xs.iter().copied().fold(f64::INFINITY, f64::min);
+        let x1 = xs.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        let y0 = ys.iter().copied().fold(f64::INFINITY, f64::min);
+        let y1 = ys.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        [x0, y0, x1 - x0, y1 - y0]
+    };
+    let [x, y, w, h] = local;
     let (sx, sy) = (
         f64::from(image.width_px) / image.width_mm,
         f64::from(image.height_px) / image.height_mm,
     );
     let to_px = |v: f64, scale: f64, max: u32| ((v * scale).floor()).clamp(0.0, f64::from(max));
     let to_px_up = |v: f64, scale: f64, max: u32| ((v * scale).ceil()).clamp(0.0, f64::from(max));
-    let x0 = to_px(x - image.x_mm, sx, image.width_px);
-    let y0 = to_px(y - image.y_mm, sy, image.height_px);
-    let x1 = to_px_up(x + w - image.x_mm, sx, image.width_px);
-    let y1 = to_px_up(y + h - image.y_mm, sy, image.height_px);
+    let x0 = to_px(x, sx, image.width_px);
+    let y0 = to_px(y, sy, image.height_px);
+    let x1 = to_px_up(x + w, sx, image.width_px);
+    let y1 = to_px_up(y + h, sy, image.height_px);
     if x1 <= x0 || y1 <= y0 {
         return None;
     }
@@ -111,6 +126,70 @@ pub fn crop_to_area(
             .unwrap_or(common::Pixel([255, 255, 255, 0]))
     });
     Some((crop, x0, y0))
+}
+
+/// The pixels to burn for `image`, axis-aligned in millimetres: the image's own pixels and
+/// placement when upright, or, when turned, resampled into a bitmap covering its turned
+/// bounds with transparent corners. Returns the bitmap and its `[x, y, width, height]`.
+///
+/// The scan burns horizontal lines, so a turned image is resampled here rather than in the
+/// document: the stored pixels and the turn stay the user's, the burn is what the machine can
+/// run.
+pub fn burn_pixels(image: &RasterImage) -> Result<(RgbaImage, [f64; 4]), RasterError> {
+    let pixels = image_pixels(image)?;
+    if image.rotation_deg == 0.0 {
+        return Ok((
+            pixels,
+            [image.x_mm, image.y_mm, image.width_mm, image.height_mm],
+        ));
+    }
+    let bounds = image.bounds();
+    let (sx, sy) = (
+        f64::from(image.width_px) / image.width_mm,
+        f64::from(image.height_px) / image.height_mm,
+    );
+    let cap = (MAX_PIXELS as f64).sqrt();
+    let side = |mm: f64, per_mm: f64| {
+        (mm * per_mm)
+            .round()
+            .clamp(1.0, MAX_SIDE.min(cap as u32) as f64)
+    };
+    let (w, h) = (
+        side(bounds.width(), sx) as u32,
+        side(bounds.height(), sy) as u32,
+    );
+    let (cw, ch) = (
+        bounds.width() / f64::from(w),
+        bounds.height() / f64::from(h),
+    );
+    let turned = RgbaImage::from_fn(w, h, |cx, cy| {
+        // Pixel centre in the document, then back into the image's own millimetres.
+        let point = kurbo::Point::new(
+            bounds.x0 + (f64::from(cx) + 0.5) * cw,
+            bounds.y0 + (f64::from(cy) + 0.5) * ch,
+        );
+        let local = image.to_local(point);
+        if !(local.x >= 0.0
+            && local.y >= 0.0
+            && local.x < image.width_mm
+            && local.y < image.height_mm)
+        {
+            return common::Pixel([255, 255, 255, 0]);
+        }
+        let px = (local.x * sx).floor() as u32;
+        let py = (local.y * sy).floor() as u32;
+        pixels
+            .get_pixel_checked(
+                px.min(image.width_px.saturating_sub(1)),
+                py.min(image.height_px.saturating_sub(1)),
+            )
+            .copied()
+            .unwrap_or(common::Pixel([255, 255, 255, 0]))
+    });
+    Ok((
+        turned,
+        [bounds.x0, bounds.y0, bounds.width(), bounds.height()],
+    ))
 }
 
 /// A placed image from pixels, at the origin, sized by `dpi` (pixels per inch).
@@ -126,6 +205,7 @@ pub fn place(pixels: &RgbaImage, name: &str, dpi: f64) -> Result<RasterImage, Ra
         y_mm: 0.0,
         width_mm: f64::from(pixels.width()) * mm_per_px,
         height_mm: f64::from(pixels.height()) * mm_per_px,
+        rotation_deg: 0.0,
         width_px: pixels.width(),
         height_px: pixels.height(),
         png_base64: encode_png_base64(pixels)?.into(),

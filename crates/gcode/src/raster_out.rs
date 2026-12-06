@@ -28,16 +28,17 @@ impl<'a, 'w> StrategyEmit<Block<'a>, Sink<'w>> for Raster {
         let max_level = sink.power.max(1);
         let mut burned = 0usize;
         for image in &block.images {
-            let pixels = stencilcraft_raster::image_pixels(image)
-                .map_err(|e| failed(&op.name, e.to_string()))?;
+            let (pixels, [x_mm, y_mm, width_mm, height_mm]) =
+                stencilcraft_raster::burn_pixels(image)
+                    .map_err(|e| failed(&op.name, e.to_string()))?;
             let view = ImageView {
-                width_px: image.width_px,
-                height_px: image.height_px,
+                width_px: pixels.width(),
+                height_px: pixels.height(),
                 rgba: pixels.as_raw(),
-                x_mm: image.x_mm,
-                y_mm: image.y_mm,
-                width_mm: image.width_mm,
-                height_mm: image.height_mm,
+                x_mm,
+                y_mm,
+                width_mm,
+                height_mm,
             };
             let lines = scan_raster(&view, &params, max_level)
                 .map_err(|e| failed(&op.name, e.to_string()))?;
