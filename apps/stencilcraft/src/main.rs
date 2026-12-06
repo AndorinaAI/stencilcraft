@@ -647,7 +647,49 @@ const KNOB_REACH_PX: f32 = 60.0;
 /// Whether `at` (screen) is on the selection box of `bounds` (millimetres): one of its eight
 /// handles, or the rotate knob on its stem above (or below) the box. The app's canvas widget leaves those
 /// presses to the framework's transform box.
-fn over_selection_box_part(
+/// The world bounds of a placed image, in millimetres.
+fn image_bounds(image: &stencilcraft_doc::RasterImage) -> stencilcraft_geom::Rect {
+    stencilcraft_geom::Rect::new(
+        image.x_mm,
+        image.y_mm,
+        image.x_mm + image.width_mm,
+        image.y_mm + image.height_mm,
+    )
+}
+
+/// The axis-aligned rectangle `affine` makes of `bounds`, or `None` when it is not finite.
+/// A box that may only scale keeps the sides axis-aligned, so its four turned corners bound it.
+fn affine_bounds(
+    bounds: stencilcraft_geom::Rect,
+    affine: craft_behavior::kurbo::Affine,
+) -> Option<stencilcraft_geom::Rect> {
+    let corners = [
+        (bounds.x0, bounds.y0),
+        (bounds.x1, bounds.y0),
+        (bounds.x1, bounds.y1),
+        (bounds.x0, bounds.y1),
+    ]
+    .map(|(x, y)| affine * stencilcraft_geom::Point::new(x, y));
+    let xs = corners.map(|p| p.x);
+    let ys = corners.map(|p| p.y);
+    if !xs.iter().chain(&ys).all(|v| v.is_finite()) {
+        return None;
+    }
+    let (x0, x1) = xs
+        .iter()
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), v| {
+            (lo.min(*v), hi.max(*v))
+        });
+    let (y0, y1) = ys
+        .iter()
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), v| {
+            (lo.min(*v), hi.max(*v))
+        });
+    Some(stencilcraft_geom::Rect::new(x0, y0, x1, y1))
+}
+
+/// Whether `at` (screen) is on one of the eight scale handles of the box `bounds` (millimetres).
+fn over_box_handles(
     view: &stencilcraft_ui_egui::View,
     bounds: stencilcraft_geom::Rect,
     at: egui::Pos2,
@@ -660,13 +702,28 @@ fn over_selection_box_part(
     ]
     .map(|(x, y)| view.world_to_screen(stencilcraft_geom::Point::new(x, y)));
     let mids = [(0, 1), (1, 2), (2, 3), (3, 0)].map(|(a, b)| corners[a].lerp(corners[b], 0.5));
-    if corners
+    corners
         .iter()
         .chain(&mids)
         .any(|p| p.distance(at) <= CONTROL_REACH_PX)
-    {
+}
+
+fn over_selection_box_part(
+    view: &stencilcraft_ui_egui::View,
+    bounds: stencilcraft_geom::Rect,
+    at: egui::Pos2,
+) -> bool {
+    if over_box_handles(view, bounds, at) {
         return true;
     }
+    let corners = [
+        (bounds.x0, bounds.y0),
+        (bounds.x1, bounds.y0),
+        (bounds.x1, bounds.y1),
+        (bounds.x0, bounds.y1),
+    ]
+    .map(|(x, y)| view.world_to_screen(stencilcraft_geom::Point::new(x, y)));
+    let mids = [(0, 1), (1, 2), (2, 3), (3, 0)].map(|(a, b)| corners[a].lerp(corners[b], 0.5));
     // Silhouette's rotate knob: on a stem out from the middle of the top side (the bottom side
     // when there is no room above). The stem's whole reach counts, whatever the theme's length.
     let centre = corners[0].lerp(corners[2], 0.5);
@@ -2027,6 +2084,8 @@ pub struct StencilApp {
     pub box_part: Option<craft_behavior::geometry::quad::BoxPart>,
     /// The transform a selection-box drag would apply, previewed until release.
     pub box_preview: Option<craft_behavior::kurbo::Affine>,
+    /// The bounds an image-box drag would give the picked image, previewed until release.
+    pub image_box_preview: Option<stencilcraft_geom::Rect>,
     /// The Arc tool after its first drag: centre and radius are set, the sweep follows the pointer.
     pub arc_draft: Option<arc_draw::ArcDraft>,
     /// The Freehand/Smooth Freehand stroke while the pointer is down.
@@ -2378,6 +2437,7 @@ impl StencilApp {
             trace_area_grab: None,
             box_part: None,
             box_preview: None,
+            image_box_preview: None,
             arc_draft: None,
             freehand_stroke: None,
             shape_drag_start: None,
@@ -7168,6 +7228,13 @@ impl StencilApp {
                         &self.selected_shapes,
                     )
                     .is_some_and(|bounds| over_selection_box_part(&view, bounds, at))
+                        || (self.selected_shapes.is_empty()
+                            && self
+                                .selected_image
+                                .and_then(|id| self.engine.doc.get_image(id))
+                                .is_some_and(|image| {
+                                    over_box_handles(&view, image_bounds(image), at)
+                                }))
                 });
             let over_guide = self.prefs.show_guides
                 && press_or_hover.is_some_and(|at| over_guide_line(&view, &doc.guides, at));
@@ -7328,7 +7395,16 @@ impl StencilApp {
                         .unwrap_or_default(),
                     _ => stencilcraft_geom::Vec2::ZERO,
                 };
-                let corners = stencilcraft_ui_egui::image_corners(image).map(|p| p + shift);
+                let bounds = self
+                    .image_box_preview
+                    .unwrap_or_else(|| image_bounds(image));
+                let corners = [
+                    stencilcraft_geom::Point::new(bounds.x0, bounds.y0),
+                    stencilcraft_geom::Point::new(bounds.x1, bounds.y0),
+                    stencilcraft_geom::Point::new(bounds.x1, bounds.y1),
+                    stencilcraft_geom::Point::new(bounds.x0, bounds.y1),
+                ]
+                .map(|p| p + shift);
                 let mut outline = stencilcraft_geom::BezPath::new();
                 for (i, corner) in corners.into_iter().enumerate() {
                     if i == 0 {
@@ -7703,6 +7779,87 @@ impl StencilApp {
                 }
             } else {
                 self.box_preview = None;
+            }
+            // The same box for a picked image: scale only (a placed raster does not turn),
+            // corner handles in proportion and edge handles free. Presses inside stay with the
+            // image move-drag above; one `image.set-bounds` on release.
+            if self.active_tool == ActiveTool::Select
+                && !overlay_claimed
+                && self.selected_shapes.is_empty()
+                && self.canvas_drag_shape.is_none()
+                && self.canvas_selection_start.is_none()
+                && self.image_drag.is_none()
+                && let Some(image) = self
+                    .selected_image
+                    .and_then(|id| self.engine.doc.get_image(id))
+            {
+                let bounds = image_bounds(image);
+                let id = image.id;
+                if bounds.width() > 0.0 && bounds.height() > 0.0 {
+                    let state = BoxState::from_rect(bounds);
+                    let rules = BoxRules::default()
+                        .with_scale(if matches!(self.box_part, Some(BoxPart::Corner(_))) {
+                            ScaleRule::Proportional
+                        } else {
+                            ScaleRule::Free
+                        })
+                        .with_allow(BoxAllow::new(false, false, false).with_warp(false));
+                    let r = craft_draw::ui::TransformBox::new(
+                        "Image box",
+                        Bind::given(state),
+                        bounds,
+                        0.0,
+                    )
+                    .rules(rules)
+                    .inside_moves(false)
+                    .reference_point(false)
+                    .show_at(ui, body.rect);
+                    overlay_claimed = overlay_claimed || r.hovered.is_some() || r.held.is_some();
+                    if let Some(after) = r.edit.events.committed() {
+                        self.image_box_preview = None;
+                        if let Some(rect) = box_affine(bounds, after)
+                            .and_then(|affine| affine_bounds(bounds, affine))
+                            && rect.width() > 0.0
+                            && rect.height() > 0.0
+                        {
+                            self.run_command(Command::ImageSetBounds {
+                                id,
+                                x: rect.x0,
+                                y: rect.y0,
+                                width: rect.width(),
+                                height: rect.height(),
+                            });
+                        }
+                    } else if let Some(value) = r.edit.value() {
+                        self.image_box_preview = box_affine(bounds, value)
+                            .and_then(|affine| affine_bounds(bounds, affine));
+                    } else if !r.edit.events.is_empty() {
+                        self.image_box_preview = None;
+                    }
+                    if self.image_box_preview.is_none() {
+                        self.box_part = r.hovered.or(r.picked);
+                    }
+                    if let Some(rect) = self.image_box_preview
+                        && let Some((_, texture)) = self.image_textures.get(&id)
+                    {
+                        let corners = [
+                            stencilcraft_geom::Point::new(rect.x0, rect.y0),
+                            stencilcraft_geom::Point::new(rect.x1, rect.y0),
+                            stencilcraft_geom::Point::new(rect.x1, rect.y1),
+                            stencilcraft_geom::Point::new(rect.x0, rect.y1),
+                        ];
+                        stencilcraft_ui_egui::paint_texture_quad(
+                            &painter,
+                            &view,
+                            corners,
+                            texture.id(),
+                        );
+                    }
+                } else {
+                    self.image_box_preview = None;
+                }
+            } else {
+                self.image_box_preview = None;
             }
             // The framework `Canvas` routes plain and Shift+Arrow keys as canvas/window nudges
             // rather than leaving them in egui's raw input. Take any nudge left untaken by the
@@ -10911,6 +11068,68 @@ mod tests {
         assert!(app.engine.undo());
         let b = stencilcraft_ui_egui::selected_world_bounds(&app.engine.doc, &[1]).unwrap();
         assert!((b.width() - 40.0).abs() < 1e-6, "one undo step: {b:?}");
+    }
+
+    #[test]
+    fn dragging_an_image_box_corner_scales_it_in_one_step() {
+        // A picked image takes the same box as a shape: a corner handle scales it in
+        // proportion, and the release is one undoable `image.set-bounds`.
+        use craft_raster_codecs::common::{Pixel, Pixels};
+        let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx).unwrap();
+        let mut app = StencilApp::new(None);
+        let pixels = Pixels::from_pixel(600, 400, Pixel([200, 20, 20, 255]));
+        let image = stencilcraft_raster::place(&pixels, "red", 300.0).expect("placed");
+        app.place_image(image);
+        let id = app.selected_image.expect("the placed image is picked");
+        app.move_image(id, stencilcraft_geom::Vec2::new(40.0, 40.0));
+        app.active_tool = ActiveTool::Select;
+        app.engine.doc.snap = Default::default();
+        let canvas: fn(&mut StencilApp, &mut egui::Ui) = |app, ui| app.canvas_body(ui);
+        frame(&ctx, &mut app, vec![], canvas);
+        frame(&ctx, &mut app, vec![], canvas);
+        let before = app.engine.doc.get_image(id).expect("image").clone();
+        let corner = app.view.world_to_screen(stencilcraft_geom::Point::new(
+            before.x_mm + before.width_mm,
+            before.y_mm + before.height_mm,
+        ));
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(
+            &ctx,
+            &mut app,
+            vec![egui::Event::PointerMoved(corner)],
+            canvas,
+        );
+        frame(&ctx, &mut app, vec![button(corner, true)], canvas);
+        let mut at = corner;
+        for _ in 0..4 {
+            at += egui::vec2(12.0, 12.0);
+            frame(&ctx, &mut app, vec![egui::Event::PointerMoved(at)], canvas);
+        }
+        frame(&ctx, &mut app, vec![button(at, false)], canvas);
+        frame(&ctx, &mut app, vec![], canvas);
+        assert_eq!(app.selected_image, Some(id), "the image stays picked");
+        let after = app.engine.doc.get_image(id).expect("image");
+        assert!(
+            after.width_mm > before.width_mm + 1.0,
+            "the box scaled it: {after:?}"
+        );
+        let aspect = |image: &stencilcraft_doc::RasterImage| image.width_mm / image.height_mm;
+        assert!(
+            (aspect(after) - aspect(&before)).abs() < 1e-6,
+            "a corner keeps the proportions"
+        );
+        assert!(app.engine.undo(), "a scale is one undo step");
+        let undone = app.engine.doc.get_image(id).expect("image");
+        assert!(
+            (undone.width_mm - before.width_mm).abs() < 1e-6,
+            "one undo restores the size: {undone:?}"
+        );
     }
 
     #[test]
