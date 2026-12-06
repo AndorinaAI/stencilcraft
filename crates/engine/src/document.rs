@@ -104,7 +104,8 @@ pub enum DocumentCommand {
     LayerSetColor { index: usize, color: Option<String> },
     /// Color Sync: every coloured, non-guide operation within `tolerance` (RGB distance,
     /// 0-442) of an earlier one takes its colour. With `merge`, operations that then
-    /// share the same colour and kind are merged into the first.
+    /// share the same colour, kind and effective strategy are merged into the first; a
+    /// Fill pass and a Raster pass burn differently, so they stay apart.
     /// Deprecated alias over `Document::operations` (kept for the UI this wave).
     #[serde(rename = "layer.color-sync")]
     LayerColorSync {
@@ -112,8 +113,8 @@ pub enum DocumentCommand {
         #[serde(default)]
         merge: bool,
     },
-    /// Create a production operation (a pass). Undoable. `members` must match the
-    /// requested effective strategy: image ids for Raster, editable shape ids otherwise.
+    /// Create a production operation (a pass). Undoable. `members` names live objects:
+    /// editable shapes and placed images alike, whatever the strategy.
     #[serde(rename = "operation.create")]
     OperationCreate {
         name: String,
@@ -127,7 +128,7 @@ pub enum DocumentCommand {
         #[serde(default)]
         members: Vec<u64>,
     },
-    /// Add shapes to an operation's membership: additive and idempotent (N:M).
+    /// Add shapes or images to an operation's membership: additive and idempotent (N:M).
     #[serde(rename = "operation.add-members")]
     OperationAddMembers { id: u64, ids: Vec<u64> },
     /// Remove memberships from an operation; a no-op for shapes that are not members.
@@ -1637,7 +1638,7 @@ fn color_sync(engine: &mut Engine, tolerance: f64, merge: bool) -> Result<Effect
         while i < doc.operations.len() {
             let key = |o: &Operation| {
                 (!o.kind.is_guide() && !o.locked && o.color.is_some())
-                    .then(|| (o.color.clone(), o.kind))
+                    .then(|| (o.color.clone(), o.kind, o.effective_strategy()))
             };
             let Some(target) = doc.operations.get(i).and_then(key) else {
                 i += 1;
@@ -2972,6 +2973,49 @@ mod tests {
             }))
             .is_err()
         );
+    }
+
+    #[test]
+    fn color_sync_keeps_a_fill_and_a_raster_engrave_apart() {
+        let mut e = three();
+        let engrave =
+            |name: &str, strategy: Strategy, member: u64| DocumentCommand::OperationCreate {
+                name: name.to_string(),
+                kind: OperationKind::Engrave,
+                settings: OperationSettings {
+                    strategy: Some(strategy),
+                    ..OperationSettings::default()
+                },
+                color: Some("#ff0000".to_string()),
+                icon: None,
+                members: vec![member],
+            };
+        run(&mut e, engrave("fill", Strategy::Fill, 1));
+        run(&mut e, engrave("raster", Strategy::Raster, 2));
+        let before = e.doc.operations.len();
+        run(
+            &mut e,
+            DocumentCommand::LayerColorSync {
+                tolerance: 0.0,
+                merge: true,
+            },
+        );
+        assert_eq!(
+            e.doc.operations.len(),
+            before,
+            "a Fill pass and a Raster pass burn differently, so Color Sync keeps them apart"
+        );
+        let engrave = |strategy: Strategy| {
+            e.doc
+                .operations
+                .iter()
+                .filter(|op| {
+                    op.kind == OperationKind::Engrave && op.effective_strategy() == strategy
+                })
+                .count()
+        };
+        assert_eq!(engrave(Strategy::Fill), 1);
+        assert_eq!(engrave(Strategy::Raster), 1);
     }
 
     #[test]

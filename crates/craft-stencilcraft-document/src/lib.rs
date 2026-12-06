@@ -561,8 +561,8 @@ impl Document {
         Ok(self.layers.remove(layer_index))
     }
 
-    /// Drops member ids that reference no shape and deduplicates repeats, keeping
-    /// first-seen order within each layer and operation.
+    /// Drops member ids that reference no shape or image and deduplicates repeats,
+    /// keeping first-seen order within each layer and operation.
     pub fn prune_members(&mut self) {
         let live: std::collections::BTreeSet<u64> = self
             .shapes

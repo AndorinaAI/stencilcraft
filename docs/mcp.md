@@ -55,8 +55,9 @@ export defaults when set (zero power or speed, and passes equal to 1, mean not s
 operation set to passes 1 cannot override an explicit `passes` of 3). Operations whose tool
 has no G-code driver are skipped with a warning; the result lists them in `warnings`. An
 Engrave emits a Fill sweep by default; `settings.strategy` may store `"fill"` or
-`"raster"` with its matching `settings.fill`/`settings.raster` block, and a Raster
-operation takes image members (a Raster with no image warns and emits no strokes). A
+`"raster"` with its matching `settings.fill`/`settings.raster` block, and every operation
+takes shapes and images alike. A Raster burns its images as pictures and rasterizes its
+shape members first; one with nothing to burn warns and emits no strokes. A
 preview feed move carrying `S0` is an overscan run, not a cut path. For example,
 `command_execute` accepts
 `{"command":"shape.add-rect","params":{"x":0,"y":0,"width":5,"height":5}}`;

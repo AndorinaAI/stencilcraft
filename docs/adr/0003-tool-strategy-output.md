@@ -131,8 +131,9 @@ only on Engrave and only for Fill or Raster:
   switch back loses nothing; the exporter reads only the effective block.
 - Profile definitions are keyed by (process, strategy), so (Laser, Fill) and (Laser,
   Raster) remain separate definitions sharing one registry.
-- Raster operations hold image members; shape members are refused, and removing an image
-  drops it from its operations in the same undo step.
+- An operation holds shapes and images alike; the strategy decides what it burns. A Raster
+  burns its image members as pictures and rasterizes its shape members into a bitmap
+  first, and removing either object drops it from its operations in the same undo step.
 
 A stored override that does not belong to the kind (for example Raster on a Cut) is
 ignored and the kind's default pair applies.
