@@ -14,8 +14,8 @@ use stencilcraft_engine::document::DocumentCommand;
 #[derive(Clone, Debug, PartialEq)]
 pub struct PendingBulk {
     kind: BulkKind,
-    /// Shapes the operations would cover.
-    shapes: Vec<u64>,
+    /// The geometry the operations would cover: shapes and the selected image alike.
+    geometry: Vec<u64>,
     /// The engine the action was requested in; a replaced document drops the action.
     engine: u64,
     /// The engine's history revision when requested; an edit, undo or redo drops the action,
@@ -38,17 +38,17 @@ pub(crate) enum BulkKind {
 }
 
 impl BulkKind {
-    /// The operations this action creates over `shapes`, as (name, color, members).
-    fn plan(self, shapes: &[u64]) -> Vec<(String, Option<String>, Vec<u64>)> {
+    /// The operations this action creates over the geometry, as (name, color, members).
+    fn plan(self, geometry: &[u64]) -> Vec<(String, Option<String>, Vec<u64>)> {
         match self {
             Self::AllSelected => {
-                if shapes.is_empty() {
+                if geometry.is_empty() {
                     Vec::new()
                 } else {
-                    vec![("Cut".to_string(), None, shapes.to_vec())]
+                    vec![("Cut".to_string(), None, geometry.to_vec())]
                 }
             }
-            Self::EachSelected => shapes
+            Self::EachSelected => geometry
                 .iter()
                 .map(|id| (format!("Cut #{id}"), None, vec![*id]))
                 .collect(),
@@ -110,35 +110,36 @@ impl StencilApp {
         };
     }
 
-    /// Bulk "new operation" actions: confirm first when the affected shape
-    /// count exceeds `UserPrefs.bulk_confirm_threshold` (D-07).
+    /// Bulk "new operation" actions: confirm first when the affected object
+    /// count exceeds `UserPrefs.bulk_confirm_threshold` (D-07). The selection is taken as
+    /// it is — shapes and the selected image alike — because creating an operation is the
+    /// person's action, not a reaction to the kind of geometry selected.
     pub(crate) fn request_bulk(&mut self, kind: BulkKind) {
-        let shapes = self.selected_shapes.clone();
-        if shapes.is_empty() {
-            // An imported photo is a member a Raster operation can take; the
-            // Geometry panel selects it without selecting any shape.
-            if let Some(image) = self.selected_image {
-                self.create_raster_operation_over_image(image);
-            } else {
-                self.status = "select shapes first".to_string();
-            }
+        let mut geometry = self.selected_shapes.clone();
+        if let Some(image) = self.selected_image
+            && !geometry.contains(&image)
+        {
+            geometry.push(image);
+        }
+        if geometry.is_empty() {
+            self.status = "select geometry first".to_string();
             return;
         }
-        if shapes.len() as u32 > self.prefs.bulk_confirm_threshold {
+        if geometry.len() as u32 > self.prefs.bulk_confirm_threshold {
             self.pending_bulk = Some(PendingBulk {
                 kind,
-                shapes,
+                geometry,
                 engine: self.engine.instance_id(),
                 revision: self.engine.revision(),
             });
             self.bulk_dialog_open = true;
         } else {
-            self.run_bulk(kind, &shapes);
+            self.run_bulk(kind, &geometry);
         }
     }
 
-    fn run_bulk(&mut self, kind: BulkKind, shapes: &[u64]) {
-        let plans = kind.plan(shapes);
+    fn run_bulk(&mut self, kind: BulkKind, geometry: &[u64]) {
+        let plans = kind.plan(geometry);
         let mut created = 0usize;
         let mut failed = 0usize;
         let mut first_error: Option<String> = None;
@@ -171,40 +172,6 @@ impl StencilApp {
             let first = first_error.unwrap_or_default();
             format!("created {created} operation(s); {failed} failed: {first}")
         };
-    }
-
-    /// One Raster Engrave operation over a placed image: the operation an
-    /// imported photo gets from "New operation from all selected".
-    pub(crate) fn create_raster_operation_over_image(&mut self, image: u64) {
-        let Some(placed) = self.engine.doc.get_image(image) else {
-            self.status = "the selected image is gone".to_string();
-            return;
-        };
-        let name = std::path::Path::new(&placed.name)
-            .file_stem()
-            .and_then(std::ffi::OsStr::to_str)
-            .unwrap_or(&placed.name)
-            .to_string();
-        let result = self.run_command_result(Command::Document(DocumentCommand::OperationCreate {
-            name: name.clone(),
-            kind: stencilcraft_doc::OperationKind::Engrave,
-            settings: stencilcraft_doc::OperationSettings {
-                strategy: Some(stencilcraft_doc::Strategy::Raster),
-                raster: Some(stencilcraft_doc::RasterSettings::default()),
-                ..Default::default()
-            },
-            color: None,
-            icon: Some(operations::OperationPreset::Engrave.icon_name().to_string()),
-            members: vec![image],
-        }));
-        match result {
-            Ok(_) => {
-                self.adopt_profile_colour_of_last_operation();
-                self.selected_image = None;
-                self.status = format!("created raster operation {name}");
-            }
-            Err(error) => self.status = format!("could not create the raster operation: {error}"),
-        }
     }
 
     /// A new operation that matches a profile (its kind and settings) is linked to it, so
@@ -259,9 +226,15 @@ impl StencilApp {
             });
         self.assign_dialog = open;
         if let Some(id) = chosen {
+            let mut ids = self.selected_shapes.clone();
+            if let Some(image) = self.selected_image
+                && !ids.contains(&image)
+            {
+                ids.push(image);
+            }
             self.run_command(Command::Document(DocumentCommand::OperationAddMembers {
                 id,
-                ids: self.selected_shapes.clone(),
+                ids,
             }));
             self.assign_dialog = false;
         } else if shown.output.closed.is_some() {
@@ -290,8 +263,8 @@ impl StencilApp {
         let Some(pending) = self.live_pending_bulk() else {
             return;
         };
-        let n = pending.kind.plan(&pending.shapes).len();
-        let count = pending.shapes.len();
+        let n = pending.kind.plan(&pending.geometry).len();
+        let count = pending.geometry.len();
         let mut open = self.bulk_dialog_open;
         let shown = Dialog::new(format!("Create {n} operations?"))
             .opened(Bind::bound(&mut open))
@@ -301,7 +274,7 @@ impl StencilApp {
             ])
             .show(ui, |ui, _| {
                 Text::new(format!(
-                    "Create {n} operations over {count} shapes? Continue?"
+                    "Create {n} operations over {count} item(s)? Continue?"
                 ))
                 .shade(Shade::Muted)
                 .show(ui);
@@ -309,9 +282,9 @@ impl StencilApp {
         self.bulk_dialog_open = open;
         if shown.output.picked == Some(0) {
             let kind = pending.kind;
-            let shapes = pending.shapes.clone();
+            let geometry = pending.geometry.clone();
             self.pending_bulk = None;
-            self.run_bulk(kind, &shapes);
+            self.run_bulk(kind, &geometry);
         } else if shown.output.closed.is_some() {
             self.pending_bulk = None;
         }
@@ -323,7 +296,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_selected_image_and_no_shape_gets_one_raster_operation() {
+    fn an_image_selection_gets_the_same_default_operation() {
         let mut app = StencilApp::new(None);
         app.place_image(stencilcraft_doc::RasterImage {
             id: 0,
@@ -341,14 +314,17 @@ mod tests {
         assert!(app.selected_shapes.is_empty());
         app.request_bulk(BulkKind::AllSelected);
         let op = app.engine.doc.operations.first().expect("one operation");
-        assert_eq!(op.members, vec![image]);
-        assert_eq!(op.effective_strategy(), stencilcraft_doc::Strategy::Raster);
-        assert!(
-            op.name.contains("cat-photo"),
-            "named after the file: {}",
-            op.name
+        assert_eq!(
+            op.members,
+            vec![image],
+            "the operation is created over whatever is selected, image included"
         );
-        assert!(app.status.contains("cat-photo"), "status: {}", app.status);
+        assert_eq!(
+            op.effective_strategy(),
+            stencilcraft_doc::OperationKind::Cut.strategy(),
+            "creation does not pick the strategy from the object"
+        );
+        assert!(app.status.contains("created"), "status: {}", app.status);
     }
 
     fn app_with_shapes(count: u32) -> StencilApp {
@@ -391,7 +367,7 @@ mod tests {
 
         let pending = app.live_pending_bulk();
 
-        assert_eq!(pending.map(|p| p.shapes), Some(vec![1, 2, 3]));
+        assert_eq!(pending.map(|p| p.geometry), Some(vec![1, 2, 3]));
     }
 
     #[test]

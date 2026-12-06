@@ -2959,6 +2959,13 @@ impl Engine {
                 return Err(EngineError::Invalid(format!("{command}: {error}")));
             }
         }
+        // The result keeps the backmost input's operation (the first id of the
+        // back-to-front stack; `shape.pathfinder` normalizes to paint order first).
+        // Read the style before the session edit: the inputs are gone afterwards.
+        let backmost_kind = ids
+            .first()
+            .copied()
+            .and_then(|id| document::op_of_style(document::style_of_shape(&self.doc, id)));
         self.sync_doc_from_session()?;
         let result_ids: Vec<u64> = self
             .doc
@@ -2968,11 +2975,7 @@ impl Engine {
                     .then_some(shape.id)
             })
             .collect();
-        // The result keeps the backmost input's operation (the first id of the
-        // back-to-front stack; `shape.pathfinder` normalizes to paint order first).
-        if let Some(backmost) = ids.first().copied()
-            && let Some(kind) = document::op_of_style(document::style_of_shape(&self.doc, backmost))
-        {
+        if let Some(kind) = backmost_kind {
             for op in self.doc.operations.iter_mut() {
                 op.members.retain(|m| !result_ids.contains(m));
             }
@@ -3738,6 +3741,11 @@ impl Engine {
             }
             updated.shapes.push(shape);
         }
+        // Any geometry the session removed is gone from the operations too. Without this
+        // the document keeps dangling members, which `validate` rejects, so the next
+        // document command (deleting the operation itself included) fails.
+        updated.prune_members();
+        updated.groups = updated.pruned_groups();
         self.shape_nodes = active_nodes
             .iter()
             .map(|(shape_id, node_id)| (*shape_id, *node_id))
@@ -6378,8 +6386,32 @@ mod tests {
                 })
                 .is_err()
         );
+        engine
+            .run(Command::Document(
+                crate::document::DocumentCommand::OperationCreate {
+                    name: "Photo".to_string(),
+                    kind: stencilcraft_doc::OperationKind::Engrave,
+                    settings: stencilcraft_doc::OperationSettings {
+                        strategy: Some(stencilcraft_doc::Strategy::Raster),
+                        ..Default::default()
+                    },
+                    color: None,
+                    icon: None,
+                    members: vec![id],
+                },
+            ))
+            .unwrap();
         engine.run(Command::ImageRemove { id }).unwrap();
         assert!(engine.doc.images.is_empty());
+        assert!(
+            engine
+                .doc
+                .operations
+                .iter()
+                .all(|op| op.members.iter().all(|member| *member != id)),
+            "removing the image drops it from the raster operation"
+        );
+        engine.doc.validate().expect("the document stays valid");
     }
 
     #[test]

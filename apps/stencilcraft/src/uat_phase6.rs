@@ -240,7 +240,8 @@ fn uat05_new_file_import_photo_and_burn_it_as_a_raster() {
     assert_eq!(h.state().selected_image, Some(image));
     assert!(h.state().selected_shapes.is_empty());
 
-    // New operation from all selected: a Raster operation over the photo.
+    // New operation from all selected: an operation over the photo, whatever the kind
+    // of geometry selected. Creating it does not pick the strategy from the object.
     click(&mut h, "New operation from all selected");
     let op = h
         .state()
@@ -251,6 +252,22 @@ fn uat05_new_file_import_photo_and_burn_it_as_a_raster() {
         .expect("the operation exists")
         .clone();
     assert_eq!(op.members, vec![image]);
+    assert_eq!(
+        op.effective_strategy(),
+        stencilcraft_doc::OperationKind::Cut.strategy(),
+        "creation keeps the operation's own strategy"
+    );
+
+    // The person makes it a Raster operation: Operation settings ▸ Kind ▸ Engrave,
+    // Strategy ▸ Raster. The photo stays a member through both changes.
+    click(&mut h, "Operation settings Cut");
+    crate::ui_e2e::choose_option(&mut h, "Kind", "Engrave");
+    if !has_label_containing(&h, "Strategy") {
+        click(&mut h, "Operation settings Cut");
+    }
+    crate::ui_e2e::choose_option(&mut h, "Strategy", "Raster");
+    let op = h.state().engine.doc.operations.first().expect("operation");
+    assert_eq!(op.members, vec![image], "the photo stays a member");
     assert_eq!(
         op.effective_strategy(),
         stencilcraft_doc::Strategy::Raster,

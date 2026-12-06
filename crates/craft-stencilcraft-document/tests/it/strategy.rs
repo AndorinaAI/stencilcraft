@@ -367,54 +367,54 @@ fn strategy_params_are_range_checked() {
 }
 
 #[test]
-fn strategy_raster_members_are_images() -> Result<(), Box<dyn std::error::Error>> {
+fn strategy_any_operation_holds_shapes_and_images() -> Result<(), Box<dyn std::error::Error>> {
     let mut doc = Document {
         layers: vec![Layer::new("engrave")],
         ..Document::default()
     };
     let image_id = doc.push_image(image())?;
+    let mut path = kurbo::BezPath::new();
+    path.move_to(kurbo::Point::new(0.0, 0.0));
+    path.line_to(kurbo::Point::new(2.0, 0.0));
+    path.line_to(kurbo::Point::new(2.0, 2.0));
+    path.close_path();
+    let shape_id = doc.push_shape(0, path)?.id;
     let mut raster = op(1, "raster", OperationKind::Engrave);
     raster.settings.strategy = Some(Strategy::Raster);
     raster.settings.raster = Some(RasterSettings::default());
-    raster.members = vec![image_id];
+    raster.members = vec![image_id, shape_id];
     doc.operations = vec![raster];
     doc.validate_model()?;
-
-    let mut shape_member = doc.operations[0].clone();
-    let shape_id = doc.push_shape(0, kurbo::BezPath::new())?;
-    shape_member.members = vec![shape_id.id];
-    doc.operations = vec![shape_member];
-    assert!(
-        doc.validate_model().is_err(),
-        "a Raster operation cannot hold shapes"
-    );
 
     let mut cut = op(1, "cut", OperationKind::Cut);
     cut.members = vec![image_id];
     doc.operations = vec![cut];
-    assert!(
-        doc.validate_model().is_err(),
-        "a Cut operation cannot hold images"
-    );
+    doc.validate_model()?;
 
-    let mut fill = op(1, "fill", OperationKind::Engrave);
-    fill.members = vec![image_id];
-    doc.operations = vec![fill];
+    let mut missing = op(1, "fill", OperationKind::Engrave);
+    missing.members = vec![shape_id + image_id + 100];
+    doc.operations = vec![missing];
     assert!(
         doc.validate_model().is_err(),
-        "a Fill operation cannot hold images"
+        "a member must name a live shape or image"
     );
     Ok(())
 }
 
 #[test]
-fn strategy_raster_members_prune_with_the_image() -> Result<(), Box<dyn std::error::Error>> {
+fn strategy_raster_members_prune_with_the_object_they_name()
+-> Result<(), Box<dyn std::error::Error>> {
     let mut doc = Document {
         layers: vec![Layer::new("engrave")],
         ..Document::default()
     };
     let image_id = doc.push_image(image())?;
-    let shape_id = doc.push_shape(0, kurbo::BezPath::new())?.id;
+    let mut path = kurbo::BezPath::new();
+    path.move_to(kurbo::Point::new(0.0, 0.0));
+    path.line_to(kurbo::Point::new(2.0, 0.0));
+    path.line_to(kurbo::Point::new(2.0, 2.0));
+    path.close_path();
+    let shape_id = doc.push_shape(0, path)?.id;
     let mut raster = op(1, "raster", OperationKind::Engrave);
     raster.settings.strategy = Some(Strategy::Raster);
     raster.settings.raster = Some(RasterSettings::default());
@@ -422,17 +422,24 @@ fn strategy_raster_members_prune_with_the_image() -> Result<(), Box<dyn std::err
     doc.operations = vec![raster];
     doc.images.clear();
     doc.prune_members();
+    assert_eq!(
+        doc.operations[0].members,
+        vec![shape_id],
+        "the stale image is dropped and the live shape stays"
+    );
+    doc.shapes.clear();
+    doc.prune_members();
     assert!(
         doc.operations[0].members.is_empty(),
-        "stale image and shape members are dropped"
+        "a member that names nothing is dropped"
     );
     doc.save_json()?;
     Ok(())
 }
 
 #[test]
-fn strategy_incompatible_members_lists_wrong_kind_members() -> Result<(), Box<dyn std::error::Error>>
-{
+fn strategy_membership_is_geometry_not_a_strategy_decision()
+-> Result<(), Box<dyn std::error::Error>> {
     let mut doc = Document {
         layers: vec![Layer::new("engrave")],
         ..Document::default()
@@ -447,20 +454,17 @@ fn strategy_incompatible_members_lists_wrong_kind_members() -> Result<(), Box<dy
         strategy: Some(Strategy::Raster),
         ..OperationSettings::default()
     };
-    assert_eq!(
-        doc.incompatible_members(7, &raster),
-        vec![shape_id],
-        "Raster needs images"
-    );
-
-    let plain = OperationSettings::default();
-    assert_eq!(
-        doc.incompatible_members(7, &plain),
-        vec![image_id],
-        "Fill needs shapes"
+    assert!(
+        doc.incompatible_members(7, &raster).is_empty(),
+        "a Raster operation takes shapes as well as images"
     );
     assert!(
-        doc.incompatible_members(99, &plain).is_empty(),
+        doc.incompatible_members(7, &OperationSettings::default())
+            .is_empty(),
+        "a shape strategy takes images too: the strategy decides what it burns"
+    );
+    assert!(
+        doc.incompatible_members(99, &raster).is_empty(),
         "unknown operations have no members"
     );
     Ok(())

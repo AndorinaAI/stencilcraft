@@ -564,8 +564,12 @@ impl Document {
     /// Drops member ids that reference no shape and deduplicates repeats, keeping
     /// first-seen order within each layer and operation.
     pub fn prune_members(&mut self) {
-        let live: std::collections::BTreeSet<u64> = self.shapes.iter().map(|s| s.id).collect();
-        let images: std::collections::BTreeSet<u64> = self.images.iter().map(|i| i.id).collect();
+        let live: std::collections::BTreeSet<u64> = self
+            .shapes
+            .iter()
+            .map(|s| s.id)
+            .chain(self.images.iter().map(|i| i.id))
+            .collect();
         for layer in &mut self.layers {
             let mut seen = std::collections::BTreeSet::new();
             layer
@@ -573,34 +577,18 @@ impl Document {
                 .retain(|id| live.contains(id) && seen.insert(*id));
         }
         for op in &mut self.operations {
-            let valid = if op.effective_strategy() == Strategy::Raster {
-                &images
-            } else {
-                &live
-            };
             let mut seen = std::collections::BTreeSet::new();
             op.members
-                .retain(|id| valid.contains(id) && seen.insert(*id));
+                .retain(|id| live.contains(id) && seen.insert(*id));
         }
     }
 
-    /// Members that would fail validation if `op_id` had `settings`: shape ids for every
-    /// strategy except Raster, image ids for Raster. Unknown operations have none.
-    pub fn incompatible_members(&self, op_id: u64, settings: &OperationSettings) -> Vec<u64> {
-        let Some(op) = self.operations.iter().find(|op| op.id == op_id) else {
-            return Vec::new();
-        };
-        let strategy = settings.strategy.unwrap_or_else(|| op.kind.strategy());
-        let valid: std::collections::BTreeSet<u64> = if strategy == Strategy::Raster {
-            self.images.iter().map(|image| image.id).collect()
-        } else {
-            self.shapes.iter().map(|shape| shape.id).collect()
-        };
-        op.members
-            .iter()
-            .copied()
-            .filter(|id| !valid.contains(id))
-            .collect()
+    /// Members that would fail validation if `op_id` had `settings`. Membership is
+    /// geometry, not a strategy decision: a shape and an image both belong to any
+    /// operation, and the strategy decides what it burns. Kept as an empty answer so the
+    /// "switch and drop members" flows stay quiet.
+    pub fn incompatible_members(&self, _op_id: u64, _settings: &OperationSettings) -> Vec<u64> {
+        Vec::new()
     }
 
     /// Allocates the next shape id, stores the shape once in `self.shapes`, and records
@@ -737,8 +725,12 @@ impl Document {
                 }
             }
         }
-        let image_ids: std::collections::BTreeSet<u64> =
-            self.images.iter().map(|image| image.id).collect();
+        let object_ids: std::collections::BTreeSet<u64> = self
+            .shapes
+            .iter()
+            .map(|shape| shape.id)
+            .chain(self.images.iter().map(|image| image.id))
+            .collect();
         let mut op_ids = std::collections::BTreeSet::new();
         for (i, op) in self.operations.iter().enumerate() {
             if !op_ids.insert(op.id) {
@@ -747,18 +739,11 @@ impl Document {
                     i, op.id
                 )));
             }
-            let raster = op.effective_strategy() == Strategy::Raster;
             let mut seen = std::collections::BTreeSet::new();
             for id in &op.members {
-                let known = if raster {
-                    image_ids.contains(id)
-                } else {
-                    ids.contains(id)
-                };
-                if !known {
-                    let kind = if raster { "an image" } else { "a shape" };
+                if !object_ids.contains(id) {
                     return Err(DocError::Model(format!(
-                        "operation {i} ({}): member {id} is not {kind}",
+                        "operation {i} ({}): member {id} is not a shape or image",
                         op.name
                     )));
                 }

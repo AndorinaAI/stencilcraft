@@ -375,10 +375,17 @@ impl GcodePreviewCache {
                         .find(|(id, _)| *id == op.id)
                         .map(|(_, colour)| *colour)
                         .unwrap_or(egui::Color32::WHITE);
-                    // A Raster operation becomes one tinted bitmap of the burned grid: the
-                    // machine's real scan, drawn as a single textured quad instead of
-                    // hundreds of thousands of line shapes per frame.
-                    if op.effective_strategy() == stencilcraft_doc::Strategy::Raster {
+                    // A Raster operation over images becomes one tinted bitmap of the burned
+                    // grid: the machine's real scan, drawn as a single textured quad instead
+                    // of hundreds of thousands of line shapes per frame. Shape members are
+                    // rasterized in the encoder, so an operation holding any of them draws
+                    // its parsed scan lines instead.
+                    let images_only = op
+                        .members
+                        .iter()
+                        .all(|member| doc.get_image(*member).is_some());
+                    if op.effective_strategy() == stencilcraft_doc::Strategy::Raster && images_only
+                    {
                         for member in &op.members {
                             let Some(image) = doc.get_image(*member) else {
                                 continue;

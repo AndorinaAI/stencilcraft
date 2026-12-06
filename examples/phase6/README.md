@@ -35,10 +35,12 @@ walks the same menus headless:
 2. **File ▸ Import ▸ Image…** and choose `examples/phase6/assets/cat-photo.png`.
    The photo appears on the board and as a row under **Layer 0** in Geometry.
 3. Click the **cat-photo.png** row in Geometry: it selects the image, not a shape.
-4. **New operation from all selected** (Operations footer). A *Raster* Engrave
-   operation named `cat-photo` is created over the image; it matches the
-   `Laser · Raster` profile, so the operation row links to it.
-5. **Machine ▸ Dry Run (G-code)**: the preview lists the scan lines, one `G1` per
+4. **New operation from all selected** (Operations footer). One operation is
+   created over the photo, whatever the object is: creating it does not pick the
+   strategy from the image.
+5. Open **Operation settings** on that operation: set **Kind** to Engrave and
+   **Strategy** to Raster. The photo stays a member through both changes.
+6. **Machine ▸ Dry Run (G-code)**: the preview lists the scan lines, one `G1` per
    raster line, with power following the photo.
 
 ## Desktop

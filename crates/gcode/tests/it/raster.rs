@@ -216,3 +216,85 @@ fn a_fully_transparent_image_emits_no_burn_and_warns() -> Result<(), Box<dyn std
     );
     Ok(())
 }
+
+#[test]
+fn raster_over_a_shape_burns_the_region_as_an_image() -> Result<(), Box<dyn std::error::Error>> {
+    let mut doc = doc_with_layers();
+    let band = doc.push_shape(0, super::band(0.0, 0.0, 10.0))?.id;
+    let mut engrave = raster_op(vec![band]);
+    // Finer than the band is tall, so the region needs several scan rows.
+    if let Some(raster) = engrave.settings.raster.as_mut() {
+        raster.line_interval_mm = 0.2;
+    }
+    doc.operations.push(engrave);
+
+    let report = export_report(&doc, &GcodeSettings::default())?;
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+    let mut ys: Vec<f64> = Vec::new();
+    let (mut min_x, mut max_x) = (f64::INFINITY, f64::NEG_INFINITY);
+    for line in report.text.lines().filter(|l| l.starts_with("G1 ")) {
+        let Some(x) = coord(line, "X") else { continue };
+        let Some(y) = coord(line, "Y") else { continue };
+        min_x = min_x.min(x);
+        max_x = max_x.max(x);
+        if !ys.iter().any(|seen| (seen - y).abs() < 1e-6) {
+            ys.push(y);
+        }
+    }
+    assert!(
+        ys.len() > 1,
+        "the band burns as several scan rows, not one outline: {}",
+        report.text
+    );
+    assert!(
+        (min_x - 0.0).abs() < 0.5 && (max_x - 10.0).abs() < 0.5,
+        "the scan rows span the band's width: {min_x}..{max_x}"
+    );
+    assert!(
+        ys.iter().all(|y| *y >= -0.5 && *y <= 2.5),
+        "every burn stays inside the band: {ys:?}"
+    );
+    Ok(())
+}
+
+fn coord(line: &str, axis: &str) -> Option<f64> {
+    let word = line
+        .split_whitespace()
+        .find(|word| word.starts_with(axis))?;
+    word.get(1..)?.parse().ok()
+}
+
+#[test]
+fn a_shape_without_a_closed_region_warns_under_raster() -> Result<(), Box<dyn std::error::Error>> {
+    let mut doc = doc_with_layers();
+    let open = super::push_line(&mut doc, 0.0, 0.0, 10.0, 0.0);
+    doc.operations.push(raster_op(vec![open]));
+
+    let report = export_report(&doc, &GcodeSettings::default())?;
+    assert!(
+        report
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("enclose no region")),
+        "the skip is reported instead of burning silently: {:?}",
+        report.warnings
+    );
+    assert!(!report.text.contains("G1 "));
+    Ok(())
+}
+
+#[test]
+fn an_outline_strategy_warns_about_image_members() -> Result<(), Box<dyn std::error::Error>> {
+    let mut doc = doc_with_layers();
+    let image = checkerboard(&mut doc)?;
+    doc.operations
+        .push(op(1, "cut", OperationKind::Cut, vec![image]));
+
+    let report = export_report(&doc, &GcodeSettings::default())?;
+    assert!(
+        report.warnings.iter().any(|w| w.contains("not burned")),
+        "the export says the image was not burned: {:?}",
+        report.warnings
+    );
+    Ok(())
+}

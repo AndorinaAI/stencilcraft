@@ -158,8 +158,14 @@ impl<'a, 'w> ToolDriver<Process, Strategy, Block<'a>, Sink<'w>> for Laser {
     }
 }
 
-/// Write every contour of the block at the sink's power.
-pub(crate) fn trace<'a, 'w>(block: &Block<'a>, sink: &mut Sink<'w>) -> Result<(), DispatchError> {
+/// Write every contour of the block at the sink's power. Image members are not traced by
+/// an outline strategy; say so instead of burning nothing silently.
+pub(crate) fn trace<'a, 'w>(
+    block: &Block<'a>,
+    sink: &mut Sink<'w>,
+    strategy: &str,
+) -> Result<(), DispatchError> {
+    warn_unburned_images(block, sink, strategy);
     let power = sink.power;
     for contour in &block.contour {
         sink.stroke()?;
@@ -170,6 +176,17 @@ pub(crate) fn trace<'a, 'w>(block: &Block<'a>, sink: &mut Sink<'w>) -> Result<()
     Ok(())
 }
 
+/// One warning when an operation holds images a shape strategy cannot trace.
+pub(crate) fn warn_unburned_images(block: &Block<'_>, sink: &mut Sink<'_>, strategy: &str) {
+    let images = block.images.len();
+    if images > 0 {
+        sink.warnings.push(format!(
+            "operation {}: {images} image(s) not burned by the {strategy} strategy",
+            block.operation.name
+        ));
+    }
+}
+
 macro_rules! trace_strategy {
     ($($name:ident),+ $(,)?) => {
         $(
@@ -177,7 +194,7 @@ macro_rules! trace_strategy {
             pub struct $name;
             impl<'a, 'w> StrategyEmit<Block<'a>, Sink<'w>> for $name {
                 fn emit(&self, block: &Block<'a>, sink: &mut Sink<'w>) -> Result<(), DispatchError> {
-                    trace(block, sink)
+                    trace(block, sink, stringify!($name))
                 }
             }
         )+

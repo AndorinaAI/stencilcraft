@@ -820,7 +820,20 @@ pub(crate) mod tests {
             original_png_base64: None,
         });
         let image = app.engine.doc.images[0].id;
-        app.request_bulk(crate::bulk::BulkKind::AllSelected);
+        // Creating the operation is the person's action: a Raster Engrave over the photo.
+        app.run_command_result(Command::Document(DocumentCommand::OperationCreate {
+            name: "Photo".to_string(),
+            kind: OperationKind::Engrave,
+            settings: stencilcraft_doc::OperationSettings {
+                strategy: Some(Strategy::Raster),
+                raster: Some(RasterSettings::default()),
+                ..Default::default()
+            },
+            color: None,
+            icon: None,
+            members: vec![image],
+        }))
+        .expect("operation.create");
         let op = app.engine.doc.operations[0].id;
 
         // A weak Raster profile: the same kind and strategy the photo operation

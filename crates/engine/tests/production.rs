@@ -44,7 +44,7 @@ fn total_area(engine: &Engine) -> f64 {
 }
 
 #[test]
-fn operation_create_accepts_raster_images_and_rejects_shapes_for_raster() {
+fn operation_create_takes_shapes_and_images_whatever_the_strategy() {
     use stencilcraft_doc::{OperationKind, OperationSettings, RasterImage, Strategy};
     use stencilcraft_engine::document::DocumentCommand;
 
@@ -66,13 +66,14 @@ fn operation_create_accepts_raster_images_and_rejects_shapes_for_raster() {
     else {
         panic!("image.place");
     };
-    let create = |members: Vec<u64>| {
+    let create = |strategy: Strategy, members: Vec<u64>| {
         Command::Document(DocumentCommand::OperationCreate {
-            name: "raster".to_string(),
+            name: "pass".to_string(),
             kind: OperationKind::Engrave,
             settings: OperationSettings {
-                strategy: Some(Strategy::Raster),
-                raster: Some(Default::default()),
+                strategy: Some(strategy),
+                raster: (strategy == Strategy::Raster).then(Default::default),
+                fill: (strategy == Strategy::Fill).then(Default::default),
                 ..OperationSettings::default()
             },
             color: None,
@@ -81,32 +82,25 @@ fn operation_create_accepts_raster_images_and_rejects_shapes_for_raster() {
         })
     };
 
-    engine.run(create(vec![image])).unwrap();
+    engine
+        .run(create(Strategy::Raster, vec![image, shape]))
+        .unwrap();
     assert_eq!(
         engine.doc.operations.last().map(|o| o.members.clone()),
-        Some(vec![image]),
-        "a Raster operation takes image ids at creation"
+        Some(vec![image, shape]),
+        "a Raster operation takes an image and a shape"
     );
-
-    let before_reject = engine.doc.operations.len();
-    assert!(
-        engine.run(create(vec![shape])).is_err(),
-        "a shape id is not an image member"
-    );
+    engine
+        .run(create(Strategy::Fill, vec![image, shape]))
+        .unwrap();
     assert_eq!(
-        engine.doc.operations.len(),
-        before_reject,
-        "the rejected create adds no operation"
+        engine.doc.operations.last().map(|o| o.members.clone()),
+        Some(vec![image, shape]),
+        "a Fill operation takes the same members"
     );
-
-    let mut fill = create(vec![image]);
-    if let Command::Document(DocumentCommand::OperationCreate { settings, .. }) = &mut fill {
-        settings.strategy = Some(Strategy::Fill);
-        settings.raster = None;
-    }
     assert!(
-        engine.run(fill).is_err(),
-        "a Fill operation still takes shapes, not images"
+        engine.run(create(Strategy::Fill, vec![404])).is_err(),
+        "an id that names no object is still refused"
     );
 }
 

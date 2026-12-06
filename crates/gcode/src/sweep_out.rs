@@ -18,6 +18,7 @@ pub struct Fill;
 impl<'a, 'w> StrategyEmit<Block<'a>, Sink<'w>> for Fill {
     fn emit(&self, block: &Block<'a>, sink: &mut Sink<'w>) -> Result<(), DispatchError> {
         let op = block.operation;
+        crate::laser::warn_unburned_images(block, sink, "Fill");
         let settings = op.settings.fill.clone().unwrap_or_default();
         let params = settings.as_scan();
         let max_level = sink.power.max(1);
@@ -98,7 +99,7 @@ pub(crate) fn failed(name: &str, message: String) -> DispatchError {
 }
 
 /// Add one path's scan lines to the operation total, rejecting past the cap.
-fn checked_extend(
+pub(crate) fn checked_extend(
     lines: &mut Vec<ScanLine>,
     more: Vec<ScanLine>,
     name: &str,
