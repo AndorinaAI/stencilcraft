@@ -235,7 +235,9 @@ impl StencilApp {
                             detail: format!("{:.1} × {:.1} mm", image.width_mm, image.height_mm),
                             icon: Some(IconId::new("image")),
                             swatch: None,
-                            dimmed: false,
+                            // Like a shape row: dim until an operation holds it.
+                            dimmed: stencilcraft_ui_egui::layers::operation_tags(doc, id)
+                                .is_empty(),
                         },
                     ));
                 }
@@ -334,8 +336,9 @@ impl StencilApp {
                                     if let Some(icon) = &v.icon {
                                         row = row.icon(IconSpec::svg(icon.clone()));
                                     }
-                                    // Contextual operation pills on a shape row.
-                                    if let GeoKey::Shape(id) = row_key {
+                                    // Contextual operation pills on a shape or image row:
+                                    // images are operation members like shapes.
+                                    if let GeoKey::Shape(id) | GeoKey::Image(id) = row_key {
                                         row = self.with_operation_tags(
                                             row,
                                             id,

@@ -1025,6 +1025,43 @@ fn a_just_imported_image_row_drags_onto_its_operation() {
     );
 }
 
+/// A placed image is an operation member like a shape, so its Geometry row carries the same
+/// operation tag, and the tag's menu removes it again.
+#[test]
+fn an_image_row_carries_its_operation_tag_like_a_shape_row() {
+    use crate::pickers::{Pick, Picker};
+
+    let asset = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples/phase6/assets/cat-photo.png");
+    let mut h = boot_app();
+    h.state_mut().picker = Picker::scripted([Pick::Path(asset)]);
+    click(&mut h, "File");
+    click_menu(&mut h, "Import");
+    click_menu(&mut h, "Image…");
+    let image = h.state().engine.doc.images[0].id;
+    h.state_mut().sync_geometry_with_selection();
+    click(&mut h, "New operation from all selected");
+    h.run_steps(8);
+    let op = h
+        .state()
+        .engine
+        .doc
+        .operations
+        .first()
+        .expect("operation")
+        .clone();
+    assert!(op.members.contains(&image), "the operation holds the image");
+
+    let row = h.state().engine.doc.images[0].name.clone();
+    click(&mut h, &format!("{} operation on {row}", op.name));
+    click_menu(&mut h, &format!("Remove #{image} from {}", op.name));
+
+    assert!(
+        !h.state().engine.doc.operations[0].members.contains(&image),
+        "the image row's tag menu removes the image from the operation"
+    );
+}
+
 /// The same drop on the real docked Geometry and Operations panels a person uses.
 #[test]
 fn real_dock_an_image_row_drags_onto_an_operation() {
