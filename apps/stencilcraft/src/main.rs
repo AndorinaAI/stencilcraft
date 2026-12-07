@@ -703,7 +703,16 @@ fn over_selection_box_part(
     bounds: stencilcraft_geom::Rect,
     at: egui::Pos2,
 ) -> bool {
-    let corners = box_corners(bounds);
+    over_box_parts(view, box_corners(bounds), at)
+}
+
+/// Whether `at` (screen) is on a handle of the box with `corners` (world), or on its rotate knob.
+/// A placed image's box is the same box, turned, so it passes its own corners.
+fn over_box_parts(
+    view: &stencilcraft_ui_egui::View,
+    corners: [stencilcraft_geom::Point; 4],
+    at: egui::Pos2,
+) -> bool {
     if over_box_handles(view, corners, at) {
         return true;
     }
@@ -7218,7 +7227,7 @@ impl StencilApp {
                             && self
                                 .selected_image
                                 .and_then(|id| self.engine.doc.get_image(id))
-                                .is_some_and(|image| over_box_handles(&view, image.corners(), at)))
+                                .is_some_and(|image| over_box_parts(&view, image.corners(), at)))
                 });
             let over_guide = self.prefs.show_guides
                 && press_or_hover.is_some_and(|at| over_guide_line(&view, &doc.guides, at));
@@ -10916,6 +10925,39 @@ mod tests {
         assert_eq!(name(&app).as_deref(), Some(""), "one undo step");
         app.set_selection([ids[2]]);
         assert!(app.selected_group().is_none());
+    }
+
+    #[test]
+    fn a_turned_boxs_rotate_knob_is_a_box_part_not_empty_canvas() {
+        // A press on a placed image's knob must not fall through to the canvas, which would
+        // deselect the image: the knob sits outside its corners, along the turned top side.
+        let view = stencilcraft_ui_egui::View::default();
+        let (cx, cy, half_w, half_h) = (40.0_f64, 40.0_f64, 20.0_f64, 15.0_f64);
+        let turn = 30.0_f64.to_radians();
+        let at_corner = |dx: f64, dy: f64| {
+            stencilcraft_geom::Point::new(
+                cx + dx * turn.cos() - dy * turn.sin(),
+                cy + dx * turn.sin() + dy * turn.cos(),
+            )
+        };
+        let corners = [
+            at_corner(-half_w, -half_h),
+            at_corner(half_w, -half_h),
+            at_corner(half_w, half_h),
+            at_corner(-half_w, half_h),
+        ];
+        let screen = corners.map(|p| view.world_to_screen(p));
+        let top_mid = screen[0].lerp(screen[1], 0.5);
+        let centre = screen[0].lerp(screen[2], 0.5);
+        let out = (top_mid - centre).normalized();
+        assert!(
+            over_box_parts(&view, corners, top_mid + out * (KNOB_REACH_PX / 2.0)),
+            "the knob of a turned box"
+        );
+        assert!(
+            !over_box_parts(&view, corners, centre),
+            "the middle of the image is not a box part"
+        );
     }
 
     #[test]
