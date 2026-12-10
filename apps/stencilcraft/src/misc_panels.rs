@@ -444,6 +444,35 @@ impl StencilApp {
         }
     }
 
+    /// A file could not be imported as an image: the reason, once, in the middle of the
+    /// window. The status bar keeps it too, but nobody finds a one-line strip at the bottom.
+    pub fn import_error_dialog(&mut self, ui: &mut egui::Ui) {
+        use craft_ui::dialog::Dialog;
+        use craft_ui::sections::{DialogRole, FooterButton};
+        let Some(reason) = self.import_error.clone() else {
+            return;
+        };
+        let mut open = true;
+        let shown = Dialog::new(crate::i18n::t("Image import failed"))
+            .id_salt("image-import-failed")
+            .opened(Bind::bound(&mut open))
+            .buttons([FooterButton::new(
+                crate::i18n::t("Close"),
+                DialogRole::Cancel,
+            )])
+            .show(ui, |ui, _| {
+                let limit = stencilcraft_raster::MAX_PIXELS / 1_000_000;
+                let _ = Text::new(format!(
+                    "The image was not added to the document. Images up to {limit} megapixels are supported."
+                ))
+                .show(ui);
+                let _ = Text::new(reason.clone()).show(ui);
+            });
+        if !open || shown.output.closed.is_some() || shown.output.picked.is_some() {
+            self.import_error = None;
+        }
+    }
+
     pub fn selections_panel(&mut self, ui: &mut egui::Ui) {
         let any = !self.selected_shapes.is_empty();
         let mut name = self.selection_name_draft.clone();
@@ -504,6 +533,36 @@ impl StencilApp {
 mod tests {
     use super::*;
     use stencilcraft_engine::Command;
+
+    #[test]
+    fn a_failed_import_dialog_names_the_reason_and_closes() {
+        use crate::ui_e2e::settle;
+        use egui_kittest::Harness;
+        use egui_kittest::kittest::Queryable as _;
+
+        let mut app = StencilApp::new(None);
+        app.import_error = Some(
+            "/tmp/oversize.png: image: limit exceeded: 20000000 pixels exceed max 16000000"
+                .to_string(),
+        );
+        let mut h = Harness::builder()
+            .with_step_dt(0.05)
+            .with_max_steps(crate::ui_e2e::MAX_SETTLE_STEPS)
+            .with_context_setup(|ctx| {
+                crate::framework::install_headless(ctx).expect("install runtime");
+            })
+            .build_ui_state(|ui, app: &mut StencilApp| app.import_error_dialog(ui), app);
+        settle(&mut h);
+        let dialog = h.get_by_role_and_label(egui::accesskit::Role::Dialog, "Image import failed");
+        assert!(dialog.rect().width() > 0.0);
+        let close = dialog
+            .get_all_by_label("Close")
+            .last()
+            .expect("Close button");
+        close.click();
+        settle(&mut h);
+        assert!(h.state().import_error.is_none(), "the dialog closes");
+    }
 
     #[test]
     fn history_titles_and_going_back() {

@@ -2029,6 +2029,8 @@ pub struct StencilApp {
     pub last_shown_panel: Option<WorkspacePanel>,
     /// Preferences › Restore Factory Defaults is waiting for its confirmation.
     pub confirm_restore_defaults: bool,
+    /// The last image import that failed, file and reason; its dialog waits for Close.
+    pub import_error: Option<String>,
     /// Type › Spelling…, while open.
     pub spelling: Option<craft_text::ui::spelling::CheckSpellingDialog>,
     pub selection_name_draft: String,
@@ -2394,6 +2396,7 @@ impl StencilApp {
             measure_line: None,
             spelling: None,
             confirm_restore_defaults: false,
+            import_error: None,
             last_shown_panel: None,
             print_preview: None,
             print_requested: false,
@@ -4591,7 +4594,11 @@ impl StencilApp {
                     self.autotrace_latest_image();
                 }
             }
-            Err(error) => self.status = format!("{}: {error}", path.display()),
+            Err(error) => {
+                let message = format!("{}: {error}", path.display());
+                self.import_error = Some(message.clone());
+                self.status = message;
+            }
         }
     }
 
@@ -8980,6 +8987,7 @@ impl eframe::App for StencilApp {
         contributors::about(ui, &mut content.app.about_open);
         content.app.design_file_compatibility_dialog(ui);
         content.app.restore_defaults_dialog(ui);
+        content.app.import_error_dialog(ui);
         if std::mem::take(&mut content.app.print_requested) {
             content.app.request_print(ui.ctx());
         }
@@ -9945,6 +9953,55 @@ mod tests {
         }
         assert!(app.engine.undo());
         assert_eq!(app.engine.doc.images.len(), 7);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_failed_image_import_opens_a_dialog_and_keeps_the_status() {
+        let dir = std::env::temp_dir().join(format!("sc-oversize-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // IHDR-only PNG: the decoder refuses the size from the header, before any chunk
+        // scan or pixel allocation, so the test never builds 20 Mpx of image.
+        fn png_header(width: u32, height: u32) -> Vec<u8> {
+            let mut ihdr = Vec::from(*b"IHDR");
+            ihdr.extend_from_slice(&width.to_be_bytes());
+            ihdr.extend_from_slice(&height.to_be_bytes());
+            ihdr.extend_from_slice(&[8, 0, 0, 0, 0]);
+            let mut crc = 0xffff_ffffu32;
+            for byte in &ihdr {
+                crc ^= u32::from(*byte);
+                for _ in 0..8 {
+                    crc = if crc & 1 == 1 {
+                        (crc >> 1) ^ 0xedb8_8320
+                    } else {
+                        crc >> 1
+                    };
+                }
+            }
+            let mut png = Vec::from(*b"\x89PNG\r\n\x1a\n");
+            png.extend_from_slice(&((ihdr.len() - 4) as u32).to_be_bytes());
+            png.extend_from_slice(&ihdr);
+            png.extend_from_slice(&(!crc).to_be_bytes());
+            png.extend_from_slice(&0u32.to_be_bytes());
+            png.extend_from_slice(b"IEND");
+            png.extend_from_slice(&0xae42_6082u32.to_be_bytes());
+            png
+        }
+        let path = dir.join("oversize.png");
+        std::fs::write(&path, png_header(5_000, 4_000)).unwrap();
+        let mut app = StencilApp::new(None);
+        app.import_image(path.clone());
+        assert!(app.engine.doc.images.is_empty(), "nothing is placed");
+        assert!(
+            app.status.contains("oversize.png") && app.status.contains("limit exceeded"),
+            "status: {}",
+            app.status
+        );
+        let dialog = app.import_error.as_deref().unwrap_or_default();
+        assert!(
+            dialog.contains("oversize.png") && dialog.contains("limit exceeded"),
+            "dialog: {dialog}"
+        );
         std::fs::remove_dir_all(dir).unwrap();
     }
 
