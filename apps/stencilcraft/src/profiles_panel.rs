@@ -379,37 +379,31 @@ impl StencilApp {
             return;
         };
         for id in ids {
-            // An operation holding placed images or running Raster keeps its kind:
-            // the engine refuses to move it to a vector kind. Its settings still
-            // take the profile's.
-            let keeps_kind = self.engine.doc.operations.iter().any(|op| {
-                op.id == *id
-                    && (op.settings.strategy == Some(stencilcraft_doc::Strategy::Raster)
-                        || op
-                            .members
-                            .iter()
-                            .any(|member| self.engine.doc.get_image(*member).is_some()))
-            });
-            let mut commands = vec![
-                DocumentCommand::OperationSetSettings {
-                    id: *id,
-                    settings: profile.settings.clone(),
-                    drop_incompatible_members: false,
-                },
-                DocumentCommand::OperationSetColor {
-                    id: *id,
-                    color: Some(profile.color.clone()),
-                },
-            ];
+            let Some(op) = self.engine.doc.operations.iter().find(|op| op.id == *id) else {
+                continue;
+            };
+            // The kind goes first: a strategy override is only legal on an engrave, so
+            // setting the profile's settings on a Cut is refused. Two cases keep the kind
+            // as it is: an operation already running Raster (the engine would not move it
+            // to a vector kind) and one whose kind already is the profile's.
+            let already_raster = op.settings.strategy == Some(stencilcraft_doc::Strategy::Raster);
+            let keeps_kind = already_raster || op.kind == profile.kind;
+            let mut commands = Vec::with_capacity(3);
             if !keeps_kind {
-                commands.insert(
-                    0,
-                    DocumentCommand::OperationSetKind {
-                        id: *id,
-                        kind: profile.kind,
-                    },
-                );
+                commands.push(DocumentCommand::OperationSetKind {
+                    id: *id,
+                    kind: profile.kind,
+                });
             }
+            commands.push(DocumentCommand::OperationSetSettings {
+                id: *id,
+                settings: profile.settings.clone(),
+                drop_incompatible_members: false,
+            });
+            commands.push(DocumentCommand::OperationSetColor {
+                id: *id,
+                color: Some(profile.color.clone()),
+            });
             for command in commands {
                 if let Err(error) = self.run_command_result(Command::Document(command)) {
                     self.status = format!("could not link profile {}: {error}", profile.name);
