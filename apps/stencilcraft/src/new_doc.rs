@@ -1428,6 +1428,7 @@ fn paint_thumb(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui_e2e::settle;
 
     #[test]
     fn new_document_dialog_fits_contents_on_wide_windows() {
@@ -1440,12 +1441,12 @@ mod tests {
             let mut h = Harness::builder()
                 .with_size([window_width, 1000.0])
                 .with_step_dt(0.05)
-                .with_max_steps(40)
+                .with_max_steps(crate::ui_e2e::MAX_SETTLE_STEPS)
                 .with_context_setup(|ctx| {
                     crate::framework::install_headless(ctx).expect("install runtime");
                 })
                 .build_ui_state(|ui, app| app.new_document_dialog(ui), app);
-            h.run();
+            settle(&mut h);
             let dialog = h.get_by_role_and_label(egui::accesskit::Role::Dialog, "New Document");
             dialog.rect().width()
         };

@@ -345,6 +345,7 @@ impl StencilApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui_e2e::settle;
 
     #[test]
     fn stroke_panel_edits_and_resets_selected_paths_through_accesskit() {
@@ -371,10 +372,10 @@ mod tests {
                 crate::framework::install_headless(ctx).expect("install runtime");
             })
             .build_ui_state(|ui, app: &mut StencilApp| app.line_style_panel(ui), app);
-        h.run();
+        settle(&mut h);
         h.get_by_role_and_label(egui::accesskit::Role::SpinButton, "Stroke width")
             .set_value_accesskit(2.0);
-        h.run();
+        settle(&mut h);
         assert!(
             h.state()
                 .engine
@@ -384,7 +385,7 @@ mod tests {
         );
         h.get_by_role_and_label(egui::accesskit::Role::Button, "Use default hairline")
             .click();
-        h.run();
+        settle(&mut h);
         assert!(
             h.state()
                 .engine

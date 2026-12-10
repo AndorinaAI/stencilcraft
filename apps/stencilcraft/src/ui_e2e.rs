@@ -12,10 +12,29 @@ use stencilcraft_ui_egui::layers::UNASSIGNED_GROUP;
 
 pub(crate) type App = Harness<'static, StencilApp>;
 
-/// Frames `Harness::run` may spend settling. A preview job draws an indeterminate
-/// bar that asks for a repaint every frame, so a settle waits for the job; 200 steps
-/// (10 s at `step_dt` 0.05) leaves room for a slow CI runner without hiding a hung job.
-const MAX_SETTLE_STEPS: u64 = 200;
+/// Steps any settle may spend. `Harness::run` counts frames, not seconds — it steps as
+/// fast as the CPU runs them — so a step budget alone is never a wait. [`settle`] spends
+/// the first budget without sleeping, then the same budget again in real time at 50 ms a
+/// step: 10 s of wall clock for a background job on a slow machine, and still a guard
+/// against a job that never lands.
+pub(crate) const MAX_SETTLE_STEPS: u64 = 200;
+
+/// Settle the app after an interaction.
+///
+/// A deterministic settle (a click, a menu, a dialog) finishes inside the first budget
+/// and costs no sleeping. When it does not, a background job is still asking for
+/// repaints — a preview or an image load — and frames give it no time: `Harness::run`
+/// sleeps only for pending images. `try_run_realtime` sleeps `step_dt` after every
+/// unsettled frame, so the second budget is wall-clock time. `run` comes last only to
+/// fail with the crate's own repaint causes.
+pub(crate) fn settle<State>(h: &mut Harness<'_, State>) {
+    if h.run_ok().is_some() {
+        return;
+    }
+    if h.try_run_realtime().is_err() {
+        h.run();
+    }
+}
 
 /// Boot the app with the layers panel (geometry + operations) mounted as the
 /// only surface. Tall enough that both lists are inside the viewport.
@@ -49,7 +68,7 @@ pub(crate) fn boot() -> App {
             },
             app,
         );
-    h.run();
+    settle(&mut h);
     h
 }
 
@@ -69,7 +88,7 @@ pub(crate) fn boot_inspector() -> App {
             },
             app,
         );
-    h.run();
+    settle(&mut h);
     h
 }
 
@@ -100,7 +119,7 @@ pub(crate) fn boot_workspace() -> App {
             },
             app,
         );
-    h.run();
+    settle(&mut h);
     h
 }
 
@@ -121,7 +140,7 @@ pub(crate) fn boot_profiles() -> App {
             },
             app,
         );
-    h.run();
+    settle(&mut h);
     h
 }
 
@@ -150,7 +169,7 @@ pub(crate) fn boot_ops_profiles() -> App {
             },
             app,
         );
-    h.run();
+    settle(&mut h);
     h
 }
 
@@ -170,7 +189,7 @@ pub(crate) fn boot_menu() -> App {
             },
             app,
         );
-    h.run();
+    settle(&mut h);
     h
 }
 
@@ -204,7 +223,7 @@ pub(crate) fn boot_path(name: &str) -> App {
             },
             app,
         );
-    h.run();
+    settle(&mut h);
     h
 }
 
@@ -240,7 +259,7 @@ pub(crate) fn boot_fresh() -> App {
             },
             app,
         );
-    h.run();
+    settle(&mut h);
     h
 }
 
@@ -248,17 +267,17 @@ pub(crate) fn boot_fresh() -> App {
 pub(crate) fn choose_option(h: &mut App, label: &str, option: &str) {
     h.get_by_role_and_label(egui::accesskit::Role::ComboBox, label)
         .click();
-    h.run();
+    settle(h);
     h.get_by_role_and_label(egui::accesskit::Role::ListBoxOption, option)
         .click();
-    h.run();
-    h.run();
+    settle(h);
+    settle(h);
 }
 
 pub(crate) fn click(h: &mut App, label: &str) {
     h.get_by_label(label).click();
-    h.run();
-    h.run();
+    settle(h);
+    settle(h);
 }
 
 /// Menu entries expose both the host `MenuItem` node and its inner button;
@@ -266,7 +285,7 @@ pub(crate) fn click(h: &mut App, label: &str) {
 pub(crate) fn click_menu(h: &mut App, label: &str) {
     h.get_by_role_and_label(egui::accesskit::Role::MenuItem, label)
         .click();
-    h.run();
+    settle(h);
 }
 
 /// A raw pointer click at `pos` — list rows and toggle cells only sense real
@@ -279,14 +298,14 @@ pub(crate) fn raw_click(h: &mut App, pos: egui::Pos2) {
         pressed: true,
         modifiers: egui::Modifiers::NONE,
     });
-    h.run();
+    settle(h);
     h.event(egui::Event::PointerButton {
         pos,
         button: egui::PointerButton::Primary,
         pressed: false,
         modifiers: egui::Modifiers::NONE,
     });
-    h.run();
+    settle(h);
 }
 
 /// A right click on the first row containing `needle`: opens the row's context menu.
@@ -304,7 +323,7 @@ pub(crate) fn raw_context_click_row_containing(h: &mut App, needle: &str) {
             pressed,
             modifiers: egui::Modifiers::NONE,
         });
-        h.run();
+        settle(h);
     }
 }
 
@@ -346,7 +365,7 @@ pub(crate) fn raw_double_click_label_containing(h: &mut App, needle: &str) {
                 modifiers: egui::Modifiers::NONE,
             });
         }
-        h.run();
+        settle(h);
     }
 }
 
@@ -367,7 +386,7 @@ pub(crate) fn raw_double_click_row_containing(h: &mut App, needle: &str) {
                 modifiers: egui::Modifiers::NONE,
             });
         }
-        h.run();
+        settle(h);
     }
 }
 
@@ -411,15 +430,15 @@ pub(crate) fn drag_row_containing_with(
     h.event(egui::Event::ModifiersChanged(modifiers));
     h.event(egui::Event::PointerMoved(start));
     h.event(button(start, true));
-    h.run();
+    settle(h);
     h.event(egui::Event::PointerMoved(start + (end - start) * 0.5));
-    h.run();
+    settle(h);
     h.event(egui::Event::PointerMoved(end));
-    h.run();
+    settle(h);
     h.event(button(end, false));
-    h.run();
+    settle(h);
     h.event(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
-    h.run();
+    settle(h);
 }
 
 /// `query_by_label` panics on multiple matches, so presence checks go through
@@ -701,7 +720,7 @@ fn nested_fixture_shows_groups_in_the_geometry_panel() {
     let mut h = boot();
     add_nested_fixture(h.state_mut());
     expand_all(h.state_mut());
-    h.run();
+    settle(&mut h);
 
     assert!(
         has_row_containing(&h, "outer"),
@@ -728,7 +747,7 @@ fn clicking_a_shape_row_deep_selects_it_on_the_canvas() {
     let mut h = boot();
     add_nested_fixture(h.state_mut());
     expand_all(h.state_mut());
-    h.run();
+    settle(&mut h);
 
     raw_click_label(&mut h, "#2");
     assert_eq!(
@@ -754,7 +773,7 @@ fn bulk_over_threshold_asks_first_and_continues() {
     add_nested_fixture(h.state_mut());
     h.state_mut().prefs.bulk_confirm_threshold = 2;
     h.state_mut().select_exact([1, 2, 3]);
-    h.run();
+    settle(&mut h);
     let before = h.state().engine.doc.operations.len();
 
     click(&mut h, "More new operation actions");
@@ -789,7 +808,7 @@ fn bulk_under_threshold_creates_without_asking() {
     let mut h = boot();
     add_nested_fixture(h.state_mut());
     h.state_mut().select_exact([1, 2]);
-    h.run();
+    settle(&mut h);
     let before = h.state().engine.doc.operations.len();
 
     click(&mut h, "New operation from all selected");
@@ -809,7 +828,7 @@ fn double_clicking_a_member_row_highlights_the_shape() {
     add_nested_fixture(h.state_mut());
     let op_id = h.state().engine.doc.operations[0].id;
     h.state_mut().open_ops.insert(op_id);
-    h.run();
+    settle(&mut h);
     let pos = h
         .query_all_by_label_contains("#2 ·")
         .next()
@@ -826,7 +845,7 @@ fn double_clicking_a_member_row_highlights_the_shape() {
                 modifiers: egui::Modifiers::NONE,
             });
         }
-        h.run();
+        settle(&mut h);
     }
 
     assert!(
@@ -848,7 +867,7 @@ fn group_and_ungroup_dispatch_engine_commands() {
     let mut h = boot();
     add_nested_fixture(h.state_mut());
     h.state_mut().geo_selection = ui_e2e::one_selection(GeoKey::Group(2));
-    h.run();
+    settle(&mut h);
 
     click(&mut h, "Ungroup selected");
 
@@ -866,7 +885,7 @@ fn tag_overflow_removes_membership() {
     add_nested_fixture(h.state_mut());
     expand_all(h.state_mut());
     h.state_mut().set_selection([1, 2, 3]);
-    h.run();
+    settle(&mut h);
     // Create a second operation from the plus button, not a geometry hammer.
     click(&mut h, "New operation from all selected");
     let op = h.state().engine.doc.operations.last().expect("op").clone();
@@ -1302,4 +1321,31 @@ fn tmp_real_journey_drag() {
         .collect();
     println!("image {image}, ops: {ops:?}");
     println!("status: {}", h.state().status);
+}
+
+/// A background job that outlives the frame budget must still be waited for. Frames run
+/// in milliseconds, so a bare `Harness::run` here panics at `MAX_SETTLE_STEPS` before the
+/// worker clears its flag; only the real-time tier finishes this.
+#[test]
+fn settle_waits_out_a_worker_that_outlives_the_frame_budget() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+    let busy = Arc::new(AtomicBool::new(true));
+    let worker_flag = Arc::clone(&busy);
+    let worker = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(500));
+        worker_flag.store(false, Ordering::SeqCst);
+    });
+    let mut h = Harness::builder()
+        .with_step_dt(0.05)
+        .with_max_steps(MAX_SETTLE_STEPS)
+        .build_ui(move |ui| {
+            ui.label("preview");
+            if busy.load(Ordering::SeqCst) {
+                ui.ctx().request_repaint();
+            }
+        });
+    settle(&mut h);
+    assert!(worker.join().is_ok(), "the worker thread panicked");
 }
