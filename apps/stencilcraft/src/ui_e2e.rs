@@ -12,6 +12,11 @@ use stencilcraft_ui_egui::layers::UNASSIGNED_GROUP;
 
 pub(crate) type App = Harness<'static, StencilApp>;
 
+/// Frames `Harness::run` may spend settling. A preview job draws an indeterminate
+/// bar that asks for a repaint every frame, so a settle waits for the job; 200 steps
+/// (10 s at `step_dt` 0.05) leaves room for a slow CI runner without hiding a hung job.
+const MAX_SETTLE_STEPS: u64 = 200;
+
 /// Boot the app with the layers panel (geometry + operations) mounted as the
 /// only surface. Tall enough that both lists are inside the viewport.
 /// A selection of exactly one key, as a click leaves it.
@@ -24,7 +29,7 @@ pub(crate) fn boot() -> App {
     let mut h = Harness::builder()
         .with_size([680.0, 800.0])
         .with_step_dt(0.05)
-        .with_max_steps(40)
+        .with_max_steps(MAX_SETTLE_STEPS)
         .with_context_setup(|ctx| {
             crate::framework::install_headless(ctx).expect("install runtime");
         })
@@ -54,7 +59,7 @@ pub(crate) fn boot_inspector() -> App {
     let mut h = Harness::builder()
         .with_size([680.0, 800.0])
         .with_step_dt(0.05)
-        .with_max_steps(40)
+        .with_max_steps(MAX_SETTLE_STEPS)
         .with_context_setup(|ctx| {
             crate::framework::install_headless(ctx).expect("install runtime");
         })
@@ -75,7 +80,7 @@ pub(crate) fn boot_workspace() -> App {
     let mut h = Harness::builder()
         .with_size([980.0, 800.0])
         .with_step_dt(0.05)
-        .with_max_steps(40)
+        .with_max_steps(MAX_SETTLE_STEPS)
         .with_context_setup(|ctx| {
             crate::framework::install_headless(ctx).expect("install runtime");
         })
@@ -105,7 +110,7 @@ pub(crate) fn boot_profiles() -> App {
     let mut h = Harness::builder()
         .with_size([680.0, 800.0])
         .with_step_dt(0.05)
-        .with_max_steps(40)
+        .with_max_steps(MAX_SETTLE_STEPS)
         .with_context_setup(|ctx| {
             crate::framework::install_headless(ctx).expect("install runtime");
         })
@@ -127,7 +132,7 @@ pub(crate) fn boot_ops_profiles() -> App {
     let mut h = Harness::builder()
         .with_size([680.0, 900.0])
         .with_step_dt(0.05)
-        .with_max_steps(40)
+        .with_max_steps(MAX_SETTLE_STEPS)
         .with_context_setup(|ctx| {
             crate::framework::install_headless(ctx).expect("install runtime");
         })
@@ -155,7 +160,7 @@ pub(crate) fn boot_menu() -> App {
     let mut h = Harness::builder()
         .with_size([980.0, 700.0])
         .with_step_dt(0.05)
-        .with_max_steps(40)
+        .with_max_steps(MAX_SETTLE_STEPS)
         .with_context_setup(|ctx| {
             crate::framework::install_headless(ctx).expect("install runtime");
         })
@@ -180,7 +185,7 @@ pub(crate) fn boot_path(name: &str) -> App {
     let mut h = Harness::builder()
         .with_size([1100.0, 1000.0])
         .with_step_dt(0.05)
-        .with_max_steps(40)
+        .with_max_steps(MAX_SETTLE_STEPS)
         .with_context_setup(|ctx| {
             crate::framework::install_headless(ctx).expect("install runtime");
         })
@@ -210,7 +215,7 @@ pub(crate) fn boot_fresh() -> App {
     let mut h = Harness::builder()
         .with_size([1100.0, 1000.0])
         .with_step_dt(0.05)
-        .with_max_steps(40)
+        .with_max_steps(MAX_SETTLE_STEPS)
         .with_context_setup(|ctx| {
             crate::framework::install_headless(ctx).expect("install runtime");
         })
