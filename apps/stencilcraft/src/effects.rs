@@ -725,6 +725,11 @@ impl StencilApp {
                 if ids.is_empty() {
                     return Err("Select shapes or placed images first.".into());
                 }
+                // One piece has nowhere to go: nesting it just moves it to the page corner,
+                // which reads as "the packer did nothing". Say what is missing instead.
+                if d.kind == EffectKind::Nesting && ids.len() < 2 {
+                    return Err("Select at least two shapes or placed images to nest.".into());
+                }
                 params.insert("ids".into(), json!(ids));
             }
             Target::OnPath => {
@@ -1092,6 +1097,30 @@ mod tests {
                 .filter(|f| f.key != "voxel_mm")
                 .all(|f| field_visible(&params, f))
         );
+    }
+
+    #[test]
+    fn nesting_needs_at_least_two_pieces() {
+        let mut app = StencilApp::new(None);
+        app.run_command(stencilcraft_engine::Command::ShapeAddRect {
+            x: 0.0,
+            y: 0.0,
+            width: 10.0,
+            height: 10.0,
+        });
+        let ids: Vec<u64> = app.engine.doc.shapes().map(|s| s.id).collect();
+        app.set_selection(ids.clone());
+        let params = defaults(EffectKind::Nesting);
+        let one = app.effect_command(EffectKind::Nesting, &params);
+        assert!(one.is_err(), "one piece has nothing to pack: {one:?}");
+        app.run_command(stencilcraft_engine::Command::ShapeAddRect {
+            x: 30.0,
+            y: 0.0,
+            width: 10.0,
+            height: 10.0,
+        });
+        app.set_selection(app.engine.doc.shapes().map(|s| s.id).collect::<Vec<_>>());
+        assert!(app.effect_command(EffectKind::Nesting, &params).is_ok());
     }
 
     #[test]

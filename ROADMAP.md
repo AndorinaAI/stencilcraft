@@ -110,6 +110,10 @@ Completed items should be marked here only when behavior is usable end-to-end.
   image is outlined on the canvas; the transform box stays for a single pick. Measured by unit
   tests.
 
+- 2026-12-20 — Nesting refuses fewer than two pieces instead of dropping one on the page corner
+  with no visible result. Measured: a unit test for the refusal, and the placed-image nesting walk
+  on the real window (headless Weston, screenshots per step).
+
 - 2026-12-11 — An effect's Apply is in the Operations panel's footer, so it stays on screen at the
   default window height; a Nesting with two images selected used to push it one scroll below the fold,
   where the click reached nothing and the images never moved. Measured: a Weston scenario walks
