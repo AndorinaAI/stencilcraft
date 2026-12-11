@@ -8168,6 +8168,21 @@ impl StencilApp {
 
         // Live shape creation via drag
         if self.active_tool.is_shape_creator() && !overlay_claimed {
+            // A click with a drawing tool picks what is under the pointer. The tool stays for
+            // the next shape, but the one it just drew is not the only shape a person can have:
+            // choosing the Select tool to reach the others made the next drag draw another
+            // square instead of picking the one aimed at.
+            if response.clicked()
+                && let Some(pointer) = response.interact_pointer_pos()
+            {
+                let hit = stencilcraft_ui_egui::hit_test_shape(&doc, &view, pointer, 8.0);
+                self.set_selection(hit);
+                self.selected_image = if hit.is_none() {
+                    stencilcraft_ui_egui::hit_test_image(&doc, &view, pointer)
+                } else {
+                    None
+                };
+            }
             if response.drag_started()
                 && let Some(press) = ui
                     .input(|input| input.pointer.press_origin())
