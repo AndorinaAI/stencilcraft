@@ -905,6 +905,17 @@ impl StencilApp {
             .collect();
         let _ = Panel::new("Effects")
             .id_salt("stencilcraft-effects-panel")
+            .footer(|ui, _| {
+                // The primary action lives in the footer, not under the fields: the Operations
+                // dock is short (the default window gives it about 220 points) and a long effect
+                // pushed Apply one scroll below the fold, where it could not be clicked at all.
+                apply = Button::new("Apply")
+                    .variant(Variant::PRIMARY)
+                    .size(ControlSize::Sm)
+                    .enabled(error.is_none())
+                    .show(ui)
+                    .clicked();
+            })
             .show(ui, |ui, _| {
                 let _ = Select::new("Effect", Bind::bound(&mut kind), &kind_entries)
                     .id_salt("effect-kind")
@@ -982,12 +993,6 @@ impl StencilApp {
                 } else {
                     hint(ui, "The blue lines preview the effect; Apply adds it.");
                 }
-                apply = Button::new("Apply")
-                    .variant(Variant::PRIMARY)
-                    .size(ControlSize::Sm)
-                    .enabled(error.is_none())
-                    .show(ui)
-                    .clicked();
             });
         for (key, value) in changed {
             set(params, key, value);

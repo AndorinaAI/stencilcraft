@@ -110,6 +110,11 @@ Completed items should be marked here only when behavior is usable end-to-end.
   image is outlined on the canvas; the transform box stays for a single pick. Measured by unit
   tests.
 
+- 2026-12-11 — An effect's Apply is in the Operations panel's footer, so it stays on screen at the
+  default window height; a Nesting with two images selected used to push it one scroll below the fold,
+  where the click reached nothing and the images never moved. Measured: a Weston scenario walks
+  Ctrl+A ▸ Nesting… ▸ Apply on the real window (failed before, passes after); `cargo xtask ci`.
+
 - 2026-12-18 — The shared AppShell places the editor bars, tool rail and workspace.
   New Document uses the suite's category tabs and preset grid. Profiles, Send,
   About and preview controls use shared layouts and widgets.
