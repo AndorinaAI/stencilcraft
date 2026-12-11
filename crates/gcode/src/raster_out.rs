@@ -104,11 +104,14 @@ const SAMPLES_PER_CELL: usize = 4;
 /// on white, on a grid as fine as the scan interval. Closed subpaths fill with the even-odd
 /// rule, the way the canvas paints them; open ones enclose nothing and burn nothing.
 fn rasterize_paths(paths: &[kurbo::BezPath], cell_mm: f64) -> Option<Rasterized> {
+    // Only closed subpaths enclose a region. An open polyline's edges have no inside, and
+    // pairing its crossings would burn the band between them.
     let polylines: Vec<stencilcraft_geom::Polyline> = paths
         .iter()
         .flat_map(|path| {
             stencilcraft_geom::path_to_polylines(path, stencilcraft_geom::DEFAULT_FLATTEN_STEPS)
         })
+        .filter(|polyline| polyline.closed)
         .collect();
 
     let (mut left, mut right) = (f64::INFINITY, f64::NEG_INFINITY);

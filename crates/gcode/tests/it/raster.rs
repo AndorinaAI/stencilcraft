@@ -357,6 +357,37 @@ fn a_shape_without_a_closed_region_warns_under_raster() -> Result<(), Box<dyn st
 }
 
 #[test]
+fn an_open_path_that_is_not_flat_burns_nothing() -> Result<(), Box<dyn std::error::Error>> {
+    // (0,0) → (0,10) → (10,10) → (10,0) is open: its two vertical edges must not pair into a
+    // fill of the square they enclose. The flat case above exits on a zero height; this one does
+    // not, so it pins the rule.
+    let mut doc = doc_with_layers();
+    let mut path = kurbo::BezPath::new();
+    path.move_to((0.0, 0.0));
+    path.line_to((0.0, 10.0));
+    path.line_to((10.0, 10.0));
+    path.line_to((10.0, 0.0));
+    let open = doc.push_shape(0, path).map_err(|e| e.to_string())?.id;
+    doc.operations.push(raster_op(vec![open]));
+
+    let report = export_report(&doc, &GcodeSettings::default())?;
+    assert!(
+        report
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("enclose no region")),
+        "an open path is reported instead of burning its band: {:?}",
+        report.warnings
+    );
+    assert!(
+        !report.text.contains("G1 "),
+        "nothing burns: {}",
+        report.text
+    );
+    Ok(())
+}
+
+#[test]
 fn an_outline_strategy_warns_about_image_members() -> Result<(), Box<dyn std::error::Error>> {
     let mut doc = doc_with_layers();
     let image = checkerboard(&mut doc)?;
