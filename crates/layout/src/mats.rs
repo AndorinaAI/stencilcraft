@@ -752,7 +752,8 @@ pub fn nest_on_page(
         .into_iter()
         .filter(|p| p.shape_ids.iter().any(|id| ids.contains(id)))
         .collect();
-    // A placed image in `ids` is a piece too: its rectangle is the outline the packer reserves.
+    // A placed image in `ids` is a piece too: its alpha is the outline the packer reserves, so
+    // the margin around a cutout stops taking material.
     for id in ids {
         if pieces.iter().any(|p| p.shape_ids.contains(id)) {
             continue;
@@ -763,7 +764,12 @@ pub fn nest_on_page(
         if !(image.width_mm > 0.0 && image.height_mm > 0.0) {
             continue;
         }
-        pieces.push(image_piece(image));
+        let cell = if algorithm == NestAlgorithm::Voxel {
+            voxel_mm
+        } else {
+            1.0
+        };
+        pieces.push(image_piece(image, cell));
     }
     if pieces.is_empty() {
         return invalid("no visible shapes or images to nest".to_string());
@@ -863,8 +869,8 @@ fn placement(
         let map = Affine::translate((px - rb.x0, py - rb.y0)) * rot;
         match piece.image {
             Some(image) => {
-                // The packer turned the rectangle about its bounds; the image turns it by drawing it
-                // at an angle about its own centre, so the centre follows the same map and the
+                // The packer turned the silhouette about its bounds; the image turns it by drawing
+                // it at an angle about its own centre, so the centre follows the same map and the
                 // angle is the packer's plus the turn the image already carried.
                 let centre = map * image.centre;
                 images.push(ImageMove {
@@ -880,11 +886,15 @@ fn placement(
     (moves, images)
 }
 
-/// A placed image as a nestable piece: its rectangle in document millimetres, turned by the
-/// placement it already carries.
-fn image_piece(image: &stencilcraft_doc::RasterImage) -> Piece {
+/// A placed image as a nestable piece: its alpha silhouette in document millimetres, turned by
+/// the placement it already carries. Pixels that do not decode leave the rectangle.
+fn image_piece(image: &stencilcraft_doc::RasterImage, cell_mm: f64) -> Piece {
+    let mut paths = silhouette(image, cell_mm);
+    if paths.is_empty() {
+        paths.push(rectangle(image));
+    }
     let turn = Affine::rotate_about(image.rotation_deg.to_radians(), image.centre());
-    let paths: Vec<BezPath> = vec![turn * rectangle(image)];
+    let paths: Vec<BezPath> = paths.iter().map(|path| turn * path.clone()).collect();
     let bounds = paths
         .iter()
         .filter_map(stencilcraft_geom::bounds_of_shape)
@@ -911,7 +921,7 @@ fn image_piece(image: &stencilcraft_doc::RasterImage) -> Piece {
     }
 }
 
-/// The image's placement as a closed rectangle.
+/// The image's placement as a closed rectangle, for an image whose pixels leave no silhouette.
 fn rectangle(image: &stencilcraft_doc::RasterImage) -> BezPath {
     let rect = Rect::new(
         image.x_mm,
@@ -926,6 +936,59 @@ fn rectangle(image: &stencilcraft_doc::RasterImage) -> BezPath {
     path.line_to((rect.x0, rect.y1));
     path.close_path();
     path
+}
+
+/// The image's opaque area as closed paths in document millimetres, traced at about one sample
+/// per `cell_mm`: a photograph costs no more detail than the packer can use.
+fn silhouette(image: &stencilcraft_doc::RasterImage, cell_mm: f64) -> Vec<BezPath> {
+    let Ok(pixels) = stencilcraft_raster::image_pixels(image) else {
+        return Vec::new();
+    };
+    let (w, h) = (pixels.width(), pixels.height());
+    if w < 2 || h < 2 || cell_mm <= 0.0 {
+        return Vec::new();
+    }
+    let per_pixel = image.width_mm / f64::from(w);
+    let step = if per_pixel > 0.0 {
+        (cell_mm / per_pixel).ceil().max(1.0) as u32
+    } else {
+        1
+    };
+    let (sw, sh) = (w.div_ceil(step), h.div_ceil(step));
+    if sw < 2 || sh < 2 {
+        return Vec::new();
+    }
+    let mut small = stencilcraft_raster::RgbaImage::new(sw, sh);
+    for y in 0..sh {
+        for x in 0..sw {
+            let alpha = pixels.get_pixel((x * step).min(w - 1), (y * step).min(h - 1))[3];
+            small.put_pixel(
+                x,
+                y,
+                craft_raster_codecs::common::Pixel::from([0, 0, 0, alpha]),
+            );
+        }
+    }
+    let options = stencilcraft_raster::TraceOptions {
+        alpha: true,
+        despeckle: 1,
+        smoothing: 0.0,
+        ..stencilcraft_raster::TraceOptions::default()
+    };
+    let Ok(traced) = stencilcraft_raster::trace(&small, &options) else {
+        return Vec::new();
+    };
+    let (sx, sy) = (
+        image.width_mm / f64::from(sw),
+        image.height_mm / f64::from(sh),
+    );
+    let map = |p: Point| Point::new(image.x_mm + p.x * sx, image.y_mm + p.y * sy);
+    traced
+        .contours
+        .iter()
+        .map(|contour| stencilcraft_raster::contour_path(contour, options.corner_threshold, map))
+        .filter(|path| !path.elements().is_empty())
+        .collect()
 }
 
 /// Lays the document's pieces onto mats.
@@ -1396,6 +1459,65 @@ mod tests {
         let r = corner(rect_id, rect_map);
         assert!(l.x0.abs() < 1e-6 && l.y0.abs() < 1e-6, "{l:?}");
         assert!(r.x0 > 1.0 || r.y0 > 1.0, "{r:?}");
+    }
+
+    #[test]
+    fn nesting_packs_an_image_by_its_alpha_silhouette() {
+        use craft_raster_codecs::common::{Pixel, Pixels};
+        // Two 40 × 40 placements whose pixels only cover the middle 20 × 20: the frames
+        // cannot sit side by side on a 60 × 40 page, but their silhouettes can.
+        let mut pixels = Pixels::from_pixel(40, 40, Pixel([0, 0, 0, 0]));
+        for y in 10..30 {
+            for x in 10..30 {
+                pixels.put_pixel(x, y, Pixel([0, 0, 0, 255]));
+            }
+        }
+        let png = stencilcraft_raster::encode_png_base64(&pixels).unwrap();
+        let mut doc = Document::default();
+        let mut ids = Vec::new();
+        for i in 0..2 {
+            ids.push(
+                doc.push_image(stencilcraft_doc::RasterImage {
+                    id: 0,
+                    name: format!("block-{i}.png"),
+                    x_mm: 0.0,
+                    y_mm: 0.0,
+                    width_mm: 40.0,
+                    height_mm: 40.0,
+                    rotation_deg: 0.0,
+                    width_px: 40,
+                    height_px: 40,
+                    png_base64: png.clone().into(),
+                    original_png_base64: None,
+                })
+                .unwrap(),
+            );
+        }
+        let page = Rect::new(0.0, 0.0, 60.0, 40.0);
+        for algorithm in [NestAlgorithm::BoundingBox, NestAlgorithm::Voxel] {
+            let outcome = nest_on_page(&doc, &ids, page, 0.0, 0.0, algorithm, 1.0).unwrap();
+            assert!(outcome.moves.is_empty(), "images move as placements");
+            assert_eq!(outcome.images.len(), 2, "{algorithm:?}");
+            // The solid centres are on the page and the frames overlap: the transparent
+            // margin was not reserved.
+            let mut centres: Vec<f64> = Vec::new();
+            for image in &outcome.images {
+                let (cx, cy) = (image.x_mm + 20.0, image.y_mm + 20.0);
+                assert!(
+                    cx - 10.0 >= -1e-6
+                        && cy - 10.0 >= -1e-6
+                        && cx + 10.0 <= 60.0 + 1e-6
+                        && cy + 10.0 <= 40.0 + 1e-6,
+                    "{image:?} puts its pixels off the page"
+                );
+                centres.push(cx);
+            }
+            centres.sort_by(f64::total_cmp);
+            assert!(
+                (centres[1] - centres[0] - 20.0).abs() < 1e-6,
+                "{algorithm:?}: {centres:?}"
+            );
+        }
     }
 
     #[test]
