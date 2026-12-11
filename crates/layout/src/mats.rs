@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use craft_nest::Skyline;
 use craft_nest::voxel::{self, Part};
-use kurbo::{Affine, BezPath, Rect};
+use kurbo::{Affine, BezPath, Point, Rect, Shape};
 use serde::{Deserialize, Serialize};
 use stencilcraft_doc::{Document, GroupKind, OperationKind};
 
@@ -174,6 +174,21 @@ struct Piece {
     manual: Option<u32>,
     paths: Vec<BezPath>,
     bounds: Rect,
+    /// The placed image this piece stands for, when it is one: an image moves by a centre and a
+    /// turn, not by a path transform.
+    image: Option<ImagePiece>,
+    /// The turn already in `paths`: an image's own rotation (0 for shapes), so a placement can
+    /// report the image's absolute angle.
+    turn_deg: f64,
+}
+
+/// A placed image among the pieces: its rectangle and the centre a turn goes about.
+#[derive(Debug, Clone, Copy)]
+struct ImagePiece {
+    id: u64,
+    centre: Point,
+    width: f64,
+    height: f64,
 }
 
 impl Piece {
@@ -262,6 +277,8 @@ fn collect_pieces(doc: &Document) -> Vec<Piece> {
                 manual: shape.production.mat,
                 paths: vec![path],
                 bounds,
+                image: None,
+                turn_deg: 0.0,
             });
         }
     }
@@ -681,9 +698,20 @@ pub enum NestAlgorithm {
     Voxel,
 }
 
+/// Where a placed image went: its unturned origin and its absolute turn, in millimetres and
+/// degrees.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct ImageMove {
+    pub id: u64,
+    pub x_mm: f64,
+    pub y_mm: f64,
+    pub rotation_deg: f64,
+}
+
 /// Where each piece went, and the packer that actually placed them (voxel can fall back).
 pub struct NestOutcome {
     pub moves: Vec<(Vec<u64>, Affine)>,
+    pub images: Vec<ImageMove>,
     pub algorithm: NestAlgorithm,
 }
 
@@ -720,12 +748,25 @@ pub fn nest_on_page(
     {
         return invalid("the page has no area".to_string());
     }
-    let pieces: Vec<Piece> = collect_pieces(doc)
+    let mut pieces: Vec<Piece> = collect_pieces(doc)
         .into_iter()
         .filter(|p| p.shape_ids.iter().any(|id| ids.contains(id)))
         .collect();
+    // A placed image in `ids` is a piece too: its rectangle is the outline the packer reserves.
+    for id in ids {
+        if pieces.iter().any(|p| p.shape_ids.contains(id)) {
+            continue;
+        }
+        let Some(image) = doc.get_image(*id) else {
+            continue;
+        };
+        if !(image.width_mm > 0.0 && image.height_mm > 0.0) {
+            continue;
+        }
+        pieces.push(image_piece(image));
+    }
     if pieces.is_empty() {
-        return invalid("no visible shapes to nest".to_string());
+        return invalid("no visible shapes or images to nest".to_string());
     }
     if pieces.len() > MAX_PIECES {
         return invalid(format!("more than {MAX_PIECES} pieces to nest"));
@@ -751,20 +792,16 @@ pub fn nest_on_page(
             && packed.unplaced.is_empty()
             && packed.placed.len() == pieces.len()
         {
-            let mut moves = Vec::with_capacity(packed.placed.len());
-            for placed in packed.placed {
-                let Some(piece) = order.get(placed.index).and_then(|&i| pieces.get(i)) else {
-                    continue;
-                };
-                let (rot, rb) = piece.rotated(placed.deg);
-                let (px, py) = (page.x0 + placed.x, page.y0 + placed.y);
-                moves.push((
-                    piece.shape_ids.clone(),
-                    Affine::translate((px - rb.x0, py - rb.y0)) * rot,
-                ));
-            }
+            let (moves, images) = placement(pieces.as_slice(), page, |i| {
+                order
+                    .iter()
+                    .position(|&piece| piece == i)
+                    .and_then(|at| packed.placed.iter().find(|p| p.index == at))
+                    .map(|p| (p.x, p.y, p.deg))
+            });
             return Ok(NestOutcome {
                 moves,
+                images,
                 algorithm: NestAlgorithm::Voxel,
             });
         }
@@ -780,22 +817,19 @@ pub fn nest_on_page(
     let all: Vec<usize> = (0..pieces.len()).collect();
     let bins = packer.pack(&pieces, &all)?;
     let [bin] = bins.as_slice() else {
-        return invalid("the shapes do not all fit on the page; make the page larger".to_string());
+        return invalid(
+            "the shapes and images do not all fit on the page; make the page larger".to_string(),
+        );
     };
-    let mut moves = Vec::with_capacity(bin.placed.len());
-    for placed in &bin.placed {
-        let Some(piece) = pieces.get(placed.piece) else {
-            continue;
-        };
-        let (rot, rb) = piece.rotated(placed.deg);
-        let (px, py) = (page.x0 + placed.x, page.y0 + placed.y);
-        moves.push((
-            piece.shape_ids.clone(),
-            Affine::translate((px - rb.x0, py - rb.y0)) * rot,
-        ));
-    }
+    let (moves, images) = placement(pieces.as_slice(), page, |i| {
+        bin.placed
+            .iter()
+            .find(|p| p.piece == i)
+            .map(|p| (p.x, p.y, p.deg))
+    });
     Ok(NestOutcome {
         moves,
+        images,
         algorithm: NestAlgorithm::BoundingBox,
     })
 }
@@ -809,6 +843,89 @@ struct MatDraft {
     /// The placements and the packer that made them, kept from the automatic pass; `None`
     /// once manual pieces join (or for a manual mat), so the mat is laid out again.
     packed: Option<(Vec<Placed>, Option<NestAlgorithm>)>,
+}
+
+/// The document changes the packer's answer implies: shapes get a path map, images their
+/// unturned origin and absolute turn. `spot` is a piece's `(x, y, degrees)` from its packer.
+fn placement(
+    pieces: &[Piece],
+    page: Rect,
+    spot: impl Fn(usize) -> Option<(f64, f64, f64)>,
+) -> (Vec<(Vec<u64>, Affine)>, Vec<ImageMove>) {
+    let mut moves = Vec::with_capacity(pieces.len());
+    let mut images = Vec::new();
+    for (index, piece) in pieces.iter().enumerate() {
+        let Some((x, y, deg)) = spot(index) else {
+            continue;
+        };
+        let (rot, rb) = piece.rotated(deg);
+        let (px, py) = (page.x0 + x, page.y0 + y);
+        let map = Affine::translate((px - rb.x0, py - rb.y0)) * rot;
+        match piece.image {
+            Some(image) => {
+                // The packer turned the rectangle about its bounds; the image turns it by drawing it
+                // at an angle about its own centre, so the centre follows the same map and the
+                // angle is the packer's plus the turn the image already carried.
+                let centre = map * image.centre;
+                images.push(ImageMove {
+                    id: image.id,
+                    x_mm: centre.x - image.width / 2.0,
+                    y_mm: centre.y - image.height / 2.0,
+                    rotation_deg: piece.turn_deg + deg,
+                });
+            }
+            None => moves.push((piece.shape_ids.clone(), map)),
+        }
+    }
+    (moves, images)
+}
+
+/// A placed image as a nestable piece: its rectangle in document millimetres, turned by the
+/// placement it already carries.
+fn image_piece(image: &stencilcraft_doc::RasterImage) -> Piece {
+    let turn = Affine::rotate_about(image.rotation_deg.to_radians(), image.centre());
+    let paths: Vec<BezPath> = vec![turn * rectangle(image)];
+    let bounds = paths
+        .iter()
+        .filter_map(stencilcraft_geom::bounds_of_shape)
+        .reduce(|a, b| a.union(b))
+        .unwrap_or_else(|| rectangle(image).bounding_box());
+    Piece {
+        shape_ids: vec![image.id],
+        copy: 0,
+        key: MatKey {
+            print_then_cut: false,
+            material: None,
+            color: None,
+        },
+        manual: None,
+        paths,
+        bounds,
+        image: Some(ImagePiece {
+            id: image.id,
+            centre: image.centre(),
+            width: image.width_mm,
+            height: image.height_mm,
+        }),
+        turn_deg: image.rotation_deg,
+    }
+}
+
+/// The image's placement as a closed rectangle.
+fn rectangle(image: &stencilcraft_doc::RasterImage) -> BezPath {
+    let rect = Rect::new(
+        image.x_mm,
+        image.y_mm,
+        image.x_mm + image.width_mm,
+        image.y_mm + image.height_mm,
+    );
+    let mut path = BezPath::new();
+    path.move_to(rect.origin());
+    path.line_to((rect.x1, rect.y0));
+    path.line_to((rect.x1, rect.y1));
+    path.line_to((rect.x0, rect.y1));
+    path.close_path();
+    path
 }
 
 /// Lays the document's pieces onto mats.
@@ -832,6 +949,8 @@ pub fn layout_mats(doc: &Document, options: &MatOptions) -> Result<MatLayout> {
                 manual: p.manual,
                 paths: p.paths.clone(),
                 bounds: p.bounds,
+                image: p.image,
+                turn_deg: p.turn_deg,
             });
         }
     }

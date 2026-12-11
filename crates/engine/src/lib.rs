@@ -496,12 +496,13 @@ pub enum Command {
     /// without a fill are left as they are.
     #[serde(rename = "shapes.detach-lines")]
     ShapesDetachLines { ids: Vec<u64>, width_mm: f64 },
-    /// Nesting (Silhouette's Nesting panel): pack the selected shapes onto the page as
-    /// tightly as they go, `spacing_mm` apart, turning them in `rotation_step_deg` steps (0 keeps
-    /// them upright). `algorithm` is `bounding-box` (default) or `voxel`; voxel packs rasterised
-    /// shapes on a `voxel_mm` cell (0.1–10) so concave pieces can use the gaps, and falls back to
-    /// bounding boxes when it cannot place every piece. One undo step; an error when they do not
-    /// fit on the page.
+    /// Nesting (Silhouette's Nesting panel): pack the selected shapes and placed images onto
+    /// the page as tightly as they go, `spacing_mm` apart, turning them in
+    /// `rotation_step_deg` steps (0 keeps them upright). `algorithm` is `bounding-box`
+    /// (default) or `voxel`; voxel packs rasterised shapes and an image's alpha silhouette on a
+    /// `voxel_mm` cell (0.1–10) so concave pieces and transparent margins can share a gap, and
+    /// falls back to bounding boxes when it cannot place every piece. One undo step; an error
+    /// when they do not fit on the page.
     #[serde(rename = "shapes.nest")]
     ShapesNest {
         ids: Vec<u64>,
@@ -2155,6 +2156,20 @@ impl Engine {
                     self.vector_transform(&shape_ids, map, NAME)?;
                     moved.extend(shape_ids);
                 }
+                // A placed image has no vector node: its placement is the move.
+                for image_move in outcome.images {
+                    let image = self
+                        .doc
+                        .images
+                        .iter_mut()
+                        .find(|image| image.id == image_move.id)
+                        .ok_or_else(|| no_image(NAME, image_move.id))?;
+                    image.x_mm = image_move.x_mm;
+                    image.y_mm = image_move.y_mm;
+                    image.rotation_deg = normalized_deg(image_move.rotation_deg);
+                    moved.push(image_move.id);
+                }
+                self.doc.validate().map_err(invalid(NAME))?;
                 Ok(Effect::ShapesNested {
                     ids: moved,
                     algorithm,
@@ -4450,6 +4465,73 @@ mod tests {
             (b.x0 - 1000.0).abs() < 1e-6,
             "one undo puts them back: {b:?}"
         );
+    }
+
+    #[test]
+    fn nesting_moves_placed_images_and_undo_restores_them() {
+        let mut engine = Engine::default();
+        let mut rgba = Vec::new();
+        for _ in 0..16 {
+            rgba.extend_from_slice(&[0, 0, 0, 255]);
+        }
+        let pixels = stencilcraft_raster::RgbaImage::from_raw(4, 4, rgba).unwrap();
+        let png = stencilcraft_raster::encode_png_base64(&pixels).unwrap();
+        let mut ids = Vec::new();
+        for i in 0..2 {
+            let effect = engine
+                .run(Command::ImagePlace {
+                    image: stencilcraft_doc::RasterImage {
+                        id: 0,
+                        name: format!("block-{i}.png"),
+                        x_mm: 0.0,
+                        y_mm: 0.0,
+                        width_mm: 40.0,
+                        height_mm: 40.0,
+                        rotation_deg: 0.0,
+                        width_px: 4,
+                        height_px: 4,
+                        png_base64: png.clone().into(),
+                        original_png_base64: None,
+                    },
+                })
+                .unwrap();
+            let Effect::ImageAdded { id } = effect else {
+                panic!("expected ImageAdded, got {effect:?}");
+            };
+            ids.push(id);
+        }
+        let effect = engine
+            .run(Command::ShapesNest {
+                ids: ids.clone(),
+                spacing_mm: 2.0,
+                rotation_step_deg: 0.0,
+                algorithm: NestAlgorithm::Voxel,
+                voxel_mm: 1.0,
+            })
+            .unwrap();
+        let Effect::ShapesNested {
+            ids: moved,
+            algorithm,
+        } = effect
+        else {
+            panic!("expected ShapesNested");
+        };
+        assert_eq!(algorithm, NestAlgorithm::Voxel);
+        assert_eq!(moved.len(), 2);
+        let placed: Vec<&stencilcraft_doc::RasterImage> = ids
+            .iter()
+            .map(|id| engine.doc.get_image(*id).unwrap())
+            .collect();
+        let apart = placed[0].x_mm + placed[0].width_mm <= placed[1].x_mm + 1e-6
+            || placed[1].x_mm + placed[1].width_mm <= placed[0].x_mm + 1e-6
+            || placed[0].y_mm + placed[0].height_mm <= placed[1].y_mm + 1e-6
+            || placed[1].y_mm + placed[1].height_mm <= placed[0].y_mm + 1e-6;
+        assert!(apart, "the two images still overlap: {placed:?}");
+        assert!(engine.undo());
+        for id in &ids {
+            let image = engine.doc.get_image(*id).unwrap();
+            assert_eq!((image.x_mm, image.y_mm), (0.0, 0.0), "undo puts it back");
+        }
     }
 
     #[test]

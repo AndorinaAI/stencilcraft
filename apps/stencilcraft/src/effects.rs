@@ -116,6 +116,8 @@ enum Target {
     Shape,
     /// The picked placed image (`id`).
     Image,
+    /// Every selected shape and placed image (`ids`), for packing both together.
+    Geometry,
     /// Nothing: the effect makes new shapes on the page.
     Page,
     /// Two or more shapes: the largest is the path (`path_id`), the others are copied along
@@ -314,7 +316,7 @@ const EFFECTS: &[EffectDef] = &[
         kind: EffectKind::Nesting,
         title: "Nesting",
         command: "shapes.nest",
-        target: Target::Shapes,
+        target: Target::Geometry,
         fields: &[
             num("spacing_mm", "Spacing", 0.0, 100.0, "mm"),
             num(
@@ -713,6 +715,18 @@ impl StencilApp {
                 let id = self.selected_image.ok_or("Select a placed image.")?;
                 params.insert("id".into(), json!(id));
             }
+            Target::Geometry => {
+                let mut ids = self.selected_shapes.clone();
+                for id in &self.selected_images {
+                    if !ids.contains(id) {
+                        ids.push(*id);
+                    }
+                }
+                if ids.is_empty() {
+                    return Err("Select shapes or placed images first.".into());
+                }
+                params.insert("ids".into(), json!(ids));
+            }
             Target::OnPath => {
                 let (path_id, ids) = self.object_and_path()?;
                 params.insert("path_id".into(), json!(path_id));
@@ -785,6 +799,11 @@ impl StencilApp {
                 .map(|s| s.path.clone())
                 .collect())
         });
+        if note.is_none() && kind == EffectKind::Nesting && !self.selected_images.is_empty() {
+            note = Some(
+                "Placed images move on Apply; the blue lines preview shapes only.".to_string(),
+            );
+        }
         self.effect_preview = Some(EffectPreview {
             command,
             doc,
@@ -808,8 +827,14 @@ impl StencilApp {
                         self.status = format!("{title} applied");
                     }
                     Ok(stencilcraft_engine::Effect::ShapesNested { ids, algorithm }) => {
-                        let images = self.selected_images.len();
-                        self.set_selection(ids);
+                        // Images and shapes share the result: pick the shapes, then the images,
+                        // because a shape selection clears the image one.
+                        let (shapes, images): (Vec<u64>, Vec<u64>) = ids
+                            .into_iter()
+                            .partition(|id| self.engine.doc.get_image(*id).is_none());
+                        self.set_selection(shapes);
+                        self.selected_images = images;
+                        self.selected_image = self.selected_images.last().copied();
                         self.status = if algorithm != stencilcraft_engine::NestAlgorithm::Voxel
                             && params.get("algorithm").and_then(Value::as_str) == Some("voxel")
                         {
@@ -818,10 +843,6 @@ impl StencilApp {
                         } else {
                             format!("{title} applied")
                         };
-                        if images > 0 {
-                            self.status
-                                .push_str(&format!("; {images} placed image(s) were not moved"));
-                        }
                     }
                     Ok(_) => self.status = format!("{title} applied"),
                     Err(e) => {
@@ -1030,6 +1051,9 @@ mod tests {
                 }
                 Target::Shape | Target::Image => {
                     params.insert("id".into(), json!(1));
+                }
+                Target::Geometry => {
+                    params.insert("ids".into(), json!([1]));
                 }
                 Target::OnPath => {
                     params.insert("ids".into(), json!([1]));
