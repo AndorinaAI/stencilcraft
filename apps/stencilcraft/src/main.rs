@@ -58,6 +58,7 @@ mod build_flavor;
 mod bulk;
 mod click_draw;
 mod colour_panels;
+mod contributors;
 mod control;
 mod control_access;
 mod design_file_compatibility;
@@ -1834,6 +1835,8 @@ pub struct StencilApp {
     pub print_preview: Option<print_preview::PrintPreview>,
     /// File › Print was chosen; the next frame (which has the context) shows the preview.
     pub print_requested: bool,
+    /// Whether Help → About is showing project credits.
+    pub about_open: bool,
     /// Help-only file compatibility reference; never changes a device setting.
     pub design_file_reference: Option<design_file_compatibility::ReferenceVendor>,
     /// The panel shown last (Panel Mode › Multiple stacks the next one under it).
@@ -2215,6 +2218,7 @@ impl StencilApp {
             last_shown_panel: None,
             print_preview: None,
             print_requested: false,
+            about_open: false,
             design_file_reference: None,
             selection_name_draft: String::new(),
             mat_before_unload: None,
@@ -5178,9 +5182,8 @@ impl StencilApp {
                 self.design_file_reference =
                     Some(design_file_compatibility::ReferenceVendor::default());
             }
-            TopMenuAction::HelpManual
-            | TopMenuAction::HelpCheatsheet
-            | TopMenuAction::HelpAbout => {
+            TopMenuAction::HelpAbout => self.about_open = true,
+            TopMenuAction::HelpManual | TopMenuAction::HelpCheatsheet => {
                 self.status = "StencilCraft: clean-room Rust cut preparation".to_string();
             }
         }
@@ -8544,6 +8547,7 @@ impl eframe::App for StencilApp {
         content.app.operation_overlays(ui);
         content.app.new_document_dialog(ui);
         content.app.spelling_dialog(ui);
+        contributors::about(ui, &mut content.app.about_open);
         content.app.design_file_compatibility_dialog(ui);
         content.app.restore_defaults_dialog(ui);
         if std::mem::take(&mut content.app.print_requested) {
