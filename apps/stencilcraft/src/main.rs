@@ -2745,18 +2745,9 @@ impl StencilApp {
         };
         match loaded {
             Ok((doc, native)) => {
-                if !self.tab_for_new_document() {
+                if !self.install_opened_document(doc, native.then_some(path)) {
                     return;
                 }
-                self.engine = stencilcraft_engine::Engine::new(doc);
-                self.saved_document = self.engine.doc.clone();
-                self.set_selection([]);
-                self.selected_image = None;
-                self.reset_geo_state();
-                self.open_path = native.then(|| path.to_string());
-                self.view_initialized = false;
-                self.last_board = None;
-                self.kerf_preview_cache = None;
                 self.record_recent_file(path.to_string());
                 self.status = if native {
                     format!("opened {path}")
@@ -2766,6 +2757,28 @@ impl StencilApp {
             }
             Err(error) => self.status = format!("open: {error}"),
         }
+    }
+
+    /// Install a decoded document in the editor. Only hosts that can overwrite the source
+    /// supply a path: a browser file picker, like an imported file, only gives us contents.
+    fn install_opened_document(
+        &mut self,
+        doc: stencilcraft_doc::Document,
+        writable_path: Option<&str>,
+    ) -> bool {
+        if !self.tab_for_new_document() {
+            return false;
+        }
+        self.engine = stencilcraft_engine::Engine::new(doc);
+        self.saved_document = self.engine.doc.clone();
+        self.set_selection([]);
+        self.selected_image = None;
+        self.reset_geo_state();
+        self.open_path = writable_path.map(str::to_owned);
+        self.view_initialized = false;
+        self.last_board = None;
+        self.kerf_preview_cache = None;
+        true
     }
 
     pub fn update_kerf_preview_cache(&mut self, doc: &stencilcraft_doc::Document) -> bool {
@@ -9515,6 +9528,35 @@ mod tests {
             .to_string_lossy()
             .into_owned();
         assert_eq!(app.recent_files.first(), Some(&recent_path));
+    }
+
+    #[test]
+    fn opening_document_contents_keeps_existing_edits_without_claiming_a_path() {
+        let mut app = StencilApp::new(None);
+        app.run_command(Command::ShapeAddRect {
+            x: 1.0,
+            y: 2.0,
+            width: 10.0,
+            height: 20.0,
+        });
+        let existing_tab = app.tabs.active;
+        let edited = app.engine.doc.clone();
+        assert!(app.is_modified());
+
+        let encoded = include_str!("../../../examples/starter.stencilcraft");
+        let contents = stencilcraft_doc::Document::load_json(encoded).unwrap();
+        assert!(app.install_opened_document(contents.clone(), None));
+
+        assert_ne!(app.tabs.active, existing_tab);
+        assert_eq!(app.engine.doc, contents);
+        assert!(!app.is_modified());
+        assert!(app.open_path.is_none());
+        assert!(app.recent_files.is_empty());
+
+        app.switch_tab(existing_tab);
+        assert_eq!(app.engine.doc, edited);
+        assert!(app.is_modified());
+        assert!(app.engine.can_undo());
     }
 
     #[test]
