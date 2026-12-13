@@ -515,6 +515,51 @@ mod tests {
     }
 
     #[test]
+    fn discard_dialog_preserves_edits_on_cancel_and_closes_only_the_requested_tab() {
+        use egui_kittest::kittest::Queryable as _;
+
+        let mut app = StencilApp::new(None);
+        add_rect(&mut app);
+        let dirty = app.tabs.active;
+        assert!(app.open_blank_tab());
+        let other = app.tabs.active;
+        app.switch_tab(dirty);
+        let edited = app.engine.doc.clone();
+        app.request_close_tab(dirty);
+
+        let mut h = egui_kittest::Harness::builder()
+            .with_size([800.0, 600.0])
+            .with_context_setup(|ctx| {
+                crate::framework::install_headless(ctx).expect("install runtime");
+            })
+            .build_ui_state(|ui, app: &mut StencilApp| app.tab_strip(ui), app);
+        h.run_steps(6);
+        let label = if cfg!(target_arch = "wasm32") {
+            "This document has changes that may not be saved. Check your downloads before discarding, or cancel to download a copy."
+        } else {
+            "This document has changes that are not saved. Cancel to save it first."
+        };
+        h.get_by_label(label);
+        h.get_by_label("Cancel").click();
+        h.run_steps(6);
+        assert_eq!(h.state().tabs.pending_close, None);
+        assert_eq!(h.state().tabs.active, dirty);
+        assert_eq!(h.state().tabs.entries.len(), 2);
+        assert_eq!(h.state().engine.doc, edited);
+        assert!(h.state().engine.can_undo());
+
+        h.state_mut().request_close_tab(dirty);
+        h.run_steps(6);
+        h.get_by_label("Discard changes").click();
+        h.run_steps(6);
+        assert_eq!(h.state().tabs.pending_close, None);
+        assert_eq!(h.state().tabs.active, other);
+        assert_eq!(h.state().tabs.entries.len(), 1);
+        assert_eq!(h.state().tabs.entries[0].id, other);
+        assert!(!h.state().is_modified());
+    }
+
+    #[test]
     fn new_documents_count_up_their_untitled_names() {
         let mut app = StencilApp::new(None);
         assert_eq!(app.next_untitled(), "Untitled-1", "a blank tab is reused");
