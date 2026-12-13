@@ -53,8 +53,10 @@ Local test: `python3 -m http.server 8765` inside the folder, then open http://lo
 ## Preview scope
 
 The browser runs the same editor and document model as desktop. Open a `.stencilcraft`
-file or import SVG/SVGZ. Save and SVG export download a new copy, not an overwrite of
-the source file. Work stays in the browser; download your edits before closing the tab.
+file or import SVG/SVGZ. File → Download Document (Ctrl/Command+S) and SVG export
+request a new copy, not an overwrite of the source file. The browser does not confirm
+that the copy was written, so document downloads do not clear the unsaved-changes warning.
+Check your downloads before closing the document.
 This preview does not connect to a cutter. Desktop-only features such as the local design
 library, paper printing and the automation listener are not available.
 

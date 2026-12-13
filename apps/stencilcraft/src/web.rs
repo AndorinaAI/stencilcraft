@@ -32,6 +32,8 @@ pub(crate) fn action_available(action: Action) -> bool {
     !matches!(
         action,
         Action::OpenRecent(_)
+            | Action::SaveAsDoc
+            | Action::SaveCopyDoc
             | Action::ToggleHome
             | Action::ExportPrintCutSvg
             | Action::ExportDxf
@@ -196,7 +198,7 @@ impl StencilApp {
             self.web_pick(Read::Document);
         }
         if ctx.input_mut(|input| input.consume_key(Modifiers::COMMAND, Key::S)) {
-            self.web_save(true);
+            self.web_download_document(false);
         }
     }
 
@@ -301,8 +303,8 @@ impl StencilApp {
         }
     }
 
-    pub(crate) fn web_save(&mut self, update_save_point: bool) {
-        let suffix = if update_save_point { "" } else { " copy" };
+    pub(crate) fn web_download_document(&mut self, copy_suffix: bool) {
+        let suffix = if copy_suffix { " copy" } else { "" };
         let name = format!(
             "{}{suffix}.{}",
             self.doc_title,
@@ -315,12 +317,9 @@ impl StencilApp {
             .map_err(|error| error.to_string())
             .and_then(|text| download(&name, text.as_bytes()).map_err(label_error))
         {
-            Ok(()) => {
-                if update_save_point {
-                    self.saved_document = self.engine.doc.clone();
-                }
-                format!("requested download of {name}")
-            }
+            // Clicking the link does not acknowledge a write. The browser can block the
+            // download or the user can cancel it, so keep the close-tab discard protection.
+            Ok(()) => format!("Download requested: {name}. Check your downloads before closing."),
             Err(error) => error,
         };
     }
@@ -354,7 +353,7 @@ impl StencilApp {
     }
 
     pub fn save_copy_dialog(&mut self) {
-        self.web_save(false);
+        self.web_download_document(true);
     }
 
     pub fn save_selection_dialog(&mut self) {

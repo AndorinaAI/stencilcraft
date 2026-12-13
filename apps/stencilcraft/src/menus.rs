@@ -321,7 +321,16 @@ fn file(app: &StencilApp) -> Vec<MenuEntry<A>> {
         SEP,
         item("Close", A::CloseDoc).shortcut(kbd(CMD, Key::W)).into(),
         todo("Close All"),
-        item("Save", A::SaveDoc).shortcut(kbd(CMD, Key::S)).into(),
+        item(
+            if cfg!(target_arch = "wasm32") {
+                "Download Document…"
+            } else {
+                "Save"
+            },
+            A::SaveDoc,
+        )
+        .shortcut(kbd(CMD, Key::S))
+        .into(),
         item("Save As…", A::SaveAsDoc)
             .shortcut(kbd(cmd_shift(), Key::S))
             .into(),

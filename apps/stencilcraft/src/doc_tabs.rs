@@ -429,10 +429,12 @@ impl StencilApp {
                 FooterButton::new("Cancel", DialogRole::Cancel),
             ])
             .show(ui, |ui, _| {
-                let _ = craft_ui::display::Text::new(
-                    "This document has changes that are not saved. Cancel to save it first.",
-                )
-                .show(ui);
+                let message = if cfg!(target_arch = "wasm32") {
+                    "This document has changes that may not be saved. Check your downloads before discarding, or cancel to download a copy."
+                } else {
+                    "This document has changes that are not saved. Cancel to save it first."
+                };
+                let _ = craft_ui::display::Text::new(message).show(ui);
             });
         if shown.output.picked == Some(0) {
             self.tabs.pending_close = None;
