@@ -19,13 +19,15 @@ struct Upload {
     kind: Read,
     name: String,
     bytes: Vec<u8>,
-    tab: u64,
+    destination: (u64, u64),
 }
 
 #[derive(Default)]
 pub(crate) struct Files {
     pending: Option<Receiver<Result<Option<Upload>, String>>>,
     ctx: Option<eframe::egui::Context>,
+    /// Changes when a tab loads or creates a different document without changing its ID.
+    pub(crate) document_epoch: u64,
 }
 
 pub(crate) fn action_available(action: Action) -> bool {
@@ -99,7 +101,7 @@ async fn run() -> Result<(), JsValue> {
     Ok(())
 }
 
-async fn pick(kind: Read, tab: u64) -> Result<Option<Upload>, String> {
+async fn pick(kind: Read, destination: (u64, u64)) -> Result<Option<Upload>, String> {
     let dialog = rfd::AsyncFileDialog::new();
     let dialog = match kind {
         Read::Document => dialog.add_filter("StencilCraft", &[stencilcraft_doc::FORMAT_EXTENSION]),
@@ -131,7 +133,7 @@ async fn pick(kind: Read, tab: u64) -> Result<Option<Upload>, String> {
         kind,
         name: handle.file_name(),
         bytes: bytes.to_vec(),
-        tab,
+        destination,
     }))
 }
 
@@ -172,6 +174,10 @@ fn download(name: &str, bytes: &[u8]) -> Result<(), JsValue> {
 }
 
 impl StencilApp {
+    pub(crate) fn invalidate_web_imports(&mut self) {
+        self.web_files.document_epoch = self.web_files.document_epoch.wrapping_add(1);
+    }
+
     pub(crate) fn web_unavailable(&mut self) {
         self.status = "This action is not available in the browser preview.".to_owned();
     }
@@ -181,11 +187,11 @@ impl StencilApp {
             return;
         }
         let (send, receive) = channel();
-        let tab = self.tabs.active;
+        let destination = (self.tabs.active, self.web_files.document_epoch);
         let ctx = self.web_files.ctx.clone();
         self.web_files.pending = Some(receive);
         spawn_local(async move {
-            let _ = send.send(pick(kind, tab).await);
+            let _ = send.send(pick(kind, destination).await);
             if let Some(ctx) = ctx {
                 ctx.request_repaint();
             }
@@ -194,10 +200,16 @@ impl StencilApp {
 
     pub(crate) fn web_shortcuts(&mut self, ctx: &eframe::egui::Context) {
         use eframe::egui::{Key, Modifiers};
-        if ctx.input_mut(|input| input.consume_key(Modifiers::COMMAND, Key::O)) {
+        let merge = Modifiers {
+            shift: true,
+            ..Modifiers::COMMAND
+        };
+        if ctx.input_mut(|input| crate::consume_exact(input, merge, Key::O)) {
+            self.web_pick(Read::Svg);
+        } else if ctx.input_mut(|input| crate::consume_exact(input, Modifiers::COMMAND, Key::O)) {
             self.web_pick(Read::Document);
         }
-        if ctx.input_mut(|input| input.consume_key(Modifiers::COMMAND, Key::S)) {
+        if ctx.input_mut(|input| crate::consume_exact(input, Modifiers::COMMAND, Key::S)) {
             self.web_download_document(false);
         }
     }
@@ -215,7 +227,8 @@ impl StencilApp {
         self.web_files.pending = None;
         match upload {
             Ok(Some(upload)) => {
-                if !matches!(upload.kind, Read::Document) && upload.tab != self.tabs.active {
+                let destination = (self.tabs.active, self.web_files.document_epoch);
+                if !matches!(upload.kind, Read::Document) && upload.destination != destination {
                     self.status =
                         "Import cancelled because the active document changed.".to_owned();
                     return;

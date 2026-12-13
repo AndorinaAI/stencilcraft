@@ -2407,6 +2407,9 @@ impl StencilApp {
             .and_then(|storage| eframe::get_value(storage, "web_prefs"))
         {
             self.prefs = prefs;
+            if self.prefs.starter_mode {
+                self.workspace = starter_workspace();
+            }
         }
         if let Some(port) = self.control_port {
             let ctx = cc.egui_ctx.clone();
@@ -2796,6 +2799,8 @@ impl StencilApp {
             return false;
         }
         self.engine = stencilcraft_engine::Engine::new(doc);
+        #[cfg(target_arch = "wasm32")]
+        self.invalidate_web_imports();
         self.saved_document = self.engine.doc.clone();
         self.set_selection([]);
         self.selected_image = None;
@@ -4529,6 +4534,8 @@ impl StencilApp {
                 return;
             }
         }
+        #[cfg(target_arch = "wasm32")]
+        self.invalidate_web_imports();
         self.saved_document = self.engine.doc.clone();
         if choice.starter == new_doc::Starter::PrintMarks {
             self.prefs.print_cut_marks = true;

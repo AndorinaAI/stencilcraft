@@ -90,6 +90,7 @@ impl StencilApp {
         self.open_path.is_none()
             && self.engine.doc == self.saved_document
             && self.engine.doc.shapes().next().is_none()
+            && self.engine.doc.images.is_empty()
     }
 
     /// Whether the live document has unsaved changes.
