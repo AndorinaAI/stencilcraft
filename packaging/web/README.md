@@ -10,7 +10,13 @@ static site in `stencilcraft-web-<version>/`:
 | `stencilcraft-<hash>_bg.wasm` | The app, compress when serving |
 | `_headers` | Sample header rules for Netlify/Cloudflare Pages |
 
-There is no server-side code. Upload the folder's contents anywhere that serves static files.
+There is no server-side code. Serve the folder from a static host that supports the size of
+each unpacked asset. The preview ships one WebAssembly file. Check its size before uploading:
+[Cloudflare Pages](https://developers.cloudflare.com/pages/platform/limits/#file-size) and
+[Workers Static Assets](https://developers.cloudflare.com/workers/platform/limits/#static-assets)
+cap each asset at 25 MiB. If the Wasm file exceeds that limit, the ZIP's compressed size and
+the sample `_headers` file do not make it deployable there. For a local preview, use the
+loopback server below; no upload is needed.
 
 ## Any path works
 
