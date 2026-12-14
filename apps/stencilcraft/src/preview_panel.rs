@@ -16,6 +16,8 @@ const DEBOUNCE_SECONDS: f64 = 0.15;
 
 #[derive(Clone, PartialEq)]
 struct PreviewKey {
+    /// The engine instance: two documents can share a revision (both fresh ones are `0`).
+    instance: u64,
     revision: u64,
     settings: GcodeSettings,
 }
@@ -35,7 +37,7 @@ pub enum GcodePreviewState {
     Error(String),
 }
 
-/// The desktop's preview cache. It recomputes only when `(revision, settings)` changes and
+/// The desktop's preview cache. It recomputes only when `(instance, revision, settings)` changes and
 /// the debounce has elapsed, never once per frame.
 #[derive(Default)]
 pub struct GcodePreviewCache {
@@ -49,8 +51,16 @@ pub struct GcodePreviewCache {
 impl GcodePreviewCache {
     /// Note the document's current key and, when it is new, wait out the debounce before
     /// recomputing. `now` is egui's frame time in seconds.
-    pub fn refresh(&mut self, revision: u64, settings: &GcodeSettings, doc: &Document, now: f64) {
+    pub fn refresh(
+        &mut self,
+        instance: u64,
+        revision: u64,
+        settings: &GcodeSettings,
+        doc: &Document,
+        now: f64,
+    ) {
         let key = PreviewKey {
+            instance,
             revision,
             settings: settings.clone(),
         };
@@ -200,8 +210,13 @@ impl StencilApp {
 
     pub(crate) fn refresh_gcode_preview(&mut self, now: f64) {
         let settings = GcodeSettings::default();
-        self.gcode_preview_cache
-            .refresh(self.engine.revision(), &settings, &self.engine.doc, now);
+        self.gcode_preview_cache.refresh(
+            self.engine.instance_id(),
+            self.engine.revision(),
+            &settings,
+            &self.engine.doc,
+            now,
+        );
     }
 
     /// The emitted paths, matched to their document operation's colour, in millimetres.
@@ -335,24 +350,38 @@ mod tests {
         let doc = Document::default();
         let settings = GcodeSettings::default();
         let mut cache = GcodePreviewCache::default();
-        cache.refresh(1, &settings, &doc, 0.0);
+        cache.refresh(1, 1, &settings, &doc, 0.0);
         assert!(matches!(cache.state(), GcodePreviewState::Pending));
-        cache.refresh(1, &settings, &doc, 0.1);
+        cache.refresh(1, 1, &settings, &doc, 0.1);
         assert!(matches!(cache.state(), GcodePreviewState::Pending));
         assert_eq!(cache.computations, 0, "the debounce has not elapsed");
-        cache.refresh(1, &settings, &doc, 0.2);
+        cache.refresh(1, 1, &settings, &doc, 0.2);
         assert!(matches!(cache.state(), GcodePreviewState::Ready { .. }));
         assert_eq!(cache.computations, 1);
 
-        cache.refresh(1, &settings, &doc, 5.0);
+        cache.refresh(1, 1, &settings, &doc, 5.0);
         assert_eq!(cache.computations, 1, "the same key does not recompute");
 
-        cache.refresh(2, &settings, &doc, 5.0);
+        cache.refresh(1, 2, &settings, &doc, 5.0);
         assert!(matches!(cache.state(), GcodePreviewState::Pending));
         assert_eq!(cache.computations, 1);
-        cache.refresh(2, &settings, &doc, 5.2);
+        cache.refresh(1, 2, &settings, &doc, 5.2);
         assert!(matches!(cache.state(), GcodePreviewState::Ready { .. }));
         assert_eq!(cache.computations, 2, "the changed revision recomputes");
+    }
+
+    #[test]
+    fn cache_recomputes_when_another_document_has_the_same_revision() {
+        let settings = GcodeSettings::default();
+        let doc = laser_and_score();
+        let mut cache = GcodePreviewCache::default();
+        cache.refresh(1, 0, &settings, &doc, 0.0);
+        cache.refresh(1, 0, &settings, &doc, 0.2);
+        assert_eq!(cache.computations, 1);
+        cache.refresh(2, 0, &settings, &doc, 1.0);
+        assert!(cache.is_pending());
+        cache.refresh(2, 0, &settings, &doc, 1.2);
+        assert_eq!(cache.computations, 2);
     }
 
     #[test]
@@ -363,8 +392,8 @@ mod tests {
             ..GcodeSettings::default()
         };
         let mut cache = GcodePreviewCache::default();
-        cache.refresh(1, &settings, &doc, 0.0);
-        cache.refresh(1, &settings, &doc, 0.2);
+        cache.refresh(1, 1, &settings, &doc, 0.0);
+        cache.refresh(1, 1, &settings, &doc, 0.2);
         assert!(matches!(cache.state(), GcodePreviewState::Error(_)));
     }
 
@@ -377,8 +406,8 @@ mod tests {
         let doc = stencilcraft_doc::load_from(path).expect("starter document");
         let settings = GcodeSettings::default();
         let mut cache = GcodePreviewCache::default();
-        cache.refresh(0, &settings, &doc, 0.0);
-        cache.refresh(0, &settings, &doc, 0.2);
+        cache.refresh(1, 0, &settings, &doc, 0.0);
+        cache.refresh(1, 0, &settings, &doc, 0.2);
         let (_, preview) = cache.ready().expect("the starter document previews");
         let emitted = doc
             .operations
