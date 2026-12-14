@@ -2416,7 +2416,8 @@ impl StencilApp {
         self.engine = engine;
         self.retain_valid_selection();
         self.kerf_preview_cache = None;
-        self.gcode_preview_cache = Default::default();
+        // The G-code preview is keyed by engine instance and revision, so it follows a replaced
+        // or edited document by itself and a read-only request leaves it alone.
         if succeeded {
             if replaces {
                 self.set_selection([]);
@@ -8818,6 +8819,17 @@ mod tests {
         assert!(!control_reply_succeeded(
             r#"{"jsonrpc":"2.0","id":2,"result":{"isError":true}}"#
         ));
+    }
+
+    #[test]
+    fn a_read_only_control_request_keeps_the_gcode_preview() {
+        let mut app = StencilApp::new(None);
+        app.refresh_gcode_preview(0.0);
+        app.refresh_gcode_preview(1.0);
+        assert!(!app.gcode_preview_cache.is_pending());
+        let summary = r#"{"id":1,"method":"doc.summary"}"#;
+        let _ = app.handle_control_document_request(summary);
+        assert!(!app.gcode_preview_cache.is_pending());
     }
 
     #[test]
