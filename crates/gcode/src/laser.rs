@@ -90,7 +90,11 @@ impl<'a, 'w> ToolDriver<Process, Strategy, Block<'a>, Sink<'w>> for Laser {
             |message: String| DispatchError::Failed(GcodeError::Invalid(message).to_string());
 
         // Effective passes: operation value when above 1, else the export default; clamp above max.
-        let mut passes = op.settings.passes.max(settings.passes.max(1));
+        let mut passes = if op.settings.passes > 1 {
+            op.settings.passes
+        } else {
+            settings.passes.max(1)
+        };
         if passes > MAX_PASSES {
             sink.warnings.push(format!(
                 "operation {}: {passes} passes clamped to {MAX_PASSES}",

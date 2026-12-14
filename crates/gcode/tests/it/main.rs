@@ -376,6 +376,47 @@ fn driverless_operations_are_skipped_with_one_warning() -> Result<(), Box<dyn st
 }
 
 #[test]
+fn an_operation_pass_count_above_one_beats_the_export_default()
+-> Result<(), Box<dyn std::error::Error>> {
+    let mut doc = doc_with_layers();
+    let a = push_line(&mut doc, 0.0, 0.0, 10.0, 0.0);
+    let b = push_line(&mut doc, 0.0, 20.0, 10.0, 20.0);
+    let cut = with_settings(
+        1,
+        "cut",
+        OperationKind::Cut,
+        vec![a],
+        OperationSettings {
+            power: 80.0,
+            passes: 2,
+            ..OperationSettings::default()
+        },
+    );
+    doc.operations.push(cut);
+    doc.operations.push(with_settings(
+        2,
+        "engrave",
+        OperationKind::Engrave,
+        vec![b],
+        OperationSettings {
+            power: 20.0,
+            passes: 1,
+            ..OperationSettings::default()
+        },
+    ));
+    let settings = GcodeSettings {
+        passes: 3,
+        ..GcodeSettings::default()
+    };
+    let report = export_report(&doc, &settings)?;
+    let cut = operation_block(&report.text, "cut").ok_or("missing cut block")?;
+    let engrave = operation_block(&report.text, "engrave").ok_or("missing engrave block")?;
+    assert_eq!(cut.matches("G1 X10.0000 Y0.0000").count(), 2, "{cut}");
+    assert_eq!(engrave.matches("G1 X10.0000 Y20.0000").count(), 3, "{engrave}");
+    Ok(())
+}
+
+#[test]
 fn passes_above_max_clamp_and_tiny_speed_errors() -> Result<(), Box<dyn std::error::Error>> {
     let mut doc = doc_with_layers();
     let a = push_line(&mut doc, 0.0, 0.0, 10.0, 0.0);
