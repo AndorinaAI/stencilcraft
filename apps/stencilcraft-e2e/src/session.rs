@@ -42,6 +42,34 @@ fn lavapipe() -> Option<PathBuf> {
     .find(|p| p.is_file())
 }
 
+/// Why the app's `doc.summary` is not that of the document file `text` (its JSON), if it is not:
+/// the board and the layer and operation counts must agree.
+fn document_not_loaded(text: &str, summary: &Value) -> Option<String> {
+    let file: Value = match serde_json::from_str(text) {
+        Ok(file) => file,
+        Err(e) => return Some(format!("not a JSON document: {e}")),
+    };
+    let len = |v: &Value, key: &str| v[key].as_array().map(Vec::len);
+    let board = |w: &Value, h: &Value| [w.as_f64(), h.as_f64()];
+    let expected = board(&file["board"]["width_mm"], &file["board"]["height_mm"]);
+    let shown = board(&summary["board"][0], &summary["board"][1]);
+    if expected != shown {
+        return Some(format!(
+            "board {shown:?} on screen, {expected:?} in the file"
+        ));
+    }
+    for key in ["layers", "operations"] {
+        let shown = summary[key].as_u64();
+        if shown != len(&file, key).map(|n| n as u64) {
+            return Some(format!(
+                "{key}: {shown:?} on screen, {:?} in the file",
+                len(&file, key)
+            ));
+        }
+    }
+    None
+}
+
 impl Session {
     /// Starts Weston (private runtime dir and socket, so the user's session is never touched), then the
     /// app at `app_bin` on it, opening `file`, and waits until the control port answers.
@@ -135,13 +163,23 @@ impl Session {
             .map_err(|e| fail(format!("{}: {e}", app_bin.display())))?;
         session.port = port;
         let deadline = Instant::now() + Duration::from_secs(90);
-        while session.call("doc.summary", json!({})).is_err() {
+        let summary = loop {
+            if let Ok(summary) = session.call("doc.summary", json!({})) {
+                break summary;
+            }
             if Instant::now() > deadline {
                 return Err(fail(
                     "the app did not answer on its control port in 90 s".into(),
                 ));
             }
             std::thread::sleep(Duration::from_millis(300));
+        };
+        // The app keeps its default document when the named one cannot be opened: any reply would
+        // do for readiness, so check that the document on screen is the one the scenario names.
+        let text =
+            std::fs::read_to_string(file).map_err(|e| fail(format!("{}: {e}", file.display())))?;
+        if let Some(why) = document_not_loaded(&text, &summary) {
+            return Err(fail(format!("{} did not load: {why}", file.display())));
         }
         // A first screenshot makes the window draw complete frames (shaders, textures) before any input.
         let _ = session.screenshot(&session.dir.join("warmup.png"));
@@ -235,5 +273,27 @@ impl Drop for Session {
         let _ = self.weston.kill();
         let _ = self.weston.wait();
         let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const FILE: &str =
+        r#"{"board":{"width_mm":100.0,"height_mm":150.0},"layers":[{},{}],"operations":[{}]}"#;
+
+    #[test]
+    fn the_summary_of_the_named_document_is_accepted() {
+        let summary = json!({"board": [100.0, 150.0], "layers": 2, "operations": 1});
+        assert_eq!(document_not_loaded(FILE, &summary), None);
+    }
+
+    #[test]
+    fn the_default_document_is_not_the_named_one() {
+        let summary = json!({"board": [300.0, 200.0], "layers": 1, "operations": 0});
+        assert!(document_not_loaded(FILE, &summary).is_some());
+        let same_board = json!({"board": [100.0, 150.0], "layers": 1, "operations": 1});
+        assert!(document_not_loaded(FILE, &same_board).is_some());
     }
 }
