@@ -603,6 +603,12 @@ pub fn extraction_status(found: &operations::Extraction) -> String {
     if found.ids_exhausted {
         parts.push("no profile id is left for more".to_string());
     }
+    if found.library_full {
+        parts.push(format!(
+            "the library is full ({} profiles): the rest were not extracted",
+            operations::MAX_SAVED_PROFILES
+        ));
+    }
     parts.join("; ")
 }
 
@@ -761,11 +767,13 @@ pub(crate) mod tests {
             created_definitions: 1,
             skipped_non_finite: 1,
             ids_exhausted: true,
+            library_full: true,
         });
         assert!(status.contains("extracted 2 profile(s)"));
         assert!(status.contains("1 new definition(s)"));
         assert!(status.contains("1 reused definition(s)"));
         assert!(status.contains("non-finite"));
         assert!(status.contains("no profile id is left"));
+        assert!(status.contains("library is full"));
     }
 }

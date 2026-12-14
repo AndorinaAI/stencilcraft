@@ -690,6 +690,8 @@ pub struct Extraction {
     pub skipped_non_finite: usize,
     /// Extraction stopped early because no profile id was left to hand out.
     pub ids_exhausted: bool,
+    /// Extraction stopped early because the library holds [`MAX_SAVED_PROFILES`] profiles.
+    pub library_full: bool,
 }
 
 /// Extract a profile from every operation whose definition+settings are not
@@ -721,6 +723,10 @@ pub fn extract_profiles(
             {
                 continue;
             }
+            if profiles.items.len() >= MAX_SAVED_PROFILES {
+                report.library_full = true;
+                return report;
+            }
             let Some(id) = next_profile_id(&profiles.items) else {
                 report.ids_exhausted = true;
                 return report;
@@ -737,6 +743,10 @@ pub fn extract_profiles(
             report.added += 1;
             report.reused_definitions += 1;
         } else {
+            if profiles.items.len() >= MAX_SAVED_PROFILES {
+                report.library_full = true;
+                return report;
+            }
             let Some(id) = next_profile_id(&profiles.items) else {
                 report.ids_exhausted = true;
                 return report;
@@ -1094,6 +1104,29 @@ mod tests {
         assert_eq!(definitions.len(), 2);
         assert_eq!(profiles[0].definition, profiles[1].definition);
         assert_ne!(profiles[0].definition, profiles[2].definition);
+    }
+
+    #[test]
+    fn extraction_stops_at_the_saved_profile_limit() {
+        let mut definitions = Lenient::default();
+        let mut profiles = Lenient::default();
+        for id in 1..MAX_SAVED_PROFILES as u64 {
+            profiles.push(profile(id, &format!("P{id}"), OperationKind::Cut));
+        }
+        let ops = [
+            operation(1, "Fits", OperationKind::Cut, 10.0),
+            operation(2, "Extra cut", OperationKind::Cut, 20.0),
+            operation(3, "Extra engrave", OperationKind::Engrave, 30.0),
+        ];
+        let report = extract_profiles(&mut profiles, &mut definitions, &ops);
+        assert_eq!(report.added, 1);
+        assert!(report.library_full);
+        assert_eq!(profiles.len(), MAX_SAVED_PROFILES);
+        assert!(
+            definitions.iter().all(|d| d.process == Process::Laser),
+            "no definition is created for an operation that cannot be kept"
+        );
+        assert_eq!(definitions.len(), 1);
     }
 
     #[test]
