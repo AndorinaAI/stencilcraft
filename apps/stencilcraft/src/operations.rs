@@ -276,7 +276,7 @@ fn definitions_need_rekey(definitions: &[Definition]) -> bool {
     let mut seen = std::collections::BTreeSet::new();
     definitions
         .iter()
-        .any(|d| d.id == 0 || d.id == u64::MAX || !seen.insert(d.id))
+        .any(|d| d.id == 0 || d.id > MAX_PROFILE_ID || !seen.insert(d.id))
 }
 
 /// Re-keys every definition from 1 in file order and remaps profile references,
@@ -320,7 +320,7 @@ fn ensure_definition_inner(
         .map(|d| d.id)
         .max()
         .and_then(|max| max.checked_add(1))
-        .filter(|id| *id != 0 && *id != u64::MAX);
+        .filter(|id| *id != 0 && *id <= MAX_PROFILE_ID);
     let id = match next {
         Some(id) if !definitions_need_rekey(&definitions.items) => id,
         _ => {
@@ -1052,6 +1052,31 @@ mod tests {
         assert_eq!(profiles[0].definition, 1);
         assert_eq!(profiles[1].definition, 2);
         assert_eq!(id, 3);
+    }
+
+    #[test]
+    fn ensure_definition_rekeys_before_an_id_leaves_the_storage_range() {
+        let mut definitions = Lenient::default();
+        definitions.push(definition(i64::MAX as u64, Process::Laser, Strategy::Line));
+        let mut profiles = Lenient::default();
+        let mut a = profile(1, "A", OperationKind::Cut);
+        a.definition = i64::MAX as u64;
+        profiles.push(a);
+
+        let id = ensure_definition(
+            &mut definitions,
+            &mut profiles,
+            Process::Laser,
+            Strategy::Fill,
+        );
+
+        assert!(
+            definitions
+                .iter()
+                .all(|d| d.id != 0 && d.id <= i64::MAX as u64)
+        );
+        assert!(id <= i64::MAX as u64);
+        assert_eq!(profiles[0].definition, 1);
     }
 
     #[test]
