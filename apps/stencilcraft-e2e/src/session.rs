@@ -49,7 +49,11 @@ fn document_not_loaded(text: &str, summary: &Value) -> Option<String> {
         Ok(file) => file,
         Err(e) => return Some(format!("not a JSON document: {e}")),
     };
-    let len = |v: &Value, key: &str| v[key].as_array().map(Vec::len);
+    // The native format omits an empty `operations` vector; a present field must still be an array.
+    let len = |v: &Value, key: &str| match v.get(key) {
+        None if key == "operations" => Some(0),
+        field => field.and_then(Value::as_array).map(Vec::len),
+    };
     let board = |w: &Value, h: &Value| [w.as_f64(), h.as_f64()];
     let expected = board(&file["board"]["width_mm"], &file["board"]["height_mm"]);
     let shown = board(&summary["board"][0], &summary["board"][1]);
@@ -311,6 +315,17 @@ mod tests {
     fn the_summary_of_the_named_document_is_accepted() {
         let summary = json!({"board": [100.0, 150.0], "layers": 2, "operations": 1});
         assert_eq!(document_not_loaded(FILE, &summary), None);
+    }
+
+    #[test]
+    fn an_omitted_operations_vector_is_an_empty_one() {
+        let file = r#"{"board": {"width_mm": 100.0, "height_mm": 150.0}, "layers": [{}, {}]}"#;
+        let empty = json!({"board": [100.0, 150.0], "layers": 2, "operations": 0});
+        assert_eq!(document_not_loaded(file, &empty), None);
+        let one = json!({"board": [100.0, 150.0], "layers": 2, "operations": 1});
+        assert!(document_not_loaded(file, &one).is_some());
+        let malformed = r#"{"board": {"width_mm": 100.0, "height_mm": 150.0}, "layers": [{}, {}], "operations": 3}"#;
+        assert!(document_not_loaded(malformed, &empty).is_some());
     }
 
     #[cfg(unix)]
