@@ -343,6 +343,9 @@ pub enum PanelMode {
 impl Settings for UserPrefs {
     const APP_ID: &'static str = "stencilcraft";
     const SCHEMA_VERSION: u32 = 1;
+    // The names the Windows portable zip ships, so `Location::Auto` keeps settings beside the exe.
+    const PORTABLE_MARKERS: &'static [&'static str] = &[profile::PORTABLE_MARKER];
+    const PORTABLE_DIR: &'static str = profile::PORTABLE_DATA_DIR;
 }
 
 /// An arrow key pressed alone or with Shift: unit direction `(dx, dy)` in screen axes and whether
