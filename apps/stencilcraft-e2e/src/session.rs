@@ -70,6 +70,29 @@ fn document_not_loaded(text: &str, summary: &Value) -> Option<String> {
     None
 }
 
+/// Whether a `--version` line is a nightly build's (`StencilCraft <v> (nightly-v1)`).
+fn is_nightly_version_line(line: &str) -> bool {
+    line.contains("(nightly-v1)")
+}
+
+/// A nightly build refuses `--control` and `STENCILCRAFT_CONFIG_DIR`, and the runner needs both,
+/// so it is refused up front with a clear message instead of a control port that never answers.
+fn refuse_nightly(app_bin: &Path) -> Result<(), Unavailable> {
+    let out = Command::new(app_bin)
+        .arg("--version")
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .map_err(|e| Unavailable::Failed(format!("{}: {e}", app_bin.display())))?;
+    if is_nightly_version_line(&String::from_utf8_lossy(&out.stdout)) {
+        return Err(Unavailable::Failed(format!(
+            "{} is a nightly build, which has no control port: run the gate against a stable build",
+            app_bin.display()
+        )));
+    }
+    Ok(())
+}
+
 impl Session {
     /// Starts Weston (private runtime dir and socket, so the user's session is never touched), then the
     /// app at `app_bin` on it, opening `file`, and waits until the control port answers.
@@ -84,6 +107,7 @@ impl Session {
                 app_bin.display()
             )));
         }
+        refuse_nightly(app_bin)?;
         let dir = std::env::temp_dir().join(format!(
             "stencilcraft-e2e-{}-{}",
             std::process::id(),
@@ -287,6 +311,35 @@ mod tests {
     fn the_summary_of_the_named_document_is_accepted() {
         let summary = json!({"board": [100.0, 150.0], "layers": 2, "operations": 1});
         assert_eq!(document_not_loaded(FILE, &summary), None);
+    }
+
+    #[cfg(unix)]
+    fn fake_app(name: &str, version: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let bin = dir.join("app");
+        std::fs::write(&bin, format!("#!/bin/sh\necho '{version}'\n")).unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        bin
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_nightly_binary_is_refused_before_launch() {
+        let nightly = fake_app("e2e-nightly", "StencilCraft 0.1.0 (nightly-v1)");
+        let Err(Unavailable::Failed(message)) = refuse_nightly(&nightly) else {
+            panic!("a nightly build must be refused");
+        };
+        assert!(message.contains("nightly"), "{message}");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_stable_binary_is_not_refused() {
+        let stable = fake_app("e2e-stable", "StencilCraft 0.1.0");
+        assert!(refuse_nightly(&stable).is_ok());
+        assert!(!is_nightly_version_line("StencilCraft 0.1.0"));
     }
 
     #[test]
