@@ -109,6 +109,18 @@ fn rejects_arcs_modes_and_bad_numbers() {
 }
 
 #[test]
+fn a_later_g_word_cannot_hide_an_unsupported_one() {
+    assert!(matches!(
+        parse("; operation cut (cut)\nG91 G1 X10 Y0\n"),
+        Err(PreviewError::UnsupportedMode { line: 2, .. })
+    ));
+    assert!(matches!(
+        parse("; operation cut (cut)\nG2 G17 X10 Y0\n"),
+        Err(PreviewError::UnsupportedArc { line: 2 })
+    ));
+}
+
+#[test]
 fn ignores_unknown_commands() -> Result<(), Box<dyn std::error::Error>> {
     let preview = parse("; operation cut (cut)\nG4 P0\nM8\nG0 X1 Y1\nG1 X2 Y2\n")?;
     assert_eq!(preview.operations.len(), 1);

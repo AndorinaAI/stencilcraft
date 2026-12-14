@@ -256,7 +256,18 @@ impl State {
         for token in code.split_whitespace() {
             let upper = token.to_ascii_uppercase();
             if let Some(rest) = upper.strip_prefix('G') {
-                g = Some(parse_code(rest, line, token)?);
+                let code = parse_code(rest, line, token)?;
+                match code {
+                    2 | 3 => return Err(PreviewError::UnsupportedArc { line }),
+                    20 | 91 => {
+                        return Err(PreviewError::UnsupportedMode {
+                            line,
+                            mode: format!("G{code}"),
+                        });
+                    }
+                    _ => {}
+                }
+                g = Some(code);
             } else if let Some(rest) = upper.strip_prefix('M') {
                 m = Some(parse_code(rest, line, token)?);
             } else if let Some(rest) = upper.strip_prefix('X') {
@@ -279,14 +290,6 @@ impl State {
                     };
                 }
                 1 => self.cut(x, y, line)?,
-                2 | 3 => return Err(PreviewError::UnsupportedArc { line }),
-                20 | 91 => {
-                    return Err(PreviewError::UnsupportedMode {
-                        line,
-                        mode: format!("G{g}"),
-                    });
-                }
-                17 | 21 | 90 => {}
                 _ => {}
             }
         }
