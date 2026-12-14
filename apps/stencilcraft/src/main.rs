@@ -249,6 +249,16 @@ pub struct UserPrefs {
 /// The current profile-model version (OUT-07: profiles carry definition ids).
 const PROFILE_MODEL_VERSION: u32 = 2;
 
+/// Brings the saved profiles and definitions up to date at startup. The registry and the
+/// references are validated every time, not only when the stored version is old: the pass
+/// changes nothing for valid data, and a current-version file can still hold a profile that
+/// points at another kind's definition.
+fn upgrade_profiles(prefs: &mut UserPrefs) -> operations::Migration {
+    let migration = operations::migrate_profiles(&mut prefs.definitions, &mut prefs.profiles);
+    prefs.profiles_version = PROFILE_MODEL_VERSION;
+    migration
+}
+
 /// The seed library: one definition per base profile and the profiles using it.
 fn default_profiles() -> (
     operations::Lenient<operations::Definition>,
@@ -2469,14 +2479,7 @@ impl StencilApp {
             };
             let (mut store, _report) = SettingsStore::<UserPrefs>::open(location);
             self.prefs = store.get().clone();
-            let mut migration = operations::Migration::default();
-            if self.prefs.profiles_version < PROFILE_MODEL_VERSION {
-                migration = operations::migrate_profiles(
-                    &mut self.prefs.definitions,
-                    &mut self.prefs.profiles,
-                );
-                self.prefs.profiles_version = PROFILE_MODEL_VERSION;
-            }
+            let migration = upgrade_profiles(&mut self.prefs);
             operations::enforce_raw_cap(&mut self.prefs.definitions, &mut self.prefs.profiles);
             if migration.changed() {
                 let p = self.prefs.clone();
@@ -12880,6 +12883,42 @@ profiles = [
         let second = crate::operations::migrate_profiles(&mut definitions, &mut profiles);
         assert!(!second.changed(), "a second migration changes nothing");
         assert_eq!((definitions, profiles), before);
+    }
+
+    #[test]
+    fn a_current_version_profile_with_another_kinds_definition_is_repaired() {
+        use crate::operations::Definition;
+        use stencilcraft_doc::{Process, Strategy};
+        let mut prefs = UserPrefs {
+            definitions: Default::default(),
+            profiles: Default::default(),
+            ..Default::default()
+        };
+        prefs.definitions.push(Definition {
+            id: 1,
+            process: Process::Laser,
+            strategy: Strategy::Fill,
+        });
+        let mut cut = crate::operations::Profile::new(
+            1,
+            1,
+            "Cut",
+            stencilcraft_doc::OperationKind::Cut,
+            "#111111",
+        );
+        cut.definition = 1;
+        prefs.profiles.push(cut);
+        prefs.profiles_version = PROFILE_MODEL_VERSION;
+
+        let migration = upgrade_profiles(&mut prefs);
+
+        assert!(migration.changed());
+        let definition = prefs.profiles[0].definition;
+        let found = prefs.definitions.iter().find(|d| d.id == definition);
+        assert_eq!(
+            found.and_then(|d| crate::operations::kind_for(d.process, d.strategy)),
+            Some(stencilcraft_doc::OperationKind::Cut)
+        );
     }
 
     #[test]
