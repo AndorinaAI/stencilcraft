@@ -407,7 +407,7 @@ fn an_operation_pass_count_above_one_beats_the_export_default()
 -> Result<(), Box<dyn std::error::Error>> {
     let mut doc = doc_with_layers();
     let a = push_line(&mut doc, 0.0, 0.0, 10.0, 0.0);
-    let b = push_line(&mut doc, 0.0, 20.0, 10.0, 20.0);
+    let b = push_band(&mut doc, 0.0, 20.0, 10.0);
     let cut = with_settings(
         1,
         "cut",
@@ -440,7 +440,7 @@ fn an_operation_pass_count_above_one_beats_the_export_default()
     let engrave = operation_block(&report.text, "engrave").ok_or("missing engrave block")?;
     assert_eq!(cut.matches("G1 X10.0000 Y0.0000").count(), 2, "{cut}");
     assert_eq!(
-        engrave.matches("G1 X10.0000 Y20.0000").count(),
+        engrave.matches("G1 X10.0000 Y20.0500").count(),
         3,
         "{engrave}"
     );
