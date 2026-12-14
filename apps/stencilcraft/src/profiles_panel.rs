@@ -334,9 +334,12 @@ impl StencilApp {
                     .map(|profile| profile.name.clone())
                     .unwrap_or_default();
                 self.save_prefs();
-                format!("created profile {name}")
+                crate::i18n::fill("created profile {name}", &[("name", &name)])
             }
-            Err(error) => format!("could not create profile: {error}"),
+            Err(error) => crate::i18n::fill(
+                "could not create profile: {error}",
+                &[("error", &error.to_string())],
+            ),
         }
     }
 
@@ -676,6 +679,27 @@ pub(crate) mod tests {
             "In use keeps its length"
         );
         assert_eq!(app.prefs.profiles[profiles_before].definition, definition);
+    }
+
+    #[test]
+    fn the_creation_status_keeps_the_profile_name_and_error_text_unchanged() {
+        let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx).unwrap();
+        let mut app = StencilApp::new(None);
+        let status =
+            app.create_profile_from_choice(operations::DefinitionChoice::Existing(u64::MAX));
+        assert_eq!(
+            status,
+            format!(
+                "could not create profile: {}",
+                operations::NewProfileError::UnknownDefinition
+            )
+        );
+        let definition = app.prefs.definitions.first().map(|d| d.id).expect("seeded");
+        let status =
+            app.create_profile_from_choice(operations::DefinitionChoice::Existing(definition));
+        let name = app.prefs.profiles.last().map(|p| p.name.clone()).unwrap();
+        assert_eq!(status, format!("created profile {name}"));
     }
 
     #[test]
