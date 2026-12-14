@@ -90,19 +90,7 @@ impl StencilApp {
                                 &self.detached_ops,
                             );
                             let color = operations::profile_color(profile);
-                            let summary = match self
-                                .prefs
-                                .definitions
-                                .iter()
-                                .find(|definition| definition.id == profile.definition)
-                            {
-                                Some(definition) => format!(
-                                    "{} · {}",
-                                    operations::definition_label(definition),
-                                    profile.summary()
-                                ),
-                                None => format!("needs review · {}", profile.summary()),
-                            };
+                            let summary = profile_row_summary(profile, &self.prefs.definitions);
                             ui.horizontal(|ui| {
                                 let linked_label = if count == 0 {
                                     format!("No operations linked to Profile {name}")
@@ -629,6 +617,23 @@ pub fn extraction_status(found: &operations::Extraction) -> String {
     parts.join("; ")
 }
 
+/// The line under a profile's name: its definition and settings. A physical profile whose
+/// definition is missing is flagged for review; a Guide has no definition by design.
+fn profile_row_summary(
+    profile: &operations::Profile,
+    definitions: &[operations::Definition],
+) -> String {
+    match definitions.iter().find(|d| d.id == profile.definition) {
+        Some(definition) => format!(
+            "{} · {}",
+            operations::definition_label(definition),
+            profile.summary()
+        ),
+        None if operations::pair_for_kind(profile.kind).is_none() => profile.summary(),
+        None => format!("needs review · {}", profile.summary()),
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -779,6 +784,15 @@ pub(crate) mod tests {
         assert_eq!(profiles[0].definition, 0);
         assert_ne!(profiles[0].id, 0);
         assert!(definitions.is_empty());
+    }
+
+    #[test]
+    fn a_guide_profile_is_not_flagged_for_review() {
+        let guide = imported("Guide", stencilcraft_doc::OperationKind::Guide, 10.0);
+        let summary = profile_row_summary(&guide, &[]);
+        assert!(!summary.contains("needs review"), "{summary}");
+        let cut = imported("Cut", stencilcraft_doc::OperationKind::Cut, 10.0);
+        assert!(profile_row_summary(&cut, &[]).starts_with("needs review"));
     }
 
     #[test]
