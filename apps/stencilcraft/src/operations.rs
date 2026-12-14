@@ -665,8 +665,9 @@ pub fn profile_key(kind: OperationKind, settings: &stencilcraft_doc::OperationSe
 /// The largest profile id: profiles are stored in TOML, whose integers are signed 64-bit.
 const MAX_PROFILE_ID: u64 = i64::MAX as u64;
 
-/// The next free profile id after the highest in `profiles`, or `None` when the id space
-/// is used up. Id 0 is reserved and never handed out.
+/// The next free profile id after the highest in `profiles`. When the highest id has reached
+/// the storable limit, the lowest unused id is handed out instead. `None` only when every id
+/// is taken. Id 0 is reserved and never handed out.
 pub fn next_profile_id(profiles: &[Profile]) -> Option<u64> {
     let next = profiles
         .iter()
@@ -674,7 +675,11 @@ pub fn next_profile_id(profiles: &[Profile]) -> Option<u64> {
         .max()
         .unwrap_or(0)
         .checked_add(1)?;
-    (next <= MAX_PROFILE_ID).then_some(next)
+    if next <= MAX_PROFILE_ID {
+        return Some(next);
+    }
+    let used: std::collections::BTreeSet<u64> = profiles.iter().map(|p| p.id).collect();
+    (1..=profiles.len() as u64 + 1).find(|id| !used.contains(id))
 }
 
 /// What [`extract_profiles`] did.
@@ -1127,6 +1132,17 @@ mod tests {
             "no definition is created for an operation that cannot be kept"
         );
         assert_eq!(definitions.len(), 1);
+    }
+
+    #[test]
+    fn the_next_profile_id_is_found_below_a_maxed_out_highest_id() {
+        let profiles = [
+            profile(i64::MAX as u64, "Max", OperationKind::Cut),
+            profile(1, "One", OperationKind::Cut),
+            profile(3, "Three", OperationKind::Cut),
+        ];
+        assert_eq!(next_profile_id(&profiles), Some(2));
+        assert_eq!(next_profile_id(&profiles[1..]), Some(4));
     }
 
     #[test]
