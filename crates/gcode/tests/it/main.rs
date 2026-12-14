@@ -412,7 +412,11 @@ fn an_operation_pass_count_above_one_beats_the_export_default()
     let cut = operation_block(&report.text, "cut").ok_or("missing cut block")?;
     let engrave = operation_block(&report.text, "engrave").ok_or("missing engrave block")?;
     assert_eq!(cut.matches("G1 X10.0000 Y0.0000").count(), 2, "{cut}");
-    assert_eq!(engrave.matches("G1 X10.0000 Y20.0000").count(), 3, "{engrave}");
+    assert_eq!(
+        engrave.matches("G1 X10.0000 Y20.0000").count(),
+        3,
+        "{engrave}"
+    );
     Ok(())
 }
 
