@@ -376,12 +376,18 @@ fn split_comment(line: &str) -> (&str, Option<&str>) {
 }
 
 fn split_header(rest: &str) -> (String, String, Option<String>) {
+    // A plain header ends in the `(kind)` group, and a kind is one bare word. Anything else that
+    // contains `) skipped: ` is the skip header; the same words inside an operation name stay name.
+    let plain = rest.ends_with(')')
+        && rest
+            .rfind(" (")
+            .is_some_and(|i| !rest[i + 2..].contains([' ', ':']));
     let (body, skip) = match rest.rfind(") skipped: ") {
-        Some(index) => (
+        Some(index) if !plain => (
             &rest[..=index],
             Some(rest[index + ") skipped: ".len()..].to_string()),
         ),
-        None => (rest, None),
+        _ => (rest, None),
     };
     let (name, kind) = match body.rfind(" (") {
         Some(index) if body.ends_with(')') => (&body[..index], &body[index + 2..body.len() - 1]),

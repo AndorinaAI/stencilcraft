@@ -121,6 +121,30 @@ fn a_later_g_word_cannot_hide_an_unsupported_one() {
 }
 
 #[test]
+fn operation_names_are_not_read_as_skip_suffixes() -> Result<(), Box<dyn std::error::Error>> {
+    let text = "\
+; operation part (old) skipped: draft (cut)
+; 500 power, 1 passes
+G0 X0 Y0
+G1 X10 Y0
+; operation score (score)
+; operation score (score) skipped: no tool assigned
+";
+    let preview = parse(text)?;
+    assert_eq!(preview.operations.len(), 2);
+    let first = &preview.operations[0];
+    assert_eq!(first.name, "part (old) skipped: draft");
+    assert_eq!(first.kind, "cut");
+    assert_eq!(first.status, PreviewStatus::Emitted);
+    assert_eq!(first.paths.len(), 1);
+    assert_eq!(
+        preview.operations[1].status,
+        PreviewStatus::Skipped("no tool assigned".to_string())
+    );
+    Ok(())
+}
+
+#[test]
 fn ignores_unknown_commands() -> Result<(), Box<dyn std::error::Error>> {
     let preview = parse("; operation cut (cut)\nG4 P0\nM8\nG0 X1 Y1\nG1 X2 Y2\n")?;
     assert_eq!(preview.operations.len(), 1);
