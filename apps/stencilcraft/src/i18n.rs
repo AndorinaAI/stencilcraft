@@ -209,6 +209,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn embedded_slovak_matches_display_language_tags() {
+        if CRAFT_I18N.is_empty() {
+            return;
+        }
+        for tag in ["sk", "sk-SK", "sk_SK.UTF-8"] {
+            let lang = resolve(tag);
+            assert_eq!(code(lang), "sk");
+            assert_eq!(shared().name(lang), "Slovenčina");
+            assert_eq!(shared().t(lang, "Save"), "Uložiť");
+        }
+    }
+
+    #[test]
     fn normalizes_legacy_iso_tags() {
         assert_eq!(normalize_legacy_tag("iw").as_ref(), "he");
         assert_eq!(normalize_legacy_tag("IW-IL").as_ref(), "he-IL");
