@@ -89,6 +89,21 @@ pub(crate) fn colour_picker_body(
     (clear, close)
 }
 
+/// Record an explicit Engrave strategy and seed its settings block, so a Fill or Raster
+/// choice exports sweep or raster output instead of the legacy trace fallback.
+fn choose_strategy(
+    settings: &mut stencilcraft_doc::OperationSettings,
+    strategy: stencilcraft_doc::Strategy,
+) {
+    settings.strategy = Some(strategy);
+    if strategy == stencilcraft_doc::Strategy::Raster && settings.raster.is_none() {
+        settings.raster = Some(Default::default());
+    }
+    if strategy == stencilcraft_doc::Strategy::Fill && settings.fill.is_none() {
+        settings.fill = Some(Default::default());
+    }
+}
+
 impl StencilApp {
     /// The operation-tag overflow menu on a geometry row: remove membership,
     /// toggle visibility, select members (D-09).
@@ -310,15 +325,7 @@ impl StencilApp {
                     let before = strategy;
                     let _ = Select::new("Strategy", Bind::bound(&mut strategy), &entries).show(ui);
                     if strategy != before {
-                        settings.strategy = Some(strategy);
-                        if strategy == stencilcraft_doc::Strategy::Raster
-                            && settings.raster.is_none()
-                        {
-                            settings.raster = Some(Default::default());
-                        }
-                        if strategy == stencilcraft_doc::Strategy::Fill && settings.fill.is_none() {
-                            settings.fill = Some(Default::default());
-                        }
+                        choose_strategy(&mut settings, strategy);
                     }
                 }
                 if let Some((_, message)) = &pending {
@@ -656,4 +663,38 @@ pub(crate) fn strategy_parameters(
         changed = true;
     }
     changed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::choose_strategy;
+    use stencilcraft_doc::{OperationSettings, Strategy};
+
+    #[test]
+    fn choosing_fill_seeds_the_sweep_settings() {
+        let mut settings = OperationSettings::default();
+        assert!(settings.fill.is_none());
+        choose_strategy(&mut settings, Strategy::Fill);
+        assert_eq!(settings.strategy, Some(Strategy::Fill));
+        assert!(settings.fill.is_some(), "Fill must not fall back to trace");
+    }
+
+    #[test]
+    fn choosing_fill_keeps_the_sweep_settings_already_set() {
+        let mut settings = OperationSettings::default();
+        let fill = stencilcraft_doc::SweepSettings {
+            angle_deg: 45.0,
+            ..Default::default()
+        };
+        settings.fill = Some(fill);
+        choose_strategy(&mut settings, Strategy::Fill);
+        assert_eq!(settings.fill.map(|f| f.angle_deg), Some(45.0));
+    }
+
+    #[test]
+    fn choosing_raster_seeds_the_raster_settings() {
+        let mut settings = OperationSettings::default();
+        choose_strategy(&mut settings, Strategy::Raster);
+        assert!(settings.raster.is_some());
+    }
 }
