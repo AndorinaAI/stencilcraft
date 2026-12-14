@@ -509,6 +509,12 @@ impl StencilApp {
                 if outcome.skipped > 0 {
                     status.push_str(&format!("; {} skipped", outcome.skipped));
                 }
+                if outcome.over_limit > 0 {
+                    status.push_str(&format!(
+                        "; {} not imported (library is full)",
+                        outcome.over_limit
+                    ));
+                }
                 self.status = status;
             }
             None => self.status = "could not import profiles".to_string(),
@@ -531,13 +537,16 @@ impl StencilApp {
 pub struct ImportOutcome {
     pub added: usize,
     pub skipped: usize,
+    /// Profiles left out because the library already held [`operations::MAX_SAVED_PROFILES`].
+    pub over_limit: usize,
     pub refused: bool,
 }
 
 /// Merge a parsed profile list into the library. A file over the saved-profile
 /// cap is refused whole, so a huge import changes nothing. Each profile needs a
-/// real `(process, strategy)` pair; a Guide or unknown kind is skipped. Existing
-/// kind+settings are skipped, a missing or duplicate id gets the next free one,
+/// real `(process, strategy)` pair unless it is a Guide, which is kept without a definition.
+/// Existing kind+settings are skipped, a profile that no longer fits under the cap is counted
+/// in `over_limit`, a missing or duplicate id gets the next free one,
 /// and the definition is reused or created by pair.
 pub fn import_profile_list(
     imported: Vec<operations::Profile>,
@@ -550,15 +559,15 @@ pub fn import_profile_list(
         return outcome;
     }
     for mut profile in imported {
-        let Some((process, strategy)) = operations::pair_for_kind(profile.kind) else {
-            outcome.skipped += 1;
-            continue;
-        };
         if profiles.iter().any(|p| {
             operations::profile_key(p.kind, &p.settings)
                 == operations::profile_key(profile.kind, &profile.settings)
         }) {
             outcome.skipped += 1;
+            continue;
+        }
+        if profiles.len() >= operations::MAX_SAVED_PROFILES {
+            outcome.over_limit += 1;
             continue;
         }
         if profile.id == 0 || profiles.iter().any(|p| p.id == profile.id) {
@@ -568,8 +577,13 @@ pub fn import_profile_list(
             };
             profile.id = id;
         }
-        profile.definition =
-            operations::ensure_definition(definitions, profiles, process, strategy);
+        profile.definition = match operations::pair_for_kind(profile.kind) {
+            Some((process, strategy)) => {
+                operations::ensure_definition(definitions, profiles, process, strategy)
+            }
+            // A Guide profile has no physical definition; it is kept as it was read.
+            None => 0,
+        };
         if profile.color.is_empty() {
             profile.color = "#9aa0a6".to_string();
         }
@@ -723,7 +737,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn import_profiles_skips_guide_and_unknown_kinds() {
+    fn import_profiles_keeps_a_guide_profile_without_a_definition() {
         let mut definitions = operations::Lenient::default();
         let mut profiles = operations::Lenient::default();
         let outcome = import_profile_list(
@@ -735,10 +749,44 @@ pub(crate) mod tests {
             &mut definitions,
             &mut profiles,
         );
-        assert_eq!(outcome.added, 0);
-        assert_eq!(outcome.skipped, 1);
-        assert!(profiles.is_empty());
+        assert_eq!(outcome.added, 1);
+        assert_eq!(outcome.skipped, 0);
+        assert_eq!(profiles.len(), 1);
+        assert_eq!(profiles[0].definition, 0);
+        assert_ne!(profiles[0].id, 0);
         assert!(definitions.is_empty());
+    }
+
+    #[test]
+    fn import_profiles_stops_at_the_saved_profile_limit() {
+        let mut definitions = operations::Lenient::default();
+        let mut profiles = operations::Lenient::default();
+        for n in 1..operations::MAX_SAVED_PROFILES {
+            let mut profile = imported("P", stencilcraft_doc::OperationKind::Cut, n as f64);
+            profile.id = n as u64;
+            profiles.push(profile);
+        }
+        let outcome = import_profile_list(
+            vec![
+                imported("Fits", stencilcraft_doc::OperationKind::Engrave, 1.0),
+                imported("Extra", stencilcraft_doc::OperationKind::Engrave, 2.0),
+            ],
+            &mut definitions,
+            &mut profiles,
+        );
+        assert_eq!(outcome.added, 1);
+        assert_eq!(outcome.over_limit, 1);
+        assert_eq!(profiles.len(), operations::MAX_SAVED_PROFILES);
+    }
+
+    #[test]
+    fn an_imported_highest_id_does_not_block_new_profiles() {
+        let mut definitions = operations::Lenient::default();
+        let mut profiles = operations::Lenient::default();
+        let mut top = imported("Top", stencilcraft_doc::OperationKind::Cut, 1.0);
+        top.id = i64::MAX as u64;
+        import_profile_list(vec![top], &mut definitions, &mut profiles);
+        assert!(operations::next_profile_id(&profiles).is_some());
     }
 
     #[test]
