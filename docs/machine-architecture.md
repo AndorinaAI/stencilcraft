@@ -59,7 +59,7 @@ Tool ids: `autoblade`, `ratchet`, `deep-cut`, `kraft`, `rotary`, `punch`, `pen`,
 ### `Protocol` (`protocol/`)
 
 The command languages are `craft-plotter` (GP-GL incl. the Silhouette dialect, HP-GL, DMPL:
-encoders, device queries, reply parsers) and the local `stencilcraft-gcode` (G-code lines,
+encoders, device queries, reply parsers) and shared `craft-gcode` (G-code lines,
 Grbl real-time commands and replies). Each implementation below maps the job and the
 machine onto them and runs the session over the transport.
 

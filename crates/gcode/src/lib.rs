@@ -1,14 +1,8 @@
-//! Grbl-style G-code for StencilCraft: the local writer and Grbl reply parsers, the preview
-//! parser, and the per-operation job policy that maps a document onto them.
-//!
-//! The writer lives here rather than in Craft-Libs so the writer, the preview parser and the
-//! export policy can be validated and developed together; promote it to Craft-Libs once the
-//! dialect is settled.
+//! Per-operation G-code export and preview for StencilCraft documents.
+//! The wire format and GRBL replies belong to shared `craft-gcode`.
 
-pub mod grbl;
 pub mod laser;
 pub mod preview;
-pub mod writer;
 
 pub use stencilcraft_dispatch::SkipReason;
 use stencilcraft_dispatch::{Outcome, Registry};
@@ -16,12 +10,9 @@ use stencilcraft_doc::{Document, OperationKind, Process, Strategy};
 
 use laser::Sink;
 
-pub use writer::{Error as WriterError, LaserMode, Settings, Writer, check_power};
-
-/// Most repeated passes a job may ask for.
-pub const MAX_PASSES: u32 = writer::MAX_PASSES;
-/// Highest power Grbl's `S` word conventionally accepts.
-pub const MAX_POWER: u32 = writer::MAX_POWER;
+pub use craft_gcode::{
+    Error as WriterError, LaserMode, MAX_PASSES, MAX_POWER, Settings, Writer, check_power,
+};
 
 #[derive(Debug, thiserror::Error)]
 pub enum GcodeError {
@@ -32,7 +23,7 @@ pub enum GcodeError {
 }
 
 /// Output settings shared by the CLI and UI. Mapping layers and selecting operation power is
-/// StencilCraft policy; command syntax and encoding belong to [`writer`].
+/// StencilCraft policy; command syntax and encoding belong to [`craft_gcode`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct GcodeSettings {
     pub feed_mm_per_min: f64,

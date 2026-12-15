@@ -1388,6 +1388,14 @@ version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=351401b89f3a58c33535abc50f73f15c8c8181d6#351401b89f3a58c33535abc50f73f15c8c8181d6"
 
 [[package]]
+name = "craft-gcode"
+version = "0.1.0"
+source = "git+https://github.com/storytold/craft-libs?rev=4d079960e2c4e0d0dc370b3f74fa4851515ffe24#4d079960e2c4e0d0dc370b3f74fa4851515ffe24"
+dependencies = [
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "craft-host"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=351401b89f3a58c33535abc50f73f15c8c8181d6#351401b89f3a58c33535abc50f73f15c8c8181d6"
@@ -6436,6 +6444,7 @@ dependencies = [
 name = "stencilcraft-gcode"
 version = "0.1.0"
 dependencies = [
+ "craft-gcode",
  "kurbo",
  "stencilcraft-dispatch",
  "stencilcraft-doc",
@@ -6518,12 +6527,12 @@ version = "0.1.0"
 dependencies = [
  "bluer",
  "btleplug",
+ "craft-gcode",
  "craft-plotter",
  "futures-util",
  "nusb",
  "serde",
  "serialport",
- "stencilcraft-gcode",
  "stencilcraft-geom",
  "stencilcraft-testkit",
  "tokio",

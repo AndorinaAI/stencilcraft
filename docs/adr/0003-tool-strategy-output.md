@@ -82,8 +82,8 @@ the other strategies.
 | Decisions (ownership, non-laser policy) and ADR | operator, recorded in StencilCraft ADR | 03-10 | none |
 | Pure tool/strategy dispatch (std only, generic over tool and strategy ids) | StencilCraft `crates/dispatch`, portable to any repo | 03-02 | none |
 | Laser tool, Line/Fill strategies, per-operation settings, `export_report` | StencilCraft `crates/gcode` | 03-05 | none |
-| `Writer::set_passes` (superseded: the Grbl writer moved into this repo) | StencilCraft `crates/gcode/src/writer.rs` | 03-04 | none (craft-libs PR #4636 merged earlier; no longer the owner) |
-| Rev bump to the merged craft-libs revision (superseded: nothing to bump) | not needed | 03-09 | none |
+| `Writer::set_passes` and GRBL acknowledgements | shared `craft-gcode` | 03-04 | shared prerequisite |
+| Rev bump to the merged craft-libs revision | StencilCraft | 03-09 | shared prerequisite |
 | Profile definitions, dedupe, prefs migration | StencilCraft `apps/stencilcraft` | 03-03 | none |
 | Profiles panel creator | StencilCraft `apps/stencilcraft` | 03-08 | none |
 | Surfaces and parity | StencilCraft CLI, MCP, desktop | 03-06 | none |
