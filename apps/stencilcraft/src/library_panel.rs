@@ -323,14 +323,8 @@ impl StencilApp {
             .recovered
             .iter()
             .map(|e| {
-                let age = e
-                    .modified
-                    .and_then(|m| m.elapsed().ok())
-                    .map_or(String::new(), |d| format!(", {} min ago", d.as_secs() / 60));
-                (
-                    e.id.clone(),
-                    format!("{} ({} KB{age})", e.id, e.bytes / 1024),
-                )
+                let age = e.modified.and_then(|m| m.elapsed().ok());
+                (e.id.clone(), recovered_label(age.map(|d| d.as_secs())))
             })
             .collect();
         let items = self.library_items();
@@ -363,9 +357,10 @@ impl StencilApp {
             .show(ui, |ui, _| {
                 if !recovered.is_empty() {
                     let _ = Text::new("Recovered files").role(TypeRole::Label).show(ui);
+                    // The name on its own line, so a narrow dock never clips the buttons.
                     for (id, label) in &recovered {
+                        let _ = Text::new(label.clone()).show(ui);
                         ui.horizontal(|ui| {
-                            let _ = Text::new(label.clone()).show(ui);
                             if button(ui, "Open", true) {
                                 open_recovered = Some(id.clone());
                             }
@@ -384,6 +379,7 @@ impl StencilApp {
                 // The field writes `query` as it is typed.
                 let _ = TextField::new("Search the library", Bind::bound(&mut query))
                     .id_salt("library-search")
+                    .placeholder("Search designs")
                     .limit(200)
                     .show(ui);
                 if !favourites.is_empty() {
@@ -399,18 +395,21 @@ impl StencilApp {
                 }
                 let mut crumbs = vec![Entry::new(String::new(), "Library")];
                 crumbs.extend(path_crumbs(&folder));
-                Row::new().fill_width().show(ui, |ui, _| {
-                    let path = BreadcrumbBar::new("Library location", &crumbs)
-                        .id_salt("library-path")
-                        .show(ui);
-                    if let Some(folder) = path.picked {
-                        action = Some(LibraryAction::Enter(folder));
-                    }
-                    // Keep the existing one-level Up action alongside direct ancestor links.
-                    if !folder.is_empty() && button(ui, "Up", true) {
-                        action = Some(LibraryAction::Up);
-                    }
-                });
+                // At the top the heading already says where you are; the path shows inside folders.
+                if !folder.is_empty() {
+                    Row::new().fill_width().show(ui, |ui, _| {
+                        let path = BreadcrumbBar::new("Library location", &crumbs)
+                            .id_salt("library-path")
+                            .show(ui);
+                        if let Some(folder) = path.picked {
+                            action = Some(LibraryAction::Enter(folder));
+                        }
+                        // Keep the existing one-level Up action alongside direct ancestor links.
+                        if button(ui, "Up", true) {
+                            action = Some(LibraryAction::Up);
+                        }
+                    });
+                }
                 if !folders.is_empty() {
                     let picked = Cell::new(None);
                     let source = craft_behavior::keyed(&folders, |folder: &String| folder.clone());
@@ -460,13 +459,13 @@ impl StencilApp {
                         }
                     });
                 }
-                ui.horizontal(|ui| {
-                    let _ = TextField::new("New folder name", Bind::bound(&mut new_folder))
-                        .id_salt("library-new-folder")
-                        .limit(80)
-                        .show(ui);
-                    make_folder = button(ui, "New Folder", true);
-                });
+                // The button under its field, so the dock's width never clips it.
+                let _ = TextField::new("New folder name", Bind::bound(&mut new_folder))
+                    .id_salt("library-new-folder")
+                    .placeholder("New folder name")
+                    .limit(80)
+                    .show(ui);
+                make_folder = button(ui, "New Folder", true);
                 if !bin.is_empty() {
                     Divider::horizontal().show(ui);
                     hint(ui, &format!("Recycle Bin ({})", bin.len()));
@@ -485,6 +484,7 @@ impl StencilApp {
                 Divider::horizontal().show(ui);
                 let _ = TextField::new("Design name", Bind::bound(&mut save_name))
                     .id_salt("library-save-name")
+                    .placeholder("Design name")
                     .limit(120)
                     .show(ui);
                 save = button(ui, "Save Design to Library", true);
@@ -513,6 +513,18 @@ impl StencilApp {
             self.save_to_library(&name);
         }
     }
+}
+
+/// How a recovered snapshot reads in the Library panel: what it is and how old, never its file id.
+fn recovered_label(age_secs: Option<u64>) -> String {
+    let age = match age_secs {
+        None => return "Unsaved design".to_string(),
+        Some(s) if s < 60 => "just now".to_string(),
+        Some(s) if s < 3600 => format!("{} min ago", s / 60),
+        Some(s) if s < 2 * 86_400 => format!("{} h ago", s / 3600),
+        Some(s) => format!("{} days ago", s / 86_400),
+    };
+    format!("Unsaved design · {age}")
 }
 
 /// A Library panel button's action.
@@ -562,6 +574,24 @@ fn open_with_system(path: &std::path::Path) -> Result<(), String> {
 mod tests {
     use super::*;
     use stencilcraft_engine::Command;
+
+    #[test]
+    fn recovered_designs_read_by_age_not_file_id() {
+        assert_eq!(super::recovered_label(None), "Unsaved design");
+        assert_eq!(super::recovered_label(Some(5)), "Unsaved design · just now");
+        assert_eq!(
+            super::recovered_label(Some(150)),
+            "Unsaved design · 2 min ago"
+        );
+        assert_eq!(
+            super::recovered_label(Some(51_600)),
+            "Unsaved design · 14 h ago"
+        );
+        assert_eq!(
+            super::recovered_label(Some(3 * 86_400)),
+            "Unsaved design · 3 days ago"
+        );
+    }
 
     fn app_in(dir: &std::path::Path) -> StencilApp {
         let mut app = StencilApp::new(None);

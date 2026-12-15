@@ -396,19 +396,24 @@ impl StencilApp {
                 )
                 .is_some(),
             });
-            let mut detail = op.kind_name().to_string();
+            // Short enough for the dock: the kind shows in the icon (and here only when the
+            // operation was renamed away from it); power and speed are under the settings gear.
+            let mut parts = Vec::new();
             if let Some(n) = layers::pass_number(doc, index) {
-                detail = format!("Pass {n} · {detail}");
+                parts.push(format!("Pass {n}"));
             }
+            if !op.name.eq_ignore_ascii_case(op.kind_name()) {
+                parts.push(op.kind_name().to_string());
+            }
+            let shapes = op.members.len();
+            parts.push(format!(
+                "{shapes} {}",
+                if shapes == 1 { "shape" } else { "shapes" }
+            ));
             let profile =
                 crate::operations::operation_profile(op, &self.prefs.profiles, &self.detached_ops);
-            detail = format!(
-                "{detail} · {} members · {}% @ {} mm/min · Profile {}",
-                op.members.len(),
-                op.settings.power,
-                op.settings.speed_mm_per_min,
-                profile.unwrap_or("none")
-            );
+            parts.push(format!("Profile {}", profile.unwrap_or("none")));
+            let detail = parts.join(" · ");
             // The colour the canvas paints this operation's shapes in.
             let swatch = self.operation_colour(op);
             visuals.push((
