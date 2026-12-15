@@ -535,3 +535,32 @@ fn cut_by_layer_skips_assigns_holders_and_overrides() {
         assert!(LayerSettings::parse(spec).is_err(), "{spec}");
     }
 }
+
+#[test]
+fn grbl_startup_failure_does_not_advance_the_job() {
+    #[derive(Default)]
+    struct Log(Vec<DriverEvent>);
+    impl SessionHooks for Log {
+        fn event(&mut self, event: DriverEvent) {
+            self.0.push(event);
+        }
+    }
+
+    let caps = reg().by_id("grbl-laser").unwrap();
+    let protocol = protocol_for(ProtocolId::Gcode);
+    let program = CutProgram {
+        commands: vec![Command::Raw("G21".into()), Command::Raw("G90".into())],
+        framing: Framing::Newline,
+        ..CutProgram::default()
+    };
+    for reply in [b">G54G20:error:9\r\n".as_slice(), b">:error:7\r\nok\r\n"] {
+        let mut mock = MockTransport::with_replies(&[reply, b"ok\r\n"]);
+        let mut log = Log::default();
+        let err = protocol
+            .send(&mut mock, caps, &program, &mut log)
+            .unwrap_err();
+        assert!(err.to_string().contains("error:"));
+        assert_eq!(mock.written, b"G21\nM5\n");
+        assert!(!log.0.contains(&DriverEvent::Done));
+    }
+}
