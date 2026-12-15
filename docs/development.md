@@ -178,3 +178,7 @@ access to `org.bluez` on the system bus for planned Linux Bluetooth connections.
 This grants broader network access; it does not implement Bluetooth transport.
 Rebuild and reinstall the Flatpak to apply these permissions. See [Flatpak sandbox
 permissions](https://docs.flatpak.org/en/latest/sandbox-permissions.html).
+
+### Windows startup diagnostics
+
+A Windows desktop launch that cannot prepare its profile shows a recovery dialog. For unattended launches, set `STENCILCRAFT_NO_STARTUP_DIALOG=1` to keep errors on stderr and exit without a dialog. Help, version, and `--control` requests do not show it.
