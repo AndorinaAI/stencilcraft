@@ -403,7 +403,7 @@ impl StencilApp {
                 parts.push(format!("Pass {n}"));
             }
             if !op.name.eq_ignore_ascii_case(op.kind_name()) {
-                parts.push(op.kind_name().to_string());
+                parts.push(crate::operations::emission_label(op.kind));
             }
             let shapes = op.members.len();
             parts.push(format!(

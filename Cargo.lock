@@ -6368,6 +6368,7 @@ dependencies = [
  "craft-jsonrpc",
  "craft-raster-codecs",
  "craft-svg",
+ "kurbo",
  "serde_json",
  "stencilcraft-doc",
  "stencilcraft-dxf",
@@ -6386,6 +6387,10 @@ dependencies = [
  "stencilcraft-tiling",
  "thiserror 2.0.21",
 ]
+
+[[package]]
+name = "stencilcraft-dispatch"
+version = "0.1.0"
 
 [[package]]
 name = "stencilcraft-doc"
@@ -6441,6 +6446,7 @@ version = "0.1.0"
 dependencies = [
  "craft-gcode",
  "kurbo",
+ "stencilcraft-dispatch",
  "stencilcraft-doc",
  "stencilcraft-geom",
  "thiserror 2.0.21",

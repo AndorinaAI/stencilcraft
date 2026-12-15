@@ -1,7 +1,7 @@
 //! Grbl-style G-code for lasers and knife/pen CNCs, from a `CutJob`. Force is
 //! the spindle/laser power `S` (Grbl `$30`, default 0–1000), speed the feed in
-//! mm/min. The lines are written by `craft-gcode`; its `grbl` module has the
-//! real-time commands (`?` status, `!` feed hold, `~` resume, `0x18` soft
+//! mm/min. The lines are written by `craft-gcode`; its `grbl` module has
+//! the real-time commands (`?` status, `!` feed hold, `~` resume, `0x18` soft
 //! reset) and the reply parsers. This file maps the job onto them (y-up flip,
 //! per-operation feed and power) and runs the send-response session.
 

@@ -337,6 +337,7 @@ fn print_help() {
     println!("      --tile-marks stamps registration brackets and overlap guides on each sheet.");
     println!("      G-code profile: --feed MM_PER_MIN --power S --engrave-power S");
     println!("      --passes N --ramp --laser-mode dynamic|constant.");
+    println!("      --preview prints a per-operation summary of a .gcode export.");
     println!("  tile-preview --in FILE --sheet WxH --out PAGE.svg");
     println!("      [--overlap MM] [--columns N] [--scale N] [--marks]");
     println!("      Every sheet of the tiling on one framed page, for inspection before cutting.");

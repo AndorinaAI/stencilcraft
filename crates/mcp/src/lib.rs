@@ -272,11 +272,11 @@ impl Session {
             "export.gcode" => {
                 let path = str_param(params, "path")?;
                 let settings = gcode_settings(params)?;
-                let text = stencilcraft_gcode::export(&self.engine.doc, &settings)
+                let report = stencilcraft_gcode::export_report(&self.engine.doc, &settings)
                     .map_err(|e| ProtocolError::Bad(e.to_string()))?;
-                std::fs::write(&path, text)
+                std::fs::write(&path, report.text)
                     .map_err(|e| ProtocolError::Bad(format!("{path}: {e}")))?;
-                Ok(serde_json::json!({ "path": path }))
+                Ok(serde_json::json!({ "path": path, "warnings": report.warnings }))
             }
             "tile.run" => {
                 let path = str_param(params, "path")?;
