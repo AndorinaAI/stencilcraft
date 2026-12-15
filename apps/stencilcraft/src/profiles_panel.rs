@@ -179,6 +179,7 @@ impl StencilApp {
                 &mut self.prefs.profiles,
                 &mut self.prefs.definitions,
                 &self.engine.doc.operations,
+                self.prefs.profile_limit,
             );
             self.save_prefs();
             self.status = extraction_status(&found);
@@ -314,6 +315,7 @@ impl StencilApp {
             &mut self.prefs.profiles,
             choice,
             color,
+            self.prefs.profile_limit,
         ) {
             Ok(index) => {
                 let name = self
@@ -501,15 +503,34 @@ impl StencilApp {
             .and_then(|text| serde_json::from_str::<Vec<operations::Profile>>(&text).ok());
         match parsed {
             Some(profiles) => {
+                let limit = self.prefs.profile_limit;
                 let outcome = import_profile_list(
                     profiles,
                     &mut self.prefs.definitions,
                     &mut self.prefs.profiles,
+                    limit,
                 );
                 self.save_prefs();
-                let mut status = format!("imported {} profile(s)", outcome.added);
+                let mut status = if outcome.refused {
+                    crate::i18n::fill(
+                        "not imported: more than {limit} profiles in the file",
+                        &[("limit", &limit.to_string())],
+                    )
+                } else {
+                    format!("imported {} profile(s)", outcome.added)
+                };
                 if outcome.skipped > 0 {
                     status.push_str(&format!("; {} skipped", outcome.skipped));
+                }
+                if outcome.over_limit > 0 {
+                    status.push_str("; ");
+                    status.push_str(&crate::i18n::fill(
+                        "{count} not imported (the library is at its limit of {limit})",
+                        &[
+                            ("count", &outcome.over_limit.to_string()),
+                            ("limit", &limit.to_string()),
+                        ],
+                    ));
                 }
                 self.status = status;
                 self.push_limit_warning();
@@ -534,33 +555,53 @@ impl StencilApp {
 pub struct ImportOutcome {
     pub added: usize,
     pub skipped: usize,
+    /// Profiles left out because the library was at its limit.
+    pub over_limit: usize,
+    /// The file held more profiles than the limit, so nothing was imported.
+    pub refused: bool,
 }
 
 /// Merge a parsed profile list into the library. Each profile needs a real
 /// `(process, strategy)` pair unless it is a Guide, which is kept without a definition.
 /// Existing kind+settings are skipped, a missing or duplicate id gets the next free one,
-/// and the definition is reused or created by pair. The library size limit is only a
-/// warning for the caller to show; it never stops an import.
+/// and the definition is reused or created by pair. A file with more than `limit` profiles is
+/// refused whole, so a huge import changes nothing; a profile that no longer fits under `limit`
+/// is counted in `over_limit`. Identities and ids are indexed once, so the cost grows linearly
+/// with the file.
 pub fn import_profile_list(
     imported: Vec<operations::Profile>,
     definitions: &mut operations::Lenient<operations::Definition>,
     profiles: &mut operations::Lenient<operations::Profile>,
+    limit: usize,
 ) -> ImportOutcome {
     let mut outcome = ImportOutcome::default();
+    if imported.len() > limit {
+        outcome.refused = true;
+        return outcome;
+    }
+    let mut keys: std::collections::HashSet<String> = profiles
+        .iter()
+        .map(|p| operations::profile_key(p.kind, &p.settings))
+        .collect();
+    let mut ids = operations::IdPool::new(&profiles[..]);
     for mut profile in imported {
-        if profiles.iter().any(|p| {
-            operations::profile_key(p.kind, &p.settings)
-                == operations::profile_key(profile.kind, &profile.settings)
-        }) {
+        let key = operations::profile_key(profile.kind, &profile.settings);
+        if keys.contains(&key) {
             outcome.skipped += 1;
             continue;
         }
-        if profile.id == 0 || profiles.iter().any(|p| p.id == profile.id) {
-            let Some(id) = operations::next_profile_id(&profiles[..]) else {
+        if profiles.len() >= limit {
+            outcome.over_limit += 1;
+            continue;
+        }
+        if profile.id == 0 || ids.is_taken(profile.id) {
+            let Some(id) = ids.allocate() else {
                 outcome.skipped += 1;
                 continue;
             };
             profile.id = id;
+        } else {
+            ids.take(profile.id);
         }
         profile.definition = match operations::pair_for_kind(profile.kind) {
             Some((process, strategy)) => {
@@ -572,6 +613,7 @@ pub fn import_profile_list(
         if profile.color.is_empty() {
             profile.color = "#9aa0a6".to_string();
         }
+        keys.insert(key);
         profiles.push(profile);
         outcome.added += 1;
     }
@@ -601,6 +643,11 @@ pub fn extraction_status(found: &operations::Extraction) -> String {
     }
     if found.ids_exhausted {
         parts.push("no profile id is left for more".to_string());
+    }
+    if found.library_full {
+        parts.push(crate::i18n::t(
+            "the library is at its profile limit: the rest were not extracted",
+        ));
     }
     parts.join("; ")
 }
@@ -734,6 +781,7 @@ pub(crate) mod tests {
             ],
             &mut definitions,
             &mut profiles,
+            operations::DEFAULT_PROFILE_LIMIT,
         );
         assert_eq!(outcome.added, 3);
         assert_eq!(outcome.skipped, 1);
@@ -764,6 +812,7 @@ pub(crate) mod tests {
             )],
             &mut definitions,
             &mut profiles,
+            operations::DEFAULT_PROFILE_LIMIT,
         );
         assert_eq!(outcome.added, 1);
         assert_eq!(outcome.skipped, 0);
@@ -783,25 +832,68 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn import_goes_on_past_the_profile_limit() {
+    fn import_stops_at_the_profile_limit() {
         let mut definitions = operations::Lenient::default();
         let mut profiles = operations::Lenient::default();
-        for n in 1..=operations::DEFAULT_PROFILE_LIMIT {
+        for n in 1..operations::DEFAULT_PROFILE_LIMIT {
             let mut profile = imported("P", stencilcraft_doc::OperationKind::Cut, n as f64);
             profile.id = n as u64;
             profiles.push(profile);
         }
         let outcome = import_profile_list(
-            vec![imported(
-                "Extra",
-                stencilcraft_doc::OperationKind::Engrave,
-                2.0,
-            )],
+            vec![
+                imported("Fits", stencilcraft_doc::OperationKind::Engrave, 1.0),
+                imported("Extra", stencilcraft_doc::OperationKind::Engrave, 2.0),
+            ],
             &mut definitions,
             &mut profiles,
+            operations::DEFAULT_PROFILE_LIMIT,
         );
         assert_eq!(outcome.added, 1);
-        assert!(profiles.len() > operations::DEFAULT_PROFILE_LIMIT);
+        assert_eq!(outcome.over_limit, 1);
+        assert_eq!(profiles.len(), operations::DEFAULT_PROFILE_LIMIT);
+    }
+
+    #[test]
+    fn import_refuses_a_file_over_the_limit_without_changing_anything() {
+        let mut definitions = operations::Lenient::default();
+        let mut profiles = operations::Lenient::default();
+        let huge = (0..=operations::DEFAULT_PROFILE_LIMIT)
+            .map(|n| imported("P", stencilcraft_doc::OperationKind::Cut, n as f64))
+            .collect();
+        let outcome = import_profile_list(
+            huge,
+            &mut definitions,
+            &mut profiles,
+            operations::DEFAULT_PROFILE_LIMIT,
+        );
+        assert!(outcome.refused);
+        assert_eq!(outcome.added, 0);
+        assert!(profiles.is_empty());
+        assert!(definitions.is_empty());
+    }
+
+    #[test]
+    fn imported_profiles_with_colliding_ids_all_get_distinct_ids() {
+        let mut definitions = operations::Lenient::default();
+        let mut profiles = operations::Lenient::default();
+        let file: Vec<_> = (1..=5)
+            .map(|n| {
+                let mut profile = imported("P", stencilcraft_doc::OperationKind::Cut, n as f64);
+                profile.id = 1;
+                profile
+            })
+            .collect();
+        let outcome = import_profile_list(
+            file,
+            &mut definitions,
+            &mut profiles,
+            operations::DEFAULT_PROFILE_LIMIT,
+        );
+        assert_eq!(outcome.added, 5);
+        let ids: std::collections::HashSet<u64> = profiles.iter().map(|p| p.id).collect();
+        assert_eq!(ids.len(), 5);
+        assert!(!ids.contains(&0));
     }
 
     #[test]
@@ -810,7 +902,12 @@ pub(crate) mod tests {
         let mut profiles = operations::Lenient::default();
         let mut top = imported("Top", stencilcraft_doc::OperationKind::Cut, 1.0);
         top.id = i64::MAX as u64;
-        import_profile_list(vec![top], &mut definitions, &mut profiles);
+        import_profile_list(
+            vec![top],
+            &mut definitions,
+            &mut profiles,
+            operations::DEFAULT_PROFILE_LIMIT,
+        );
         assert!(operations::next_profile_id(&profiles).is_some());
     }
 
@@ -826,11 +923,13 @@ pub(crate) mod tests {
             created_definitions: 1,
             skipped_non_finite: 1,
             ids_exhausted: true,
+            library_full: true,
         });
         assert!(status.contains("extracted 2 profile(s)"));
         assert!(status.contains("1 new definition(s)"));
         assert!(status.contains("1 reused definition(s)"));
         assert!(status.contains("non-finite"));
         assert!(status.contains("no profile id is left"));
+        assert!(status.contains("profile limit"));
     }
 }

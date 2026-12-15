@@ -151,13 +151,13 @@ Completed items should be marked here only when behavior is usable end-to-end.
   read as R, G, B (craft-libs#3745); the 2026-11-03 B, G, R reading came from a VM capture
   that swapped red and blue, and the colour sample is renamed to its real colours
   (`rect-1in-line-1b7cb8-fill-23a954`). Measured: `cargo xtask ci`.
-- 2026-12-15 — Saved profiles: the 1000-profile figure is now a warning threshold, the
-  `profile_limit` preference (default 1000), not a cap. Nothing saved is dropped on load or
-  rewritten shorter on save, and extraction, import and New profile still add profiles above
-  it; the status line says the library is above the limit. Profiles remain GUI-only, so the
-  CLI and MCP have no profile limit to apply. The G-code preview draws one line where
-  paths coincide in space, so passes over the same contour are one path; passes that differ in
-  height or focus will need that value in the match.
+- 2026-12-15 — Saved profiles: the `profile_limit` preference (default 1000) guards the
+  entry points only. Importing a file over it is refused whole, and extracting or creating
+  stops at it. Loading and saving never trim: a saved library above the limit (a hand-edited
+  settings file) keeps every entry and the status line warns. Import cost is linear in the file.
+  Profiles remain GUI-only, so the CLI and MCP have no profile limit to apply. The G-code
+  preview draws one line where paths coincide in space, so passes over the same contour are
+  one path; passes that differ in height or focus will need that value in the match.
 - 2026-12-04 — `crates/gcode` holds the per-operation export policy and the preview parser;
   the Grbl writer and reply parsers stay in the shared `craft-gcode` (pinned rev), which
   `crates/gcode` re-exports and `crates/machine` uses.

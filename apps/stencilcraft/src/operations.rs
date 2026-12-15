@@ -116,9 +116,12 @@ pub struct Definition {
     pub strategy: Strategy,
 }
 
-/// The default for the "profile library size" preference. It is a warning
-/// threshold, not a cap: nothing saved is ever dropped, and a library above it
-/// still loads, saves and grows. The user is told once it is exceeded.
+/// The default for the `profile_limit` preference: how many profiles the library takes in.
+///
+/// The limit guards the entry points, where input is untrusted or unbounded: importing a
+/// file over it is refused whole, and extracting or creating stops when the library is at it.
+/// It never touches what is already saved: loading and saving keep every entry, and a library
+/// already above the limit (a hand-edited settings file, an older version) only gets a warning.
 pub const DEFAULT_PROFILE_LIMIT: usize = 1000;
 
 /// The warning shown when `count` profiles are above the user's `limit`, or
@@ -126,7 +129,7 @@ pub const DEFAULT_PROFILE_LIMIT: usize = 1000;
 pub fn profile_limit_warning(count: usize, limit: usize) -> Option<String> {
     (count > limit).then(|| {
         crate::i18n::fill(
-            "the profile library holds {count} profiles, above the {limit} you set as a limit",
+            "the profile library holds {count} profiles, above the profile limit of {limit} (profile_limit in the settings file)",
             &[("count", &count.to_string()), ("limit", &limit.to_string())],
         )
     })
@@ -335,6 +338,8 @@ pub enum NewProfileError {
     UnknownDefinition,
     /// The chosen pair has no physical kind, such as Guide.
     UnsupportedPair,
+    /// The library is at its profile limit.
+    TooManyProfiles,
     /// The profile id space is used up.
     IdsExhausted,
 }
@@ -344,6 +349,7 @@ impl std::fmt::Display for NewProfileError {
         let text = match self {
             Self::UnknownDefinition => "unknown definition",
             Self::UnsupportedPair => "that tool and strategy have no operation",
+            Self::TooManyProfiles => "the profile library is at its limit",
             Self::IdsExhausted => "no profile id is left",
         };
         f.write_str(text)
@@ -507,6 +513,7 @@ pub fn new_profile_from_definition(
     profiles: &mut Lenient<Profile>,
     choice: DefinitionChoice,
     color: impl Into<String>,
+    limit: usize,
 ) -> Result<usize, NewProfileError> {
     let (process, strategy) = match choice {
         DefinitionChoice::Existing(id) => {
@@ -520,6 +527,9 @@ pub fn new_profile_from_definition(
     let Some(kind) = kind_for(process, strategy) else {
         return Err(NewProfileError::UnsupportedPair);
     };
+    if profiles.len() >= limit {
+        return Err(NewProfileError::TooManyProfiles);
+    }
     let Some(id) = next_profile_id(&profiles.items) else {
         return Err(NewProfileError::IdsExhausted);
     };
@@ -652,6 +662,44 @@ pub fn next_profile_id(profiles: &[Profile]) -> Option<u64> {
     (1..=profiles.len() as u64 + 1).find(|id| !used.contains(id))
 }
 
+/// Hands out profile ids for a batch, such as an import, in constant time each: `next_profile_id`
+/// scans the whole library, which is quadratic when called once per imported profile.
+pub struct IdPool {
+    used: std::collections::HashSet<u64>,
+    next: u64,
+}
+
+impl IdPool {
+    pub fn new(profiles: &[Profile]) -> Self {
+        let used: std::collections::HashSet<u64> = profiles.iter().map(|p| p.id).collect();
+        let next = used.iter().copied().max().unwrap_or(0).saturating_add(1);
+        Self { used, next }
+    }
+
+    /// Whether `id` is already in the library or was handed out.
+    pub fn is_taken(&self, id: u64) -> bool {
+        self.used.contains(&id)
+    }
+
+    /// Marks an id the caller keeps as used.
+    pub fn take(&mut self, id: u64) {
+        self.used.insert(id);
+    }
+
+    /// The next free id: above the highest while that is storable, else the lowest unused one.
+    /// `None` only when every id is taken. Id 0 is reserved and never handed out.
+    pub fn allocate(&mut self) -> Option<u64> {
+        while self.next <= MAX_PROFILE_ID {
+            let id = self.next;
+            self.next += 1;
+            if self.used.insert(id) {
+                return Some(id);
+            }
+        }
+        (1..=MAX_PROFILE_ID).find(|id| self.used.insert(*id))
+    }
+}
+
 /// What [`extract_profiles`] did.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Extraction {
@@ -665,6 +713,8 @@ pub struct Extraction {
     pub skipped_non_finite: usize,
     /// Extraction stopped early because no profile id was left to hand out.
     pub ids_exhausted: bool,
+    /// Extraction stopped early because the library is at its profile limit.
+    pub library_full: bool,
 }
 
 /// Extract a profile from every operation whose definition+settings are not
@@ -675,6 +725,7 @@ pub fn extract_profiles(
     profiles: &mut Lenient<Profile>,
     definitions: &mut Lenient<Definition>,
     ops: &[stencilcraft_doc::Operation],
+    limit: usize,
 ) -> Extraction {
     let mut report = Extraction::default();
     for op in ops {
@@ -696,6 +747,10 @@ pub fn extract_profiles(
             {
                 continue;
             }
+            if profiles.items.len() >= limit {
+                report.library_full = true;
+                return report;
+            }
             let Some(id) = next_profile_id(&profiles.items) else {
                 report.ids_exhausted = true;
                 return report;
@@ -712,6 +767,10 @@ pub fn extract_profiles(
             report.added += 1;
             report.reused_definitions += 1;
         } else {
+            if profiles.items.len() >= limit {
+                report.library_full = true;
+                return report;
+            }
             let Some(id) = next_profile_id(&profiles.items) else {
                 report.ids_exhausted = true;
                 return report;
@@ -1063,7 +1122,7 @@ mod tests {
             operation(2, "Cut B", OperationKind::Cut, 20.0),
             operation(3, "Engrave", OperationKind::Engrave, 30.0),
         ];
-        let report = extract_profiles(&mut profiles, &mut definitions, &ops);
+        let report = extract_profiles(&mut profiles, &mut definitions, &ops, DEFAULT_PROFILE_LIMIT);
         assert_eq!(report.added, 3);
         assert_eq!(profiles.len(), 3);
         assert_eq!(definitions.len(), 2);
@@ -1097,17 +1156,77 @@ mod tests {
     }
 
     #[test]
-    fn extraction_goes_on_past_the_profile_limit() {
+    fn extraction_stops_at_the_profile_limit() {
         let mut definitions = Lenient::default();
         let mut profiles = Lenient::default();
-        for id in 1..=DEFAULT_PROFILE_LIMIT as u64 {
+        for id in 1..DEFAULT_PROFILE_LIMIT as u64 {
             profiles.push(profile(id, &format!("P{id}"), OperationKind::Cut));
         }
-        let ops = [operation(1, "Extra cut", OperationKind::Cut, 20.0)];
-        let report = extract_profiles(&mut profiles, &mut definitions, &ops);
+        let ops = [
+            operation(1, "Fits", OperationKind::Cut, 10.0),
+            operation(2, "Extra cut", OperationKind::Cut, 20.0),
+            operation(3, "Extra engrave", OperationKind::Engrave, 30.0),
+        ];
+        let report = extract_profiles(&mut profiles, &mut definitions, &ops, DEFAULT_PROFILE_LIMIT);
         assert_eq!(report.added, 1);
-        assert!(profiles.len() > DEFAULT_PROFILE_LIMIT);
-        assert!(profile_limit_warning(profiles.len(), DEFAULT_PROFILE_LIMIT).is_some());
+        assert!(report.library_full);
+        assert_eq!(profiles.len(), DEFAULT_PROFILE_LIMIT);
+        assert_eq!(
+            definitions.len(),
+            1,
+            "no definition is created for an operation that cannot be kept"
+        );
+    }
+
+    #[test]
+    fn a_new_profile_is_refused_at_the_limit_and_nothing_changes() {
+        let mut definitions = Lenient::default();
+        let mut profiles = Lenient::default();
+        for id in 1..=3_u64 {
+            profiles.push(profile(id, &format!("P{id}"), OperationKind::Cut));
+        }
+        let before = (definitions.clone(), profiles.clone());
+        let result = new_profile_from_definition(
+            &mut definitions,
+            &mut profiles,
+            DefinitionChoice::Pair(Process::Laser, Strategy::Fill),
+            "#000000",
+            3,
+        );
+        assert_eq!(result, Err(NewProfileError::TooManyProfiles));
+        assert_eq!((definitions, profiles), before);
+    }
+
+    #[test]
+    fn a_library_above_the_limit_is_refused_new_profiles_but_keeps_its_own() {
+        let mut definitions = Lenient::default();
+        let mut profiles = Lenient::default();
+        for id in 1..=5_u64 {
+            profiles.push(profile(id, &format!("P{id}"), OperationKind::Cut));
+        }
+        let result = new_profile_from_definition(
+            &mut definitions,
+            &mut profiles,
+            DefinitionChoice::Pair(Process::Laser, Strategy::Fill),
+            "#000000",
+            2,
+        );
+        assert_eq!(result, Err(NewProfileError::TooManyProfiles));
+        assert_eq!(profiles.len(), 5);
+    }
+
+    #[test]
+    fn the_id_pool_never_repeats_an_id_and_skips_zero() {
+        let profiles = [
+            profile(1, "A", OperationKind::Cut),
+            profile(MAX_PROFILE_ID, "B", OperationKind::Cut),
+        ];
+        let mut pool = IdPool::new(&profiles);
+        let mut seen = std::collections::HashSet::from([1, MAX_PROFILE_ID]);
+        for _ in 0..50 {
+            let id = pool.allocate().expect("ids are free");
+            assert!(id != 0 && seen.insert(id), "id {id} repeated or reserved");
+        }
     }
 
     #[test]
@@ -1136,10 +1255,10 @@ mod tests {
             operation(1, "Cut", OperationKind::Cut, 10.0),
             operation(2, "Engrave", OperationKind::Engrave, 20.0),
         ];
-        let first = extract_profiles(&mut profiles, &mut definitions, &ops);
+        let first = extract_profiles(&mut profiles, &mut definitions, &ops, DEFAULT_PROFILE_LIMIT);
         let profiles_before = profiles.clone();
         let definitions_before = definitions.clone();
-        let second = extract_profiles(&mut profiles, &mut definitions, &ops);
+        let second = extract_profiles(&mut profiles, &mut definitions, &ops, DEFAULT_PROFILE_LIMIT);
         assert_eq!(first.added, 2);
         assert_eq!(second.added, 0);
         assert_eq!(profiles, profiles_before);
@@ -1155,7 +1274,7 @@ mod tests {
             operation(2, "B", OperationKind::Cut, 10.0),
             operation(3, "NaN", OperationKind::Cut, f64::NAN),
         ];
-        let report = extract_profiles(&mut profiles, &mut definitions, &ops);
+        let report = extract_profiles(&mut profiles, &mut definitions, &ops, DEFAULT_PROFILE_LIMIT);
         assert_eq!(report.added, 1);
         assert_eq!(report.skipped_non_finite, 1);
         assert_eq!(profiles.len(), 1);
@@ -1304,6 +1423,7 @@ mod tests {
             &mut profiles,
             DefinitionChoice::Existing(definition),
             "#123456",
+            DEFAULT_PROFILE_LIMIT,
         )
         .expect("an existing definition makes a profile");
 
@@ -1336,6 +1456,7 @@ mod tests {
             &mut profiles,
             DefinitionChoice::Existing(999),
             "#000000",
+            DEFAULT_PROFILE_LIMIT,
         );
 
         assert_eq!(result, Err(NewProfileError::UnknownDefinition));
@@ -1352,6 +1473,7 @@ mod tests {
             &mut profiles,
             DefinitionChoice::Pair(Process::Laser, Strategy::Fill),
             "#000000",
+            DEFAULT_PROFILE_LIMIT,
         )
         .expect("a kinded pair makes a profile");
         assert_eq!(definitions.len(), 1);
@@ -1362,6 +1484,7 @@ mod tests {
             &mut profiles,
             DefinitionChoice::Pair(Process::Laser, Strategy::Fill),
             "#000000",
+            DEFAULT_PROFILE_LIMIT,
         )
         .expect("the same pair is offered again");
 
@@ -1389,6 +1512,7 @@ mod tests {
                 &mut profiles,
                 DefinitionChoice::Existing(definition),
                 "#000000",
+                DEFAULT_PROFILE_LIMIT,
             )
             .expect("an existing definition makes a profile");
         }
