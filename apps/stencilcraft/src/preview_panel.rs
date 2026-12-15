@@ -209,7 +209,7 @@ impl StencilApp {
     }
 
     pub(crate) fn refresh_gcode_preview(&mut self, now: f64) {
-        let settings = GcodeSettings::default();
+        let settings = crate::desktop_gcode_settings();
         self.gcode_preview_cache.refresh(
             self.engine.instance_id(),
             self.engine.revision(),

@@ -237,7 +237,7 @@ pub struct UserPrefs {
     /// It never stops anything or drops a saved profile.
     pub profile_limit: usize,
     /// Operation profiles (OP-03), shared across documents. An operation is
-    /// linked to a profile when its definition and settings match it.
+    /// linked to a profile when its kind and settings match it.
     pub profiles: operations::Lenient<operations::Profile>,
     /// The tool+strategy registry the profiles share (OUT-07).
     pub definitions: operations::Lenient<operations::Definition>,
@@ -1400,13 +1400,19 @@ fn parse_cli_args(args: &[std::ffi::OsString], nightly: bool) -> Result<CliActio
 }
 
 /// Export the document as G-code with `settings`, returning the text and any warnings
-/// (skipped operations, clamped passes). The single desktop call site for `export_report`,
-/// so a change of the desktop's settings fails the pinning test.
+/// (skipped operations, clamped passes). The single desktop call site for `export_report`.
 pub(crate) fn export_gcode_text(
     doc: &stencilcraft_doc::Document,
     settings: &stencilcraft_gcode::GcodeSettings,
 ) -> Result<stencilcraft_gcode::GcodeReport, stencilcraft_gcode::GcodeError> {
     stencilcraft_gcode::export_report(doc, settings)
+}
+
+/// The G-code settings the desktop exports and previews with: the CLI's defaults, since the
+/// desktop has no G-code profile controls yet. The export menu and the preview both call this,
+/// so what is previewed is what is exported.
+pub(crate) fn desktop_gcode_settings() -> stencilcraft_gcode::GcodeSettings {
+    stencilcraft_gcode::GcodeSettings::default()
 }
 
 /// The status line for a successful export: the base message plus a warning count and the first
@@ -2485,10 +2491,11 @@ impl StencilApp {
             let (mut store, _report) = SettingsStore::<UserPrefs>::open(location);
             self.prefs = store.get().clone();
             let migration = upgrade_profiles(&mut self.prefs);
+            let mut save_error = None;
             if migration.changed() {
                 let p = self.prefs.clone();
                 store.update(|val| *val = p);
-                let _ = store.flush();
+                save_error = store.flush().err().map(|error| error.to_string());
             }
             let unreadable =
                 self.prefs.definitions.unreadable_len() + self.prefs.profiles.unreadable_len();
@@ -2496,13 +2503,20 @@ impl StencilApp {
                 self.prefs.profiles.len(),
                 self.prefs.profile_limit,
             );
-            if unreadable > 0 || over_limit.is_some() || migration.unmigrated > 0 {
+            if unreadable > 0
+                || over_limit.is_some()
+                || migration.unmigrated > 0
+                || save_error.is_some()
+            {
                 let mut status = format!(
                     "profiles: {unreadable} unreadable, {} without a definition",
                     migration.unmigrated
                 );
                 if let Some(warning) = over_limit {
                     status.push_str(&format!("; {warning}"));
+                }
+                if let Some(error) = save_error {
+                    status.push_str(&format!("; the migrated profiles were not saved: {error}"));
                 }
                 self.status = status;
             }
@@ -4853,10 +4867,7 @@ impl StencilApp {
                     .set_file_name("export.gcode")
                     .save_file()
                 {
-                    match export_gcode_text(
-                        &self.engine.doc,
-                        &stencilcraft_gcode::GcodeSettings::default(),
-                    ) {
+                    match export_gcode_text(&self.engine.doc, &desktop_gcode_settings()) {
                         Ok(report) => {
                             if let Err(e) = std::fs::write(&path, report.text) {
                                 self.status = format!("export failed: {e}");
@@ -8717,28 +8728,13 @@ mod tests {
     use craft_behavior::dock::{Action, DockPlacement};
 
     #[test]
-    fn desktop_gcode_helper_is_pinned_to_default_settings() {
-        let mut doc = stencilcraft_doc::Document::default();
-        let mut path = kurbo::BezPath::new();
-        path.move_to(kurbo::Point::new(0.0, 0.0));
-        path.line_to(kurbo::Point::new(10.0, 0.0));
-        let id = doc.push_shape(0, path).unwrap().id;
-        doc.operations.push(stencilcraft_doc::Operation {
-            id: 1,
-            name: "cut".to_string(),
-            kind: stencilcraft_doc::OperationKind::Cut,
-            settings: Default::default(),
-            color: None,
-            visible: true,
-            locked: false,
-            members: vec![id],
-            icon: None,
-        });
-        let settings = stencilcraft_gcode::GcodeSettings::default();
-        let report = export_gcode_text(&doc, &settings).unwrap();
-        let expected = stencilcraft_gcode::export_report(&doc, &settings).unwrap();
-        assert_eq!(report.text, expected.text);
-        assert_eq!(report.warnings, expected.warnings);
+    fn the_desktop_exports_with_the_cli_default_settings() {
+        // The CLI without G-code flags exports with `GcodeSettings::default()`; the desktop
+        // must not drift from it while it has no G-code profile controls.
+        assert_eq!(
+            desktop_gcode_settings(),
+            stencilcraft_gcode::GcodeSettings::default()
+        );
     }
 
     #[test]
@@ -12965,6 +12961,17 @@ profiles = [
                 .definitions
                 .iter()
                 .any(|d| d.id == prefs.profiles[0].definition)
+        );
+    }
+
+    #[test]
+    fn the_profile_limit_is_read_from_the_toml_and_defaults_when_absent() {
+        let custom = prefs_from_toml("profile_limit = 7\n");
+        assert_eq!(custom.profile_limit, 7);
+        let absent = prefs_from_toml("dark_theme = true\n");
+        assert_eq!(
+            absent.profile_limit,
+            crate::operations::DEFAULT_PROFILE_LIMIT
         );
     }
 

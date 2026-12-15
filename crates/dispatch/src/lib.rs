@@ -9,7 +9,7 @@
 //! Registering another strategy on a tool changes the outcome of no other
 //! (tool, strategy) pair: drivers are held in registration order and lookup is a
 //! linear scan (OUT-06). Phase 6 adds a Fill body or a Raster strategy by
-//! registering one more [`StrategyEmit`], without touching the others.
+//! giving the Laser tool one more strategy through [`ToolDriver::strategy`], without touching the others.
 
 use std::fmt;
 

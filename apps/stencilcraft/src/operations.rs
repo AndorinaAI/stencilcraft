@@ -620,16 +620,16 @@ pub fn profile_key(kind: OperationKind, settings: &stencilcraft_doc::OperationSe
 const MAX_PROFILE_ID: u64 = i64::MAX as u64;
 
 /// The next free profile id after the highest in `profiles`. When the highest id has reached
-/// the storable limit, the lowest unused id is handed out instead. `None` only when every id
-/// is taken. Id 0 is reserved and never handed out.
+/// the storable limit (or `u64::MAX`), the lowest unused id is handed out instead. `None` only
+/// when every id is taken. Id 0 is reserved and never handed out.
 pub fn next_profile_id(profiles: &[Profile]) -> Option<u64> {
     let next = profiles
         .iter()
         .map(|p| p.id)
         .max()
         .unwrap_or(0)
-        .checked_add(1)?;
-    if next <= MAX_PROFILE_ID {
+        .checked_add(1);
+    if let Some(next) = next.filter(|next| *next <= MAX_PROFILE_ID) {
         return Some(next);
     }
     let used: std::collections::BTreeSet<u64> = profiles.iter().map(|p| p.id).collect();
@@ -1053,6 +1053,13 @@ mod tests {
         assert_eq!(definitions.len(), 2);
         assert_eq!(profiles[0].definition, profiles[1].definition);
         assert_ne!(profiles[0].definition, profiles[2].definition);
+    }
+
+    #[test]
+    fn a_highest_id_of_u64_max_still_leaves_a_free_id() {
+        let profiles = [profile(u64::MAX, "Top", OperationKind::Cut)];
+        let id = next_profile_id(&profiles).expect("lower ids are free");
+        assert!(id != 0 && id <= MAX_PROFILE_ID);
     }
 
     #[test]

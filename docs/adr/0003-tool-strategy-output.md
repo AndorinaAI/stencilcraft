@@ -95,7 +95,7 @@ defaults, not explicit overrides. The stored values and their legacy meaning rem
 
 ### Tests that change under 2A
 
-- One skip test per driverless tool: Score (Creaser), Draw (Pen), Punch (Print), and
+- One skip test per driverless tool: Score (Creaser), Draw (Pen), Punch, and
   PrintThenCut (Print). Each asserts the geometry is absent, exactly one warning is
   produced, and a Cut in the same document still emits.
 - The characterization golden keeps exact output for Cut, KissCut, DieCut and Engrave.
