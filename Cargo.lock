@@ -1390,7 +1390,7 @@ source = "git+https://github.com/storytold/craft-libs?rev=351401b89f3a58c33535ab
 [[package]]
 name = "craft-gcode"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=351401b89f3a58c33535abc50f73f15c8c8181d6#351401b89f3a58c33535abc50f73f15c8c8181d6"
+source = "git+https://github.com/storytold/craft-libs?rev=ed2e9ec6dcde7982f9094e2dd14047ccf9fbce45#ed2e9ec6dcde7982f9094e2dd14047ccf9fbce45"
 dependencies = [
  "thiserror 2.0.21",
 ]

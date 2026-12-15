@@ -22,7 +22,7 @@ tiny-skia = { version = "0.12", default-features = false, features = ["std"] }
 egui = "0.37"
 eframe = { version = "0.37", features = ["persistence"] }
 rfd = "0.18"
-# All direct craft-libs dependencies use one merged upstream main revision.
+# Prefer one merged craft-libs revision; the G-code and nesting pins are separate.
 craft-ui = { git = "https://github.com/storytold/craft-libs", rev = "351401b89f3a58c33535abc50f73f15c8c8181d6" }
 craft-behavior = { git = "https://github.com/storytold/craft-libs", rev = "351401b89f3a58c33535abc50f73f15c8c8181d6" }
 craft-theme = { git = "https://github.com/storytold/craft-libs", rev = "351401b89f3a58c33535abc50f73f15c8c8181d6" }
@@ -36,7 +36,8 @@ craft-jsonrpc = { git = "https://github.com/storytold/craft-libs", rev = "351401
 craft-mcp = { git = "https://github.com/storytold/craft-libs", rev = "351401b89f3a58c33535abc50f73f15c8c8181d6" }
 craft-dxf = { git = "https://github.com/storytold/craft-libs", rev = "351401b89f3a58c33535abc50f73f15c8c8181d6" }
 craft-eps = { git = "https://github.com/storytold/craft-libs", rev = "351401b89f3a58c33535abc50f73f15c8c8181d6", features = ["paths"] }
-craft-gcode = { git = "https://github.com/storytold/craft-libs", rev = "351401b89f3a58c33535abc50f73f15c8c8181d6" }
+# Keep this pin separate until the broader dependency update handles the plotter API changes.
+craft-gcode = { git = "https://github.com/storytold/craft-libs", rev = "ed2e9ec6dcde7982f9094e2dd14047ccf9fbce45" }
 craft-plotter = { git = "https://github.com/storytold/craft-libs", rev = "351401b89f3a58c33535abc50f73f15c8c8181d6", features = ["serde"] }
 craft-nest = { git = "https://github.com/storytold/craft-libs", rev = "d4f749b034fcdb1db79150a5f0fb99a924f4f996" }
 craft-pdf = { git = "https://github.com/storytold/craft-libs", rev = "351401b89f3a58c33535abc50f73f15c8c8181d6", features = ["write", "paths"] }
