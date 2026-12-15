@@ -51,10 +51,8 @@ pub fn connection_supported(machine: &Capabilities, mode: MakeConnection) -> boo
                 )) && machine.usb_ids().is_some()
             }
             MakeConnection::BluetoothLe => {
-                cfg!(all(
-                    feature = "bluetooth",
-                    any(target_os = "macos", target_os = "linux")
-                )) && machine.firmware.is_some()
+                stencilcraft_engine::hardware::bluetooth_le_available()
+                    && machine.firmware.is_some()
                     && machine.bluetooth == Some(true)
             }
             MakeConnection::BluetoothClassic => {

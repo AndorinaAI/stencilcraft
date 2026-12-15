@@ -1,10 +1,8 @@
-//! Bluetooth LE transport for macOS (CoreBluetooth), through `btleplug`. Linux talks
+//! Bluetooth LE transport for macOS (CoreBluetooth) and Windows (WinRT), through `btleplug`. Linux talks
 //! to BlueZ directly (`ble.rs`); the GATT layout both use is in `ble_gatt.rs`.
 //!
-//! macOS gives an application no list of paired devices, so cutters are found by
-//! listening for advertisements, and a device is named by the UUID the system
-//! gives it. `btleplug` has the same API on Windows (WinRT), which is not enabled
-//! because it has not been tried there.
+//! Discovery listens for advertisements and uses the backend identifier:
+//! a CoreBluetooth UUID on macOS and a Bluetooth address on Windows.
 use super::ble_gatt::{INDICATE, MAX_REPLY, PACKET, SERVICE, WRITE};
 use super::{DEFAULT_TIMEOUT, Transport};
 use crate::{DeviceRegistry, MachineError};
@@ -404,6 +402,14 @@ impl Transport for BleTransport {
                         "Bluetooth LE notification stream closed".into(),
                     ));
                 }
+                #[cfg(target_os = "windows")]
+                Err(_) => {
+                    return Err(MachineError::Transport(
+                        "Bluetooth LE cutter reply timed out; check the cutter before retrying."
+                            .into(),
+                    ));
+                }
+                #[cfg(not(target_os = "windows"))]
                 Err(_) => return Ok(0),
             }
         }

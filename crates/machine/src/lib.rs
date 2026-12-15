@@ -56,7 +56,10 @@ pub use transport::{
     AUTO_PACKET_BYTES, FileTransport, MockTransport, PACKET_BYTES, PacketTransport,
     RecordingTransport, TcpTransport, Transport, TransportSpec,
 };
-#[cfg(all(feature = "bluetooth", any(target_os = "linux", target_os = "macos")))]
+#[cfg(all(
+    feature = "bluetooth",
+    any(target_os = "linux", target_os = "macos", target_os = "windows")
+))]
 pub use transport::{BleTransport, list_ble_devices};
 #[cfg(all(
     feature = "usb",

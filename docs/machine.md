@@ -4,7 +4,7 @@
 explicitly, sends them. It covers the Silhouette/Graphtec family that speaks the
 ASCII GP-GL dialect over USB (vendor `0b4d`, plus `3844` for the CAMEO 5 Alpha
 line), professional Graphtec CE cutters, and any HP-GL or DMPL sign cutter (Roland,
-USCutter, Vinyl Express, …), and Grbl G-code lasers/knife CNCs. Linux and macOS also support Bluetooth LE; Linux adds experimental Bluetooth Classic RFCOMM. Cricut machines
+USCutter, Vinyl Express, …), and Grbl G-code lasers/knife CNCs. Linux and macOS also support Bluetooth LE; Windows has an opt-in preview; Linux adds experimental Bluetooth Classic RFCOMM. Cricut machines
 have registry slots but are export-only — see [Cricut](#cricut). The driver
 architecture (CutJob, Capabilities, Protocol, Transport, DeviceRegistry) is in
 [`machine-architecture.md`](machine-architecture.md).
@@ -217,7 +217,7 @@ run `--bbox` first to see where the job lands.
 | `MockTransport` | — | scripted replies, for tests/simulation |
 | `SerialTransport` | `serial` | tty/COM devices, OS-paired Bluetooth rfcomm ports |
 | `UsbTransport` | `usb` | `nusb` 0.2 (MIT OR Apache-2.0, pure Rust): bulk OUT/IN on interface 0, kernel driver detached, 5 s timeouts. Implemented, not yet exercised on real hardware by us. |
-| Bluetooth | LE and Classic RFCOMM | Linux BLE paired-device discovery and firmware/status queries plus blade-up movement verified on Cameo 4; cutting and Classic remain unverified. macOS BLE (`btleplug`, MIT/Apache-2.0/BSD-3-Clause) discovery, firmware/status/tool queries and a completed Test Cut verified on Cameo 5; the cut's scale and origin were wrong (#211). Windows has no Bluetooth transport. |
+| Bluetooth | LE and Classic RFCOMM | Linux BLE paired-device discovery and firmware/status queries plus blade-up movement verified on Cameo 4; cutting and Classic remain unverified. macOS BLE (`btleplug`, MIT/Apache-2.0/BSD-3-Clause) discovery, firmware/status/tool queries and a completed Test Cut verified on Cameo 5; the cut's scale and origin were wrong (#211). The Windows WinRT backend awaits physical verification. |
 
 CLI:
 
@@ -425,8 +425,7 @@ firmware, ready-status and tool queries were verified over BLE, and a Test Cut
 sent from Make ran to completion. The cut came out at the wrong scale and
 origin; the cause is not yet known (issue #211). Print &
 Cut registration and other models have not been verified. A write failure may occur after
-partial delivery; check the cutter before retrying. Windows has no Bluetooth
-transport yet (issue #210).
+partial delivery; check the cutter before retrying. See the Windows BLE notes below.
 
 ## Bluetooth LE on Linux
 
@@ -444,3 +443,15 @@ and other models have not been verified. A write failure may occur after partial
 delivery; check the cutter before retrying. Protocol characteristic roles are
 from the public [Bluetooth discussion](https://github.com/fablabnbg/inkscape-silhouette/issues/88),
 and were verified with the non-cutting firmware query on this user's cutter.
+
+## Bluetooth LE on Windows
+
+Set `STENCILCRAFT_WINDOWS_BLE_PREVIEW=1` before launching StencilCraft to enable
+the preview. In Make, select **Bluetooth LE**, then **Find Bluetooth cutters**. Windows uses
+the address returned by discovery. The job path checks firmware and readiness
+before sending, then holds the link while it watches for completion. It reports
+completion only after motion followed by settled Ready. The wait is bounded;
+if completion is unconfirmed, check the cutter before retrying.
+
+Pairing requirements, complete job delivery and disconnect behavior still need
+physical validation on Windows. Bluetooth Classic remains Linux-only.

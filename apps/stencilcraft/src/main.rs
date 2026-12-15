@@ -6353,7 +6353,10 @@ impl StencilApp {
             self.offline_make_ui(ui, profile);
             return;
         }
-        #[cfg(all(feature = "bluetooth", any(target_os = "linux", target_os = "macos")))]
+        #[cfg(all(
+            feature = "bluetooth",
+            any(target_os = "linux", target_os = "macos", target_os = "windows")
+        ))]
         if let Some(profile) = profile {
             let previous = self.send.connection_mode;
             let connections: Vec<_> = profile
@@ -6416,7 +6419,7 @@ impl StencilApp {
         } else {
             let (label, command) = if self.send.connection_mode == MakeConnection::BluetoothLe {
                 (
-                    // Linux lists the cutters paired in system settings; macOS listens
+                    // Linux lists the cutters paired in system settings; macOS and Windows listen
                     // for the ones advertising nearby.
                     if cfg!(target_os = "linux") {
                         "Find paired Bluetooth cutters"
