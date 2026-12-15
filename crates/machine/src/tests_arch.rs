@@ -563,4 +563,15 @@ fn grbl_startup_failure_does_not_advance_the_job() {
         assert_eq!(mock.written, b"G21\nM5\n");
         assert!(!log.0.contains(&DriverEvent::Done));
     }
+
+    // A startup success line is not the acknowledgement of the first job line:
+    // the following error belongs to G21, and G90 is never sent.
+    let mut mock = MockTransport::with_replies(&[b">G54G20:ok\r\n", b"error:9\r\n"]);
+    let mut log = Log::default();
+    let err = protocol
+        .send(&mut mock, caps, &program, &mut log)
+        .unwrap_err();
+    assert!(err.to_string().contains("`G21`"), "{err}");
+    assert_eq!(mock.written, b"G21\nM5\n");
+    assert!(!log.0.contains(&DriverEvent::Done));
 }
