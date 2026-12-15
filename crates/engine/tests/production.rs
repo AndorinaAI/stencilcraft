@@ -689,3 +689,77 @@ fn production_mats_report_the_packer_and_keep_legacy_requests() {
         "voxel needs nest"
     );
 }
+
+/// Every operation member is a shape (else the document no longer validates and nothing
+/// exports), and every shape is still in an operation (else it is never cut).
+fn assert_operations_sound(engine: &Engine, after: &str) {
+    engine
+        .doc
+        .validate()
+        .unwrap_or_else(|e| panic!("{after}: {e}"));
+    for shape in engine.doc.shapes() {
+        assert!(
+            engine
+                .doc
+                .operations
+                .iter()
+                .any(|o| o.members.contains(&shape.id)),
+            "{after}: shape {} is in no operation",
+            shape.id
+        );
+    }
+}
+
+#[test]
+fn replacing_shapes_keeps_operation_members_valid() {
+    let commands = [
+        (
+            "combine",
+            serde_json::json!({"command": "shapes.combine", "params": {"ids": [1, 2], "operation": "unite"}}),
+        ),
+        (
+            "weld",
+            serde_json::json!({"command": "shapes.weld", "params": {"ids": [1, 2]}}),
+        ),
+        (
+            "sticker",
+            serde_json::json!({"command": "shapes.create-sticker", "params": {"ids": [1, 2], "border_mm": 2.0}}),
+        ),
+        (
+            "flatten",
+            serde_json::json!({"command": "shapes.flatten", "params": {"ids": [1, 2]}}),
+        ),
+        (
+            "slice",
+            serde_json::json!({"command": "shapes.slice", "params": {"a": 1, "b": 2}}),
+        ),
+    ];
+    for (name, command) in commands {
+        let mut engine = Engine::default();
+        let a = add(&mut engine, rect_path(0.0, 0.0, 20.0, 20.0));
+        let b = add(&mut engine, rect_path(10.0, 0.0, 20.0, 20.0));
+        assert_eq!((a, b), (1, 2));
+        run(&mut engine, command).unwrap();
+        assert_operations_sound(&engine, name);
+        assert!(engine.undo());
+        assert_operations_sound(&engine, &format!("{name}, undone"));
+    }
+
+    // Uncombine gives the members back the combined shape's operation.
+    let mut engine = Engine::default();
+    let a = add(&mut engine, rect_path(0.0, 0.0, 20.0, 20.0));
+    let b = add(&mut engine, rect_path(10.0, 0.0, 20.0, 20.0));
+    let Effect::ShapeAdded { id } = run(
+        &mut engine,
+        serde_json::json!({"command": "shapes.combine", "params": {"ids": [a, b], "operation": "subtract"}}),
+    )
+    .unwrap() else {
+        panic!()
+    };
+    run(
+        &mut engine,
+        serde_json::json!({"command": "shapes.uncombine", "params": {"id": id}}),
+    )
+    .unwrap();
+    assert_operations_sound(&engine, "uncombine");
+}

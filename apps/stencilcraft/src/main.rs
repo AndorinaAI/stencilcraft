@@ -384,6 +384,9 @@ pub enum PanelMode {
 impl Settings for UserPrefs {
     const APP_ID: &'static str = "stencilcraft";
     const SCHEMA_VERSION: u32 = 1;
+    // The names the Windows portable zip ships, so `Location::Auto` keeps settings beside the exe.
+    const PORTABLE_MARKERS: &'static [&'static str] = &[profile::PORTABLE_MARKER];
+    const PORTABLE_DIR: &'static str = profile::PORTABLE_DATA_DIR;
 }
 
 /// An arrow key pressed alone or with Shift: unit direction `(dx, dy)` in screen axes and whether
@@ -1431,8 +1434,25 @@ fn main() -> Result<(), String> {
         return Ok(());
     }
 
+    #[cfg(windows)]
+    let interactive = launch_profile::is_interactive(
+        &argv,
+        std::env::var_os("STENCILCRAFT_NO_STARTUP_DIALOG").as_deref()
+            == Some(std::ffi::OsStr::new("1")),
+    );
     let launch = launch_profile::prepare_launch(build_flavor::COMPILED, argv).map_err(|error| {
         eprintln!("StencilCraft launch profile: {error}");
+        // The Windows release executable has no console for an Explorer launch.
+        #[cfg(windows)]
+        if interactive {
+            i18n::set_current(i18n::resolve(i18n::SYSTEM));
+            let _ = rfd::MessageDialog::new()
+                .set_level(rfd::MessageLevel::Error)
+                .set_title(i18n::t("StencilCraft cannot start"))
+                .set_description(launch_profile::failure_message(&error))
+                .set_buttons(rfd::MessageButtons::Ok)
+                .show();
+        }
         error.to_string()
     })?;
     if launch.is_version_query() {
@@ -2084,35 +2104,16 @@ impl Default for SendTab {
 }
 
 pub fn default_workspace() -> Arc<Workspace<WorkspacePanel>> {
-    workspace_with(FULL_PANELS.to_vec())
+    workspace_with(DOCKED_PANELS.to_vec())
 }
 
-/// Silhouette's right-hand panel strip, in full.
-const FULL_PANELS: &[WorkspacePanel] = &[
+/// The everyday panels docked under Operations. Few enough that each tab shows its whole name
+/// in the 320 pt dock (a crowded panel strip shrinks every tab to its first letters); every
+/// other panel opens from the Window menu.
+const DOCKED_PANELS: &[WorkspacePanel] = &[
     WorkspacePanel::Transform,
     WorkspacePanel::Replicate,
     WorkspacePanel::Offset,
-    WorkspacePanel::Modify,
-    WorkspacePanel::Points,
-    WorkspacePanel::Trace,
-    WorkspacePanel::TextStyle,
-    WorkspacePanel::PageSetup,
-    WorkspacePanel::Effects,
-    WorkspacePanel::Contour,
-    WorkspacePanel::Library,
-    WorkspacePanel::Glyphs,
-    WorkspacePanel::LineStyle,
-    WorkspacePanel::SelectByColor,
-    WorkspacePanel::History,
-    WorkspacePanel::Preferences,
-    WorkspacePanel::Selections,
-    WorkspacePanel::Distort,
-    WorkspacePanel::GraphicStyles,
-    WorkspacePanel::Actions,
-    WorkspacePanel::PixScan,
-    WorkspacePanel::PrintCut,
-    WorkspacePanel::EraseColour,
-    WorkspacePanel::Templates,
 ];
 
 /// Starter Mode's few panels, as in Silhouette (Page Setup, Fill, Line Style, Trace,
@@ -2151,10 +2152,10 @@ fn workspace_with(strip: Vec<WorkspacePanel>) -> Arc<Workspace<WorkspacePanel>> 
                         vec![WorkspacePanel::Operations, WorkspacePanel::Profiles],
                         0,
                     ),
-                    // Silhouette's right-hand panel strip.
+                    // The everyday panels; the rest open from the Window menu.
                     Group::new(strip, 0),
                 ])
-                .with_width(300.0),
+                .with_width(320.0),
             ],
         ),
     );
@@ -2511,10 +2512,9 @@ impl StencilApp {
             if self.prefs.starter_mode {
                 self.workspace = starter_workspace();
             }
+            // The Library panel opens on its own with them: no status line to outstay it.
             if !self.stores.recovered.is_empty() {
                 self.pending_panel = Some(WorkspacePanel::Library);
-                self.status = "recovered designs from an earlier session are in the Library panel"
-                    .to_string();
             }
             self.settings_store = Some(store);
             if !self.prefs.recent_files.is_empty() {
@@ -2652,6 +2652,11 @@ impl StencilApp {
             (true, _, _) => Action::activate(panel),
             (false, PanelMode::Multiple, Some(anchor)) => {
                 Action::open_at(panel, anchor, DockPlacement::group(true, None))
+            }
+            // A panel off the dock joins the everyday panels' group as a tab, where every panel
+            // used to be docked, instead of crowding Properties' group.
+            (false, _, _) if self.workspace.layout().contains(&WorkspacePanel::Transform) => {
+                Action::open_at(panel, WorkspacePanel::Transform, DockPlacement::tab(None))
             }
             (false, _, _) => Action::open(panel, None),
         }];
@@ -5436,6 +5441,29 @@ impl StencilApp {
                 // The old bar's leading, body and trailing cells, in reading order in the bar's body.
                 let _ = Bar::new("Tool options", BarKind::Options)
                     .id_salt("stencilcraft-options")
+                    // Make stays at the bar's far end, where the selection's own controls never move it.
+                    .trailing(|ui, _| {
+                        let noun = if object_count == 1 {
+                            "object"
+                        } else {
+                            "objects"
+                        };
+                        let _ = Text::new(format!("{object_count} {noun}")).show(ui);
+                        let (mode_label, variant) = if send_mode {
+                            ("← Design", Variant::SECONDARY)
+                        } else {
+                            ("Make →", Variant::PRIMARY)
+                        };
+                        if Button::new(mode_label)
+                            .id_salt("opt-send-mode")
+                            .variant(variant)
+                            .size(ControlSize::Sm)
+                            .show(ui)
+                            .clicked()
+                        {
+                            send_mode = !send_mode;
+                        }
+                    })
                     .show(ui, |ui, _| {
                         {
                             let _ = BarTool::new(active_tool.icon(), active_tool.label()).show(ui);
@@ -5648,22 +5676,6 @@ impl StencilApp {
                                 .icon(IconId::new("grid"))
                                 .size(ControlSize::Sm)
                                 .show(ui);
-                            Divider::vertical().show(ui);
-                            let _ = Text::new(format!("{object_count} objects")).show(ui);
-                            let (mode_label, variant) = if send_mode {
-                                ("← Design", Variant::SECONDARY)
-                            } else {
-                                ("Make →", Variant::PRIMARY)
-                            };
-                            if Button::new(mode_label)
-                                .id_salt("opt-send-mode")
-                                .variant(variant)
-                                .size(ControlSize::Sm)
-                                .show(ui)
-                                .clicked()
-                            {
-                                send_mode = !send_mode;
-                            }
                         }
                     });
             });
@@ -9644,9 +9656,9 @@ mod tests {
         app.prefs.panel_mode = PanelMode::Multiple;
         app.show_panel(WorkspacePanel::PixScan);
         // A panel already present (Transform's tab group) moves under the last one too.
-        app.show_panel(WorkspacePanel::Modify);
+        app.show_panel(WorkspacePanel::Replicate);
         let layout = app.workspace.layout();
-        assert!(layout.contains(&WorkspacePanel::Modify));
+        assert!(layout.contains(&WorkspacePanel::Replicate));
         assert!(
             layout.contains(&WorkspacePanel::Glyphs) && layout.contains(&WorkspacePanel::PixScan),
             "Multiple keeps both"
