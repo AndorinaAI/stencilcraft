@@ -233,6 +233,9 @@ pub struct UserPrefs {
     /// Bulk "new operation" actions over more shapes than this ask first
     /// ("Create N operations? Continue?") (D-07; default 10).
     pub bulk_confirm_threshold: u32,
+    /// The profile library size above which the user is warned (default 1000).
+    /// It never stops anything or drops a saved profile.
+    pub profile_limit: usize,
     /// Operation profiles (OP-03), shared across documents. An operation is
     /// linked to a profile when its definition and settings match it.
     pub profiles: operations::Lenient<operations::Profile>,
@@ -360,6 +363,7 @@ impl Default for UserPrefs {
             op_popup_modifier: OpPopupModifier::default(),
             import_legacy_style_operations: false,
             bulk_confirm_threshold: 10,
+            profile_limit: operations::DEFAULT_PROFILE_LIMIT,
             profiles,
             definitions,
             profiles_version: PROFILE_MODEL_VERSION,
@@ -2481,7 +2485,6 @@ impl StencilApp {
             let (mut store, _report) = SettingsStore::<UserPrefs>::open(location);
             self.prefs = store.get().clone();
             let migration = upgrade_profiles(&mut self.prefs);
-            operations::enforce_raw_cap(&mut self.prefs.definitions, &mut self.prefs.profiles);
             if migration.changed() {
                 let p = self.prefs.clone();
                 store.update(|val| *val = p);
@@ -2489,12 +2492,19 @@ impl StencilApp {
             }
             let unreadable =
                 self.prefs.definitions.unreadable_len() + self.prefs.profiles.unreadable_len();
-            let ignored = self.prefs.definitions.ignored() + self.prefs.profiles.ignored();
-            if unreadable > 0 || ignored > 0 || migration.unmigrated > 0 {
-                self.status = format!(
-                    "profiles: {unreadable} unreadable, {ignored} over the saved limit, {} without a definition",
+            let over_limit = operations::profile_limit_warning(
+                self.prefs.profiles.len(),
+                self.prefs.profile_limit,
+            );
+            if unreadable > 0 || over_limit.is_some() || migration.unmigrated > 0 {
+                let mut status = format!(
+                    "profiles: {unreadable} unreadable, {} without a definition",
                     migration.unmigrated
                 );
+                if let Some(warning) = over_limit {
+                    status.push_str(&format!("; {warning}"));
+                }
+                self.status = status;
             }
             self.stores = library_panel::FileStores::open();
             // A fresh install or unavailable saved profile has no identified machine.
@@ -12959,21 +12969,17 @@ profiles = [
     }
 
     #[test]
-    fn prefs_oversized_raw_entries_are_capped() {
-        let mut text = String::from("definitions = [\n");
-        for _ in 0..(crate::operations::MAX_RAW_ENTRIES + 5) {
-            text.push_str("\"hostile\",\n");
+    fn prefs_over_the_profile_limit_keep_every_entry() {
+        let mut text = String::from("profiles = [\n");
+        for id in 1..=(crate::operations::DEFAULT_PROFILE_LIMIT + 5) {
+            text.push_str(&format!(
+                "{{ id = {id}, definition = 0, name = \"P{id}\", kind = \"cut\", settings = {{}}, color = \"#111111\" }},\n"
+            ));
         }
-        text.push_str("]\nprofiles = [\"hostile\"]\n");
+        text.push_str("\"hostile\",\n]\n");
         let prefs = prefs_from_toml(&text);
-        let mut definitions = prefs.definitions;
-        let mut profiles = prefs.profiles;
-        crate::operations::enforce_raw_cap(&mut definitions, &mut profiles);
-        assert!(
-            definitions.unreadable_len() + profiles.unreadable_len()
-                <= crate::operations::MAX_RAW_ENTRIES
-        );
-        assert!(definitions.ignored() + profiles.ignored() > 0);
+        assert!(prefs.profiles.len() > prefs.profile_limit);
+        assert_eq!(prefs.profiles.unreadable_len(), 1);
     }
 
     #[test]
