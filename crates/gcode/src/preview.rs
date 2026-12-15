@@ -157,6 +157,11 @@ struct State {
     current: Option<usize>,
     position: PreviewPoint,
     path: Option<Vec<PreviewPoint>>,
+    /// Paths already kept, per operation, by position. The writer retraces a
+    /// contour once per pass, and a retrace that coincides in space is one line
+    /// in the preview. When passes differ in height or focus, that value must
+    /// join this key so they stay separate paths.
+    seen: std::collections::HashSet<(usize, Vec<(u64, u64)>)>,
 }
 
 impl State {
@@ -354,7 +359,13 @@ impl State {
             .is_some_and(|last| (last.x - first.x).hypot(last.y - first.y) <= 0.001);
         let op = &mut self.operations[index];
         if op.status == PreviewStatus::Emitted {
-            op.paths.push(PreviewPath { points, closed });
+            let key = points
+                .iter()
+                .map(|p| (p.x.to_bits(), p.y.to_bits()))
+                .collect();
+            if self.seen.insert((index, key)) {
+                op.paths.push(PreviewPath { points, closed });
+            }
         }
     }
 

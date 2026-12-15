@@ -85,6 +85,28 @@ M5
 }
 
 #[test]
+fn a_contour_retraced_in_the_same_place_is_one_path() -> Result<(), Box<dyn std::error::Error>> {
+    let pass = |n: u32| {
+        format!("G0 X0 Y0\nM3 S133 ; pass {n} of 3\nG1 X10 Y0\nG1 X10 Y10\nG1 X0 Y0\nM5\n")
+    };
+    let text = format!(
+        "; operation cut (cut)\n; 400 power, 3 passes\n{}{}{}G0 X20 Y20\nM3 S133 ; pass 1 of 3\nG1 X30 Y20\nM5\n",
+        pass(1),
+        pass(2),
+        pass(3)
+    );
+    let preview = parse(&text)?;
+    let op = &preview.operations[0];
+    assert_eq!(op.passes, Some(3));
+    assert_eq!(
+        op.paths.len(),
+        2,
+        "two contours, however many passes each has"
+    );
+    Ok(())
+}
+
+#[test]
 fn rejects_arcs_modes_and_bad_numbers() {
     assert!(matches!(
         parse("; operation cut (cut)\nG2 X0 Y0\n"),
