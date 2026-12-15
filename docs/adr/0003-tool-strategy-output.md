@@ -90,13 +90,16 @@ the other strategies.
 | Round trip, hostile input, docs | StencilCraft | 03-07 | none |
 | `rustfactor` lab crates (`lasercraft-core/cli/io`) | not touched under 1A | `superseded/` | n/a |
 
+The operation and profile editors label 0% power and one pass as G-code export
+defaults, not explicit overrides. The stored values and their legacy meaning remain unchanged.
+
 ### Tests that change under 2A
 
 - One skip test per driverless tool: Score (Creaser), Draw (Pen), Punch (Print), and
   PrintThenCut (Print). Each asserts the geometry is absent, exactly one warning is
   produced, and a Cut in the same document still emits.
-- The characterization golden covers only the five laser kinds (Cut, KissCut, DieCut,
-  Engrave, Perforate); the driverless kinds are not in it.
+- The characterization golden keeps exact output for Cut, KissCut, DieCut and Engrave.
+  Perforate is intentionally skipped, with a warning, until it can output gaps.
 - Surface parity tests (03-06) assert the skip warnings reach the desktop, CLI and MCP
   warning channels, with the same wording on each.
 - `export_report` (03-05) returns the skip warnings alongside the G-code.

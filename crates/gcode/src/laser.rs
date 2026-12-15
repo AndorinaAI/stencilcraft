@@ -2,7 +2,7 @@
 //!
 //! A [`Block`] is one operation and its flattened polylines. The [`Laser`] driver's `prepare`
 //! applies the operation's effective power, feed and passes to the shared writer; its strategies
-//! (Line, Fill, KissCut, DieCut, Perforate) write the contours. The dispatch in
+//! (Line, Fill, KissCut, DieCut) write the contours. The dispatch in
 //! [`crate::default_registry`] decides which tools reach this driver: under ADR 0003 policy 2A
 //! only the Laser process is registered, so driverless tools are skipped, never burned as laser.
 
@@ -151,7 +151,6 @@ impl<'a, 'w> ToolDriver<Process, Strategy, Block<'a>, Sink<'w>> for Laser {
             Strategy::Fill => Some(&Fill),
             Strategy::KissCut => Some(&KissCut),
             Strategy::DieCut => Some(&DieCut),
-            Strategy::Perforate => Some(&Perforate),
             _ => None,
         }
     }
@@ -184,4 +183,4 @@ macro_rules! trace_strategy {
 
 // Line (Cut), Fill (Engrave; Phase 6 replaces its body with the sweep), and the three
 // laser-contour strategies all trace the outline today, so their bytes are unchanged.
-trace_strategy!(Line, Fill, KissCut, DieCut, Perforate);
+trace_strategy!(Line, Fill, KissCut, DieCut);

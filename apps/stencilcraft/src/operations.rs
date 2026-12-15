@@ -448,7 +448,9 @@ pub fn kind_label(kind: OperationKind) -> String {
 /// kinds without a G-code driver.
 pub fn emission_label(kind: OperationKind) -> String {
     match kind.process() {
-        Some(Process::Laser) => format!("Laser ({})", strategy_label(kind.strategy())),
+        Some(Process::Laser) if stencilcraft_gcode::support(kind).is_ok() => {
+            format!("Laser ({})", strategy_label(kind.strategy()))
+        }
         _ => kind_label(kind),
     }
 }
@@ -1471,10 +1473,7 @@ mod tests {
         assert_eq!(emission_label(OperationKind::Cut), "Laser (Line)");
         assert_eq!(emission_label(OperationKind::Engrave), "Laser (Fill)");
         assert_eq!(emission_label(OperationKind::KissCut), "Laser (Kiss cut)");
-        assert_eq!(
-            emission_label(OperationKind::Perforate),
-            "Laser (Perforate)"
-        );
+        assert_eq!(emission_label(OperationKind::Perforate), "Perforate");
     }
 
     #[test]
