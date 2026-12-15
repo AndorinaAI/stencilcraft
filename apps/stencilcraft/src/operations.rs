@@ -125,7 +125,10 @@ pub const DEFAULT_PROFILE_LIMIT: usize = 1000;
 /// `None` while the library is within it.
 pub fn profile_limit_warning(count: usize, limit: usize) -> Option<String> {
     (count > limit).then(|| {
-        format!("the profile library holds {count} profiles, above the {limit} you set as a limit")
+        crate::i18n::fill(
+            "the profile library holds {count} profiles, above the {limit} you set as a limit",
+            &[("count", &count.to_string()), ("limit", &limit.to_string())],
+        )
     })
 }
 
@@ -138,6 +141,9 @@ pub struct Lenient<T> {
     /// Values that failed to deserialize as `T`, stored structurally as the
     /// store's JSON value and written back beside the readable items.
     unreadable: Vec<serde_json::Value>,
+    /// The saved field was not an array, so its one value sits in `unreadable`. While nothing
+    /// else is added it is written back as it was read, not as a one-element array.
+    was_not_an_array: bool,
 }
 
 impl<T> Default for Lenient<T> {
@@ -145,6 +151,7 @@ impl<T> Default for Lenient<T> {
         Self {
             items: Vec::new(),
             unreadable: Vec::new(),
+            was_not_an_array: false,
         }
     }
 }
@@ -205,7 +212,10 @@ where
                 }
             }
             // The field is not an array: keep the whole value aside intact.
-            LenientRepr::One(raw) => out.unreadable.push(raw),
+            LenientRepr::One(raw) => {
+                out.unreadable.push(raw);
+                out.was_not_an_array = true;
+            }
         }
         Ok(out)
     }
@@ -218,6 +228,12 @@ impl<T: Serialize> Serialize for Lenient<T> {
     {
         use serde::ser::SerializeSeq;
 
+        if let [raw] = self.unreadable.as_slice()
+            && self.was_not_an_array
+            && self.items.is_empty()
+        {
+            return raw.serialize(serializer);
+        }
         let mut seq = serializer.serialize_seq(Some(self.items.len() + self.unreadable.len()))?;
         for item in &self.items {
             seq.serialize_element(item)?;
@@ -1053,6 +1069,24 @@ mod tests {
         assert_eq!(definitions.len(), 2);
         assert_eq!(profiles[0].definition, profiles[1].definition);
         assert_ne!(profiles[0].definition, profiles[2].definition);
+    }
+
+    #[test]
+    fn a_saved_field_that_is_not_an_array_is_written_back_as_it_was() {
+        let doc = craft_settings::document::parse("definitions = \"kept\"\n").expect("valid TOML");
+        let (mut probe, _errors) =
+            craft_settings::document::deserialize_sections::<LenientProbe>(&doc);
+        let written = serde_json::to_value(&probe.definitions).expect("serializes");
+        assert_eq!(written, serde_json::json!("kept"));
+        probe
+            .definitions
+            .push(definition(1, Process::Laser, Strategy::Line));
+        let written = serde_json::to_value(&probe.definitions).expect("serializes");
+        assert_eq!(
+            written.as_array().map(Vec::len),
+            Some(2),
+            "once something is added the old value stays beside it"
+        );
     }
 
     #[test]

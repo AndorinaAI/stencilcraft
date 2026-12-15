@@ -361,7 +361,7 @@ impl State {
         if op.status == PreviewStatus::Emitted {
             let key = points
                 .iter()
-                .map(|p| (p.x.to_bits(), p.y.to_bits()))
+                .map(|p| ((p.x + 0.0).to_bits(), (p.y + 0.0).to_bits()))
                 .collect();
             if self.seen.insert((index, key)) {
                 op.paths.push(PreviewPath { points, closed });

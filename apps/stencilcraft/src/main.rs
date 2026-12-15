@@ -2508,15 +2508,22 @@ impl StencilApp {
                 || migration.unmigrated > 0
                 || save_error.is_some()
             {
-                let mut status = format!(
-                    "profiles: {unreadable} unreadable, {} without a definition",
-                    migration.unmigrated
+                let mut status = crate::i18n::fill(
+                    "profiles: {unreadable} unreadable, {unmigrated} without a definition",
+                    &[
+                        ("unreadable", &unreadable.to_string()),
+                        ("unmigrated", &migration.unmigrated.to_string()),
+                    ],
                 );
                 if let Some(warning) = over_limit {
                     status.push_str(&format!("; {warning}"));
                 }
                 if let Some(error) = save_error {
-                    status.push_str(&format!("; the migrated profiles were not saved: {error}"));
+                    status.push_str("; ");
+                    status.push_str(&crate::i18n::fill(
+                        "the migrated profiles were not saved: {error}",
+                        &[("error", &error)],
+                    ));
                 }
                 self.status = status;
             }
