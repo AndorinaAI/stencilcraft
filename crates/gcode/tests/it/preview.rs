@@ -107,6 +107,32 @@ fn a_contour_retraced_in_the_same_place_is_one_path() -> Result<(), Box<dyn std:
 }
 
 #[test]
+fn contours_in_different_places_stay_separate_paths() -> Result<(), Box<dyn std::error::Error>> {
+    let text = "\
+; operation cut (cut)
+G0 X0 Y0
+M3 S100
+G1 X10 Y0
+M5
+G0 X0 Y1
+M3 S100
+G1 X10 Y1
+M5
+G0 X0 Y0
+M3 S100
+G1 X10 Y0
+M5
+";
+    let preview = parse(text)?;
+    assert_eq!(
+        preview.operations[0].paths.len(),
+        2,
+        "two places, and a retrace of the first adds nothing"
+    );
+    Ok(())
+}
+
+#[test]
 fn rejects_arcs_modes_and_bad_numbers() {
     assert!(matches!(
         parse("; operation cut (cut)\nG2 X0 Y0\n"),
