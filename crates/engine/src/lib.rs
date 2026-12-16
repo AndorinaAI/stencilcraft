@@ -2322,6 +2322,9 @@ impl Engine {
                 for layer in &mut self.doc.layers {
                     layer.members.retain(|m| *m != b);
                 }
+                for op in &mut self.doc.operations {
+                    op.members.retain(|m| *m != b);
+                }
                 self.doc.shapes.retain(|s| s.id != b);
             } else if let Some(shape) = self.doc.get_shape_mut(b) {
                 shape.path = rest.to_bezpath();

@@ -1,14 +1,18 @@
-//! StencilCraft G-code job policy mapped onto the shared Craft-Libs G-code writer.
+//! Per-operation G-code export and preview for StencilCraft documents.
+//! The wire format and GRBL replies belong to shared `craft-gcode`.
 
-use stencilcraft_doc::{Document, OperationKind};
-use stencilcraft_geom::path_to_polylines;
+pub mod laser;
+pub mod preview;
 
-pub use craft_gcode::LaserMode;
+pub use stencilcraft_dispatch::SkipReason;
+use stencilcraft_dispatch::{Outcome, Registry};
+use stencilcraft_doc::{Document, OperationKind, Process, Strategy};
 
-/// Most repeated passes a job may ask for.
-pub const MAX_PASSES: u32 = craft_gcode::MAX_PASSES;
-/// Highest power Grbl's `S` word conventionally accepts.
-pub const MAX_POWER: u32 = craft_gcode::MAX_POWER;
+use laser::Sink;
+
+pub use craft_gcode::{
+    Error as WriterError, LaserMode, MAX_PASSES, MAX_POWER, Settings, Writer, check_power,
+};
 
 #[derive(Debug, thiserror::Error)]
 pub enum GcodeError {
@@ -19,7 +23,7 @@ pub enum GcodeError {
 }
 
 /// Output settings shared by the CLI and UI. Mapping layers and selecting operation power is
-/// StencilCraft policy; command syntax and encoding belong to `craft-gcode`.
+/// StencilCraft policy; command syntax and encoding belong to [`craft_gcode`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct GcodeSettings {
     pub feed_mm_per_min: f64,
@@ -44,8 +48,8 @@ impl Default for GcodeSettings {
 }
 
 impl GcodeSettings {
-    fn shared(&self) -> craft_gcode::Settings {
-        craft_gcode::Settings {
+    fn shared(&self) -> Settings {
+        Settings {
             feed_mm_per_min: self.feed_mm_per_min,
             passes: self.passes,
             ramp_power: self.ramp_power,
@@ -57,11 +61,9 @@ impl GcodeSettings {
         self.shared()
             .validate()
             .map_err(|e| GcodeError::Invalid(e.to_string()))?;
-        craft_gcode::check_power("power", self.power)
-            .map_err(|e| GcodeError::Invalid(e.to_string()))?;
+        check_power("power", self.power).map_err(|e| GcodeError::Invalid(e.to_string()))?;
         if let Some(power) = self.engrave_power {
-            craft_gcode::check_power("engrave power", power)
-                .map_err(|e| GcodeError::Invalid(e.to_string()))?;
+            check_power("engrave power", power).map_err(|e| GcodeError::Invalid(e.to_string()))?;
         }
         Ok(())
     }
@@ -71,9 +73,36 @@ impl GcodeSettings {
     }
 }
 
-/// Serialise a document to G-code using the shared writer. Layer filtering, per-operation power,
-/// and document metadata remain app policy; G-code syntax and safe comments are library behavior.
-pub fn export(doc: &Document, settings: &GcodeSettings) -> Result<String, GcodeError> {
+/// The exported program plus the warnings raised for it (skipped operations, clamped passes).
+#[derive(Debug, Clone, PartialEq)]
+pub struct GcodeReport {
+    pub text: String,
+    pub warnings: Vec<String>,
+}
+
+/// The registry that drives one export. ADR 0003 decision 2A: only the Laser tool is registered,
+/// so Score (Creaser), Draw (Pen), Punch and PrintThenCut (Print) have no driver and are skipped
+/// with one warning each, never burned as laser passes.
+pub fn default_registry<'a, 'w>() -> Registry<Process, Strategy, laser::Block<'a>, Sink<'w>> {
+    let mut registry = Registry::new();
+    // The Laser driver serves one tool; registration cannot fail for a fresh registry.
+    let _ = registry.register(laser::Laser);
+    registry
+}
+
+/// Whether the default registry emits an operation of `kind`, or why it does not.
+///
+/// This is the same registry [`export_report`] uses, so the UI can name an
+/// operation's tool without duplicating the driver policy (ADR 0003 decision 2A).
+pub fn support(kind: OperationKind) -> Result<(), SkipReason> {
+    default_registry().supports(kind.process(), kind.strategy())
+}
+
+/// Serialise a document to G-code, returning the program and its warnings.
+///
+/// The operation loop, banner, per-operation comment and hidden-operation skip stay here; power,
+/// feed and passes are applied by the Laser driver's `prepare` and the strokes by its strategy.
+pub fn export_report(doc: &Document, settings: &GcodeSettings) -> Result<GcodeReport, GcodeError> {
     settings.validate()?;
     doc.validate()
         .map_err(|e| GcodeError::Invalid(e.to_string()))?;
@@ -82,8 +111,9 @@ pub fn export(doc: &Document, settings: &GcodeSettings) -> Result<String, GcodeE
         doc.shape_count(),
         doc.kerf.width_mm
     );
-    let mut writer = craft_gcode::Writer::new(settings.shared(), &banner)
-        .map_err(|e| GcodeError::Invalid(e.to_string()))?;
+    let mut writer =
+        Writer::new(settings.shared(), &banner).map_err(|e| GcodeError::Invalid(e.to_string()))?;
+    let mut warnings: Vec<String> = Vec::new();
     for op in doc.operations.iter().filter(|op| !op.kind.is_guide()) {
         let kind = op.kind.kind_name();
         writer.comment(&format!("operation {} ({kind})", op.name));
@@ -91,36 +121,49 @@ pub fn export(doc: &Document, settings: &GcodeSettings) -> Result<String, GcodeE
             writer.comment("(operation hidden, skipped)");
             continue;
         }
-        let power = match op.kind {
-            OperationKind::Engrave => settings.engrave_power.unwrap_or(settings.power),
-            _ => settings.power,
-        };
-        if settings.passes > 1 {
-            writer.comment(&format!(
-                "{power} power, {} passes{}",
-                settings.passes,
-                if settings.ramp_power { ", ramped" } else { "" }
-            ));
-        }
-        for id in &op.members {
-            let Some(shape) = doc.get_shape(*id).filter(|shape| !shape.hidden) else {
-                continue;
+        let block = laser::Block::from_operation(op, doc);
+        // The registry, block and sink borrow the writer and warnings; drop them before the
+        // skip handling below re-borrows those same values.
+        let outcome = {
+            let registry = default_registry();
+            let mut sink = Sink {
+                writer: &mut writer,
+                settings,
+                warnings: &mut warnings,
+                power: settings.power,
             };
-            for polyline in
-                path_to_polylines(&shape.cut_path(), stencilcraft_geom::DEFAULT_FLATTEN_STEPS)
-            {
-                let points: Vec<(f64, f64)> = polyline
-                    .points
-                    .iter()
-                    .map(|point| (point.x, point.y))
-                    .collect();
-                writer
-                    .contour(&points, polyline.closed, power)
-                    .map_err(|e| GcodeError::Write(e.to_string()))?;
+            registry.run(op.kind.process(), op.kind.strategy(), &block, &mut sink)
+        };
+        match outcome {
+            Ok(Outcome::Emitted) => {}
+            Ok(Outcome::Skipped(reason)) => {
+                let why = skip_reason_text(&reason);
+                writer.comment(&format!("operation {} ({kind}) skipped: {why}", op.name));
+                warnings.push(format!("operation {} ({kind}) skipped: {why}", op.name));
             }
+            Err(e) => return Err(GcodeError::Write(e.to_string())),
         }
     }
-    Ok(writer.finish())
+    Ok(GcodeReport {
+        text: writer.finish(),
+        warnings,
+    })
+}
+
+/// Human-readable reason for a skip, without leaking debug formatting into the machine stream.
+fn skip_reason_text(reason: &SkipReason) -> String {
+    match reason {
+        SkipReason::NoTool => "no tool assigned".to_string(),
+        SkipReason::NoDriver(tool) => format!("no G-code driver for tool {tool}"),
+        SkipReason::Unsupported(tool, strategy) => {
+            format!("tool {tool} does not support strategy {strategy}")
+        }
+    }
+}
+
+/// Serialise a document to G-code. Kept as a text-only wrapper so existing callers compile.
+pub fn export(doc: &Document, settings: &GcodeSettings) -> Result<String, GcodeError> {
+    Ok(export_report(doc, settings)?.text)
 }
 
 #[cfg(test)]

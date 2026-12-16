@@ -1942,6 +1942,43 @@ pub fn paint_preview_paths(
     }
 }
 
+/// One emitted operation path for the G-code preview overlay, in millimetres.
+#[derive(Clone, Debug)]
+pub struct GcodePreviewPath {
+    /// The operation's display colour.
+    pub colour: egui::Color32,
+    /// The path's points in millimetres.
+    pub points: Vec<stencilcraft_geom::Point>,
+    /// Whether the last point joins the first.
+    pub closed: bool,
+}
+
+/// Paint the parsed G-code preview over the document: one solid operation-coloured
+/// line per emitted path.
+///
+/// The document is dimmed by a scrim before this runs, so the preview reads against it
+/// without a halo. A path with fewer than two points draws nothing. Colour is a secondary
+/// signal; the preview panel carries the matching text row.
+pub fn paint_gcode_preview(painter: &egui::Painter, view: &View, paths: &[GcodePreviewPath]) {
+    let width = 1.5_f32.max(0.4 * view.zoom);
+    for path in paths {
+        if path.points.len() < 2 {
+            continue;
+        }
+        let points: Vec<egui::Pos2> = path
+            .points
+            .iter()
+            .map(|point| view.world_to_screen(*point))
+            .collect();
+        let shape = if path.closed {
+            egui::Shape::closed_line(points, (width, path.colour))
+        } else {
+            egui::Shape::line(points, (width, path.colour))
+        };
+        painter.add(shape);
+    }
+}
+
 /// The range the canvas scroll bars cover: the mat/board extent (`width_mm` × `height_mm`
 /// from the origin) plus a margin of a tenth of its longer side, at least 20 mm. The bars
 /// widen it to take in the current viewport themselves.
@@ -2623,6 +2660,52 @@ mod tests {
         let mut output = ctx.end_pass();
         output.textures_delta.clear();
         output.shapes.into_iter().map(|c| c.shape).collect()
+    }
+
+    #[test]
+    fn gcode_preview_draws_only_paths_with_two_points() {
+        use super::{GcodePreviewPath, paint_gcode_preview};
+        let colour = egui::Color32::from_rgb(10, 20, 30);
+        let shapes = painted(|painter| {
+            paint_gcode_preview(
+                painter,
+                &View::default(),
+                &[
+                    GcodePreviewPath {
+                        colour,
+                        points: vec![
+                            stencilcraft_geom::Point::new(0.0, 0.0),
+                            stencilcraft_geom::Point::new(5.0, 0.0),
+                        ],
+                        closed: false,
+                    },
+                    GcodePreviewPath {
+                        colour,
+                        points: vec![stencilcraft_geom::Point::new(1.0, 1.0)],
+                        closed: false,
+                    },
+                ],
+            );
+        });
+        let paths: Vec<&egui::epaint::PathShape> = shapes
+            .iter()
+            .filter_map(|shape| match shape {
+                egui::Shape::Path(path) => Some(path),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            paths.len(),
+            1,
+            "one solid line for the path with two points"
+        );
+        let line = paths[0];
+        assert_eq!(line.points.len(), 2);
+        assert_eq!(
+            line.stroke.color,
+            egui::epaint::ColorMode::Solid(colour),
+            "the line takes the supplied operation colour"
+        );
     }
 
     #[test]

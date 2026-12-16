@@ -8,7 +8,14 @@ Feature: Operation profiles
     And "Engrave profile" is on screen
     And "Guide profile" is not on screen
     And "No operation profiles yet" is not on screen
-    And "New profile" is not on screen
+    And "New profile" is on screen
+
+  Scenario: creating a profile from a tool and strategy
+    Given the profiles panel is open
+    Then "Laser · Fill profile" is not on screen
+    When I click "New profile"
+    And I click "Laser · Fill profile"
+    Then "Laser · Fill profile" is on screen
 
   @OP-03
   Scenario: a profile row links the selected operation to its defaults

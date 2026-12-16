@@ -148,9 +148,10 @@ recomputes and round-trips so a kerf build is always present in tests).
   the D-Bus development headers (`libdbus-1-dev` on Debian/Ubuntu). To build the
   desktop without Bluetooth, use `cargo build -p stencilcraft --no-default-features
   --features usb`.
-- **wasm**: planned; until the wasm build exists, `cargo xtask ci` only checks that every
-  dependency stays wasm-buildable on paper (no platform-conditional non-wasm deps added
-  to crates the web app will share). Web shell lands in M5.
+- **Browser preview** — Install the wasm32-unknown-unknown target and Trunk, then
+  run `trunk serve --locked` in `apps/stencilcraft`. See the
+  [hosting notes](../packaging/web/README.md) for packaging and browser requirements.
+  Run the browser build separately from the native workspace checks.
 
 ## Fonts
 
@@ -178,3 +179,7 @@ access to `org.bluez` on the system bus for planned Linux Bluetooth connections.
 This grants broader network access; it does not implement Bluetooth transport.
 Rebuild and reinstall the Flatpak to apply these permissions. See [Flatpak sandbox
 permissions](https://docs.flatpak.org/en/latest/sandbox-permissions.html).
+
+### Windows startup diagnostics
+
+A Windows desktop launch that cannot prepare its profile shows a recovery dialog. For unattended launches, set `STENCILCRAFT_NO_STARTUP_DIALOG=1` to keep errors on stderr and exit without a dialog. Help, version, and `--control` requests do not show it.

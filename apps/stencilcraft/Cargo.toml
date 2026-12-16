@@ -60,7 +60,7 @@ craft-file-import = { workspace = true }
 js-sys = "0.3"
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
-web-sys = { version = "0.3", features = ["Blob", "Document", "File", "HtmlAnchorElement", "HtmlCanvasElement", "Window", "Url"] }
+web-sys = { version = "0.3", features = ["Blob", "Document", "File", "HtmlAnchorElement", "HtmlCanvasElement", "KeyboardEvent", "Window", "Url"] }
 
 [build-dependencies]
 # Icon + VERSIONINFO for stencilcraft.exe; build.rs only uses it when the target is Windows.

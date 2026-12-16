@@ -38,6 +38,7 @@ serial = ["stencilcraft-machine/serial"]
 usb = ["stencilcraft-machine/usb"]
 
 [dev-dependencies]
+kurbo = { workspace = true }
 serde_json = { workspace = true }
 
 [lints]

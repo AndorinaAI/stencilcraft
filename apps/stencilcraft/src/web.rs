@@ -83,7 +83,8 @@ async fn run() -> Result<(), JsValue> {
         .get_element_by_id("stencilcanvas")
         .ok_or_else(|| JsValue::from_str("Missing editor canvas"))?
         .dyn_into::<web_sys::HtmlCanvasElement>()?;
-    eframe::WebRunner::new()
+    let runner = eframe::WebRunner::new();
+    runner
         .start(
             canvas,
             eframe::WebOptions::default(),
@@ -95,6 +96,34 @@ async fn run() -> Result<(), JsValue> {
             }),
         )
         .await?;
+    // Start the picker in the keyboard gesture. Waiting for an editor frame can
+    // lose browser activation, especially while rendering a large document.
+    let window = web_sys::window().ok_or("Missing browser window")?;
+    let open =
+        Closure::<dyn Fn(web_sys::KeyboardEvent)>::new(move |event: web_sys::KeyboardEvent| {
+            if (event.meta_key() || event.ctrl_key())
+                && !event.alt_key()
+                && event.key().eq_ignore_ascii_case("o")
+                && let Some(mut app) = runner.app_mut::<StencilApp>()
+            {
+                event.prevent_default();
+                event.stop_immediate_propagation();
+                if !event.repeat() {
+                    app.web_pick(if event.shift_key() {
+                        Read::Svg
+                    } else {
+                        Read::Document
+                    });
+                }
+            }
+        });
+    // eframe moves keyboard focus between the canvas and its text input.
+    window.add_event_listener_with_callback_and_bool(
+        "keydown",
+        open.as_ref().unchecked_ref(),
+        true,
+    )?;
+    open.forget(); // Owned by the page for the lifetime of the editor.
     if let Some(message) = document.get_element_by_id("startup") {
         message.remove();
     }
@@ -200,15 +229,6 @@ impl StencilApp {
 
     pub(crate) fn web_shortcuts(&mut self, ctx: &eframe::egui::Context) {
         use eframe::egui::{Key, Modifiers};
-        let merge = Modifiers {
-            shift: true,
-            ..Modifiers::COMMAND
-        };
-        if ctx.input_mut(|input| crate::consume_exact(input, merge, Key::O)) {
-            self.web_pick(Read::Svg);
-        } else if ctx.input_mut(|input| crate::consume_exact(input, Modifiers::COMMAND, Key::O)) {
-            self.web_pick(Read::Document);
-        }
         if ctx.input_mut(|input| crate::consume_exact(input, Modifiers::COMMAND, Key::S)) {
             self.web_download_document(false);
         }
@@ -328,7 +348,12 @@ impl StencilApp {
             .doc
             .save_json()
             .map_err(|error| error.to_string())
-            .and_then(|text| download(&name, text.as_bytes()).map_err(label_error))
+             .and_then(|text| {
+                if text.len() > MAX_INPUT {
+                    return Err("Document exceeds the 64 MiB browser open limit. Reduce image sizes before downloading.".to_owned());
+                }
+                download(&name, text.as_bytes()).map_err(label_error)
+            })
         {
             // Clicking the link does not acknowledge a write. The browser can block the
             // download or the user can cancel it, so keep the close-tab discard protection.

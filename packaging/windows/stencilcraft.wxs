@@ -20,11 +20,11 @@
       Name="StencilCraft"
       Manufacturer="Learning Machines LLC"
       Version="$(var.Version)"
-      UpgradeCode="601C6437-08AE-4645-ADCC-27F036C2EA2F"
+      UpgradeCode="800A0221-78BE-4F01-9224-260D121F9BBD"
       Scope="perMachine"
       Compressed="yes"
       Language="1033">
-    <SummaryInformation Description="StencilCraft vector illustration app" Manufacturer="Learning Machines LLC" />
+    <SummaryInformation Description="StencilCraft cutting preparation app" Manufacturer="Learning Machines LLC" />
     <!-- Same-version upgrades let successive pre-releases of one X.Y.Z replace each other
          (MSI versions are numeric, so 1.2.3-rc.1 and 1.2.3-rc.2 are both 1.2.3). -->
     <MajorUpgrade AllowSameVersionUpgrades="yes"
@@ -116,7 +116,7 @@
       <Component Id="StencilcraftApp" Guid="0E8C6C5E-DE4A-4E1D-9DB0-44E8E38C2103">
         <File Id="StencilcraftExe" Source="$(var.BinDir)\stencilcraft.exe" KeyPath="yes">
           <Shortcut Id="StartMenuShortcut" Directory="ProgramMenuFolder" Name="StencilCraft"
-              Description="StencilCraft vector illustration app" WorkingDirectory="INSTALLFOLDER" Advertise="yes"
+              Description="StencilCraft cutting preparation app" WorkingDirectory="INSTALLFOLDER" Advertise="yes"
               Icon="StencilcraftIcon.ico" IconIndex="0" />
         </File>
 
@@ -133,7 +133,7 @@
          app. A per-machine install puts it on the common desktop. `wix msi validate` reports ICE38,
          ICE43 and ICE57 for it: they take a desktop shortcut for per-user data, which it isn't here. -->
     <Component Id="DesktopShortcut" Directory="DesktopFolder" Guid="498F2D4C-E655-47F6-B406-2D4C449B8D26" Condition="INSTALLDESKTOPSHORTCUT">
-      <Shortcut Id="DesktopShortcut" Name="StencilCraft" Description="StencilCraft vector illustration app"
+      <Shortcut Id="DesktopShortcut" Name="StencilCraft" Description="StencilCraft cutting preparation app"
           Target="[#StencilcraftExe]" WorkingDirectory="INSTALLFOLDER" Icon="StencilcraftIcon.ico" IconIndex="0" />
       <RegistryValue Root="HKLM" Key="Software\StencilCraft" Name="DesktopShortcut" Value="1" Type="integer" KeyPath="yes" />
     </Component>

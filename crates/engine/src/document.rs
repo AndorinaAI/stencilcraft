@@ -1738,6 +1738,9 @@ fn guide_make(engine: &mut Engine, ids: &[u64]) -> Result<Effect, EngineError> {
     for layer in &mut engine.doc.layers {
         layer.members.retain(|m| !selected.contains(m));
     }
+    for op in &mut engine.doc.operations {
+        op.members.retain(|m| !selected.contains(m));
+    }
     engine.doc.shapes.retain(|s| !selected.contains(&s.id));
     Ok(Effect::ShapesRemoved { ids })
 }

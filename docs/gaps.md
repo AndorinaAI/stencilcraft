@@ -55,10 +55,19 @@ clean-room posture for studying Silhouette Studio and Cricut Design Space.
    ramp, and the `M4`/`M3` laser-mode switch are settable (`--feed`, `--power`,
    `--engrave-power`, `--passes`, `--ramp`, `--laser-mode`, and the same knobs on
    `export.gcode`); rapids are always emitted with the beam off, and closed contours
-   return to their start point. Missing: a material/machine preset table (the right
+   return to their start point. Per-operation power, speed and passes override those
+   export defaults when set (zero power or speed, and passes equal to 1, mean not set;
+   an operation set to passes 1 cannot override an explicit passes of 3). Under ADR 0003
+   policy 2A, operations whose tool has no G-code driver (Score on a creaser, Draw on a
+   pen, Punch, PrintThenCut) are skipped with one warning each and never burned as laser
+   passes. Perforate is skipped with a warning rather than cutting a continuous outline.
+   Fill, KissCut and DieCut still trace contours; passes above 10 are clamped with a warning. Profiles are GUI-only (no
+   control-channel or MCP method), a gap against AGENTS rule 14. Missing: a material/machine preset table (the right
    numbers for a diode on 3 mm ply are the operator's, not a guess), separate
    first/last-pass settings, Z-based knife/plotter mode with per-pass depth, lead-in
    and lead-out, and corner power compensation on acceleration-limited machines.
+   **Ownership:** the GRBL writer and reply parser live in shared `craft-gcode`.
+   StencilCraft keeps operation dispatch, settings policy, and the export preview locally.
 5. **DXF**: layers carry operation colours (red cut, blue engrave; hidden layers are
    written with a negative index, the DXF "layer off" convention) so CAM tools that
    sort by colour do the right thing. Import reads LINE, LWPOLYLINE (bulges), POLYLINE,
@@ -89,7 +98,7 @@ clean-room posture for studying Silhouette Studio and Cricut Design Space.
    command set is not wrapped in dedicated tools, the JSON channel
    has no fuzz corpus, and a request can only be answered while the window is alive. (The
    document reader does have a malformed-input no-panic corpus now.)
-9. **wasm**: no web build.
+9. **wasm**: the editor preview supports local files and downloads. Full export parity and machine jobs remain open.
 10. **ci**: `xtask layers` checks dependencies by reading manifests (cheap and honest),
    but there is no `cleanroom`/`assets` check yet; `ASSETS.md` is enforced by review only.
 11. **Raster trace**: PNG, JPEG, BMP, GIF, TIFF and WebP import as placed image objects
@@ -290,6 +299,13 @@ clean-room posture for studying Silhouette Studio and Cricut Design Space.
     and `app.screenshot` falls back to a 96 dpi document render, but that render has no
     window chrome, selection or kerf preview, and edits still cannot be applied until the
     window draws again (the headless session could run them off the UI thread).
+
+51. **G-code preview**: the desktop's G-code Preview panel shows a static per-operation
+    legend plus the emitted polylines in each operation's colour, refreshed after edits
+    with a short debounce. The CLI's `run --preview` is text only: it prints a
+    per-operation summary of one `.gcode` export and exits. Missing (Phase 4): travel and
+    order animation, pass stepping, tabs/overcut/focus overlays, a time estimate and
+    machine extents.
 
 The menu-bar placement and proposed engine command for each of these is in
 [`menu-map.md`](menu-map.md).
