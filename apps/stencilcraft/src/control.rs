@@ -308,11 +308,13 @@ mod tests {
     fn ask(port: u16, request: &str) -> String {
         let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("connect");
         writeln!(stream, "{request}").expect("write");
-        let mut response = String::new();
-        BufReader::new(stream)
-            .read_line(&mut response)
-            .expect("read");
-        response
+        let bytes = craft_jsonrpc::read_line(
+            &mut BufReader::new(stream),
+            craft_jsonrpc::Limits::default().max_message_bytes,
+        )
+        .expect("bounded control reply")
+        .expect("server replied");
+        String::from_utf8(bytes).expect("UTF-8 reply")
     }
 
     #[test]
