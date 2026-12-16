@@ -30,6 +30,26 @@ fn error(message: &str) -> MachineError {
     MachineError::Transport(format!("Web Bluetooth: {message}"))
 }
 
+// Keep the browser's diagnostic. A rejected GATT request does not necessarily
+// mean the cutter is missing the service or characteristic.
+fn browser_error(stage: &str, reason: &JsValue) -> MachineError {
+    let details = ["name", "message"]
+        .into_iter()
+        .filter_map(|key| {
+            Reflect::get(reason, &JsValue::from_str(key))
+                .ok()?
+                .as_string()
+        })
+        .filter(|text| !text.is_empty())
+        .collect::<Vec<_>>()
+        .join(": ");
+    if details.is_empty() {
+        return error(stage);
+    }
+    let details: String = details.chars().take(320).collect();
+    error(&format!("{stage} ({details})"))
+}
+
 thread_local! { static PROBE_ACTIVE: Cell<bool> = const { Cell::new(false) }; }
 
 struct ProbeReservation;
@@ -53,6 +73,18 @@ impl Drop for ProbeReservation {
 /// here. Call directly from a user gesture, before other awaits. A dismissed
 /// chooser returns None. An unavailable browser API returns an export fallback.
 pub async fn probe_silhouette_ble() -> Result<Option<SilhouetteBleProbe>, MachineError> {
+    probe_with_filter(false).await
+}
+
+/// Restrict the chooser to models whose cutter service is already visible.
+/// This excludes same-named Classic entries but can hide undiscovered LE services.
+pub async fn probe_silhouette_ble_by_service() -> Result<Option<SilhouetteBleProbe>, MachineError> {
+    probe_with_filter(true).await
+}
+
+async fn probe_with_filter(
+    require_service: bool,
+) -> Result<Option<SilhouetteBleProbe>, MachineError> {
     let _reservation = ProbeReservation::acquire()?;
     let window =
         web_sys::window().ok_or_else(|| error("use a browser window or export the file"))?;
@@ -69,10 +101,17 @@ pub async fn probe_silhouette_ble() -> Result<Option<SilhouetteBleProbe>, Machin
     }
     let filters: Vec<_> = names
         .iter()
-        .map(|name| {
-            let filter = BluetoothLeScanFilterInit::new();
-            filter.set_name(name);
-            filter
+        .flat_map(|name| {
+            let exact = BluetoothLeScanFilterInit::new();
+            exact.set_name(name);
+            // Include the delimiter so a base model cannot match its Plus/Pro variants.
+            let unit = BluetoothLeScanFilterInit::new();
+            unit.set_name_prefix(&format!("{name}-"));
+            if require_service {
+                exact.set_services(&[SERVICE.into()]);
+                unit.set_services(&[SERVICE.into()]);
+            }
+            [exact, unit]
         })
         .collect();
     let options = RequestDeviceOptions::new();
@@ -111,28 +150,28 @@ pub async fn probe_silhouette_ble() -> Result<Option<SilhouetteBleProbe>, Machin
     let connection = Connection(server);
     deadline(&window, CONNECT_TIMEOUT_MS, connection.0.connect())
         .await?
-        .map_err(|_| error("could not connect to the cutter"))?;
+        .map_err(|reason| browser_error("could not connect to the cutter", &reason))?;
     let service = deadline(
         &window,
         OP_TIMEOUT_MS,
         connection.0.get_primary_service_with_str(SERVICE),
     )
     .await?
-    .map_err(|_| error("the selected device lacks the cutter GATT service"))?;
+    .map_err(|reason| browser_error("could not open the cutter GATT service", &reason))?;
     let writer = deadline(
         &window,
         OP_TIMEOUT_MS,
         service.get_characteristic_with_str(WRITE),
     )
     .await?
-    .map_err(|_| error("the device lacks the cutter write characteristic"))?;
+    .map_err(|reason| browser_error("could not open the write characteristic", &reason))?;
     let reader = deadline(
         &window,
         OP_TIMEOUT_MS,
         service.get_characteristic_with_str(INDICATE),
     )
     .await?
-    .map_err(|_| error("the device lacks the cutter reply characteristic"))?;
+    .map_err(|reason| browser_error("could not open the reply characteristic", &reason))?;
 
     let inbox = Rc::new(RefCell::new(Inbox::default()));
     let notifier_inbox = Rc::clone(&inbox);
@@ -172,7 +211,7 @@ pub async fn probe_silhouette_ble() -> Result<Option<SilhouetteBleProbe>, Machin
     )?;
     deadline(&window, OP_TIMEOUT_MS, reader.start_notifications())
         .await?
-        .map_err(|_| error("could not listen for cutter replies"))?;
+        .map_err(|reason| browser_error("could not listen for cutter replies", &reason))?;
     let mut transport = ReadOnlyTransport {
         window,
         connection: Some(connection),
@@ -271,7 +310,7 @@ impl AsyncTransport for ReadOnlyTransport {
             .map_err(|_| error("could not write the probe"))?;
         deadline(&self.window, OP_TIMEOUT_MS, promise)
             .await?
-            .map_err(|_| error("the cutter did not accept the probe"))?;
+            .map_err(|reason| browser_error("could not send the query", &reason))?;
         self.connection = Some(connection);
         Ok(())
     }

@@ -47,6 +47,16 @@ pub(super) fn by_advertised_name<'a>(
     registry: &'a DeviceRegistry,
     name: &str,
 ) -> Option<&'a Capabilities> {
+    // Advertisements can append a unit identifier. Strip it only for discovery,
+    // never when validating the model returned by the firmware query.
+    let model = match name.rsplit_once('-') {
+        Some((model, id)) if !id.is_empty() && id.bytes().all(|b| b.is_ascii_hexdigit()) => model,
+        _ => name,
+    };
+    exact_model(registry, model)
+}
+
+fn exact_model<'a>(registry: &'a DeviceRegistry, name: &str) -> Option<&'a Capabilities> {
     let mut candidates =
         profiles(registry).filter(|m| names(m).any(|alias| alias.eq_ignore_ascii_case(name)));
     let matched = candidates.next()?;
@@ -77,7 +87,7 @@ fn firmware_model<'a>(registry: &'a DeviceRegistry, firmware: &str) -> Option<&'
     if !decimal(major) || !rest.split('.').all(decimal) {
         return None;
     }
-    let model = by_advertised_name(registry, name.trim_end())?;
+    let model = exact_model(registry, name.trim_end())?;
     let shared_match = registry.by_firmware(model.firmware.as_deref()?)?;
     (shared_match.id == model.id).then_some(model)
 }
@@ -154,7 +164,7 @@ mod tests {
     }
 
     #[test]
-    fn chooser_names_are_exact_eligible_and_unique() {
+    fn chooser_names_are_eligible_and_unique() {
         let registry = DeviceRegistry::builtin();
         let chosen_names = chooser_names(registry);
         for (name, id) in [
@@ -174,6 +184,9 @@ mod tests {
         }
         for excluded in [
             "CAMEO 4 extra",
+            "CAMEO 4-",
+            "CAMEO 4-123-456",
+            "CAMEO 4-unknown",
             "CAMEO PRO MARK2",
             "CAMEO 6",
             "PORTRAIT2",
@@ -221,6 +234,11 @@ make_connections = ["bluetooth-le"]
     fn probe_confirms_firmware_before_readiness_and_never_sends_motion() {
         let queries = [VERSION_QUERY, ESC_STATUS.as_bytes()].concat();
         for (advert, firmware, expected) in [
+            (
+                "CAMEO 4-1A2B3C4",
+                b"CAMEO 4 V1.20\x03".as_slice(),
+                "cameo-4",
+            ),
             ("Cameo 4", b"CAMEO 4 V1.20\x03".as_slice(), "cameo-4"),
             (
                 "CAMEO 4 PLUS",
@@ -242,6 +260,7 @@ make_connections = ["bluetooth-le"]
         }
         for firmware in [
             b"CAMEO 4 PLUS V1.20".as_slice(),
+            b"CAMEO 4-1A2B3C4 V1.20",
             b"CAMEO 4 V1.",
             b"CAMEO 4",
             b"UNLISTED CAMEO 4 V1.20",

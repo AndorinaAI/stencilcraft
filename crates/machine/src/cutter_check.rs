@@ -15,7 +15,7 @@ mod browser {
         MachineError,
         transport::{
             AsyncTransport, WebUsbTransport, classic_models, probe_silhouette_ble,
-            probe_silhouette_classic,
+            probe_silhouette_ble_by_service, probe_silhouette_classic,
         },
     };
     use wasm_bindgen::{JsCast, JsValue, closure::Closure};
@@ -25,6 +25,7 @@ mod browser {
     enum Check {
         Usb,
         Ble,
+        BleByService,
         Classic,
     }
 
@@ -41,6 +42,7 @@ mod browser {
                 }
                 None
             }
+            Check::BleByService => probe_silhouette_ble_by_service().await?,
             Check::Ble => probe_silhouette_ble().await?,
             Check::Classic => {
                 probe_silhouette_classic(&model, |stage| result.set_text_content(Some(stage)))
@@ -72,6 +74,8 @@ mod browser {
             option.set_text_content(Some(&model.name));
             list.append_child(&option)?;
         }
+        let filter = element("filter")?.dyn_into::<HtmlSelectElement>()?;
+        filter.set_disabled(false);
         let result = element("result")?;
         let usb = element("usb")?.dyn_into::<HtmlButtonElement>()?;
         let ble = element("ble")?.dyn_into::<HtmlButtonElement>()?;
@@ -82,6 +86,7 @@ mod browser {
             (&classic, Check::Classic),
         ] {
             let initiating = button.clone();
+            let filter = filter.clone();
             let controls = (
                 usb.clone(),
                 ble.clone(),
@@ -93,6 +98,13 @@ mod browser {
             let handler = Closure::<dyn Fn()>::new(move || {
                 let (usb, ble, models, result, classic, paired) = controls.clone();
                 let focus = initiating.clone();
+                let filter = filter.clone();
+                let mode = if matches!(mode, Check::Ble) && filter.value() == "service" {
+                    Check::BleByService
+                } else {
+                    mode
+                };
+                filter.set_disabled(true);
                 classic.set_disabled(true);
                 paired.set_disabled(true);
                 usb.set_disabled(true);
@@ -121,6 +133,7 @@ mod browser {
                     models.set_disabled(false);
                     classic.set_disabled(paired.length() == 0);
                     paired.set_disabled(false);
+                    filter.set_disabled(false);
                     let _ = focus.focus();
                 });
             });
