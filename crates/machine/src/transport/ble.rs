@@ -24,19 +24,27 @@ fn runtime() -> Result<tokio::runtime::Runtime, MachineError> {
 /// Paired BlueZ devices whose names match a known Bluetooth-capable cutter.
 /// Returns (address, model id, display name); no cutter commands are sent.
 pub fn list_ble_devices() -> Result<Vec<(String, String, String)>, MachineError> {
+    paired_cutters(SERVICE, crate::MakeConnection::BluetoothLe)
+}
+
+/// Only paired ports advertising the Bluetooth Serial Port Profile. No connection is opened.
+pub fn list_classic_devices() -> Result<Vec<(String, String, String)>, MachineError> {
+    paired_cutters(
+        "00001101-0000-1000-8000-00805f9b34fb",
+        crate::MakeConnection::BluetoothClassic,
+    )
+}
+
+fn paired_cutters(
+    service: &str,
+    mode: crate::MakeConnection,
+) -> Result<Vec<(String, String, String)>, MachineError> {
+    let discovery_error = |e| MachineError::Transport(format!("Bluetooth discovery: {e}"));
     let rt = runtime()?;
     rt.block_on(async {
-        let session = bluer::Session::new()
-            .await
-            .map_err(|e| error("session", e))?;
-        let adapter = session
-            .default_adapter()
-            .await
-            .map_err(|e| error("adapter", e))?;
-        let addresses = adapter
-            .device_addresses()
-            .await
-            .map_err(|e| error("discovery", e))?;
+        let session = bluer::Session::new().await.map_err(discovery_error)?;
+        let adapter = session.default_adapter().await.map_err(discovery_error)?;
+        let addresses = adapter.device_addresses().await.map_err(discovery_error)?;
         let mut found = Vec::new();
         for address in addresses {
             let Ok(device) = adapter.device(address) else {
@@ -50,7 +58,7 @@ pub fn list_ble_devices() -> Result<Vec<(String, String, String)>, MachineError>
                 .await
                 .ok()
                 .flatten()
-                .is_some_and(|uuids| uuids.iter().any(|uuid| uuid.to_string() == SERVICE));
+                .is_some_and(|uuids| uuids.iter().any(|uuid| uuid.to_string() == service));
             if !has_service {
                 continue;
             }
@@ -60,7 +68,7 @@ pub fn list_ble_devices() -> Result<Vec<(String, String, String)>, MachineError>
             let Some(caps) = DeviceRegistry::builtin().by_firmware(&name) else {
                 continue;
             };
-            if caps.bluetooth == Some(true) {
+            if caps.bluetooth == Some(true) && caps.make_connections.contains(&mode) {
                 found.push((address.to_string(), caps.id.clone(), name));
             }
         }

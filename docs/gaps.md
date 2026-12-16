@@ -161,7 +161,7 @@ clean-room posture for studying Silhouette Studio and Cricut Design Space.
     colour, assigning lines to tool holder 1 or 2 (or skipping them) on the cut preview,
     and advanced material settings (acceleration, track enhancing, kraft-blade loop
     corners).
-22. **Machine connection**: Linux BLE finds paired cutters and has verified Cameo 4 firmware/status queries and blade-up movement; cutting and Classic RFCOMM remain unverified. macOS finds advertising BLE cutters and has verified Cameo 5 firmware, status and tool queries and a Test Cut that ran to completion, at the wrong scale and origin (#211); it has no Classic transport; Windows has no Bluetooth transport. CLI supports serial/CDC and feature-gated USB bulk, device
+22. **Machine connection**: Linux BLE finds paired cutters and has verified Cameo 4 firmware/status queries and blade-up movement; Linux Classic lists paired serial cutters and a Cameo 4 answered firmware and status queries. Reconnection is intermittent. Channel detection and cutting verification remain open. macOS finds advertising BLE cutters and has verified Cameo 5 firmware, status and tool queries and a Test Cut that ran to completion, at the wrong scale and origin (#211); it has no Classic transport; Windows has no Bluetooth transport. CLI supports serial/CDC and feature-gated USB bulk, device
     discovery and status queries; USB and registration-mark sessions need real hardware
     validation. Desktop USB and BLE discovery and submission are available (paired cutters on Linux, a scan for advertising cutters on macOS); live status, active Bluetooth scanning on Linux, interactive mat preview,
     multi-cutter output and batch jobs remain open. Cricut hardware control is out of

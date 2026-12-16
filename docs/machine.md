@@ -217,7 +217,7 @@ run `--bbox` first to see where the job lands.
 | `MockTransport` | — | scripted replies, for tests/simulation |
 | `SerialTransport` | `serial` | tty/COM devices, OS-paired Bluetooth rfcomm ports |
 | `UsbTransport` | `usb` | `nusb` 0.2 (MIT OR Apache-2.0, pure Rust): bulk OUT/IN on interface 0, kernel driver detached, 5 s timeouts. Implemented, not yet exercised on real hardware by us. |
-| Bluetooth | LE and Classic RFCOMM | Linux BLE paired-device discovery and firmware/status queries plus blade-up movement verified on Cameo 4; cutting and Classic remain unverified. macOS BLE (`btleplug`, MIT/Apache-2.0/BSD-3-Clause) discovery, firmware/status/tool queries and a completed Test Cut verified on Cameo 5; the cut's scale and origin were wrong (#211). The Windows WinRT backend awaits physical verification. |
+| Bluetooth | LE and Classic RFCOMM | Linux BLE paired-device discovery and firmware/status queries plus blade-up movement verified on Cameo 4; Classic firmware and status queries verified on Cameo 4 with intermittent reconnects. Cutting remains unverified. macOS BLE (`btleplug`, MIT/Apache-2.0/BSD-3-Clause) discovery, firmware/status/tool queries and a completed Test Cut verified on Cameo 5; the cut's scale and origin were wrong (#211). The Windows WinRT backend awaits physical verification. |
 
 CLI:
 
@@ -388,15 +388,19 @@ The chosen tool is not auto-detected. Hardware behavior remains unverified.
 
 ## Bluetooth Classic on Linux (experimental)
 
-Pair the cutter's **Classic** Bluetooth device in Linux settings first. In Make,
-select Bluetooth Classic, enter its Classic address and the RFCOMM channel from
-its service record, and select its model. Validate the job before sending. The
-transport checks the firmware against the selected model before sending cut data.
-The address and channel are not discovered automatically; an OS connection to the
-BLE endpoint does not establish a Classic RFCOMM connection. Bluetooth Classic
-requires a desktop build with the `bluetooth` feature (on by default on Linux).
-It has not been validated on hardware. Automatic pairing and active discovery remain unsupported; paired BLE discovery is supported. A Bluetooth failure can occur after partial delivery;
-inspect the cutter before retrying.
+Pair the cutter in system settings. In Make, select **Bluetooth Classic**,
+choose **Find paired Classic cutters**, then select the paired cutter by name.
+Linux lists recognized cutters with the Serial Port Profile. This separates
+them from same-named LE devices. Discovery does not open a connection.
+For an unrecognized name, **Enter address manually** remains available.
+The RFCOMM channel defaults to 1. Use the channel in the device's service
+record if it differs. Channel detection and automatic pairing are unsupported.
+
+Validate the job before sending. The transport checks firmware against the
+selected model before sending cut data. A Cameo 4 answered firmware and
+readiness queries on channel 1, though reconnects sometimes timed out.
+Cutting remains unverified. Inspect the cutter before retrying a failed send
+because some data may have arrived. Linux enables the `bluetooth` feature by default.
 
 The Flatpak requires Bluetooth socket, network namespace and BlueZ permissions;
 see [development](development.md#flatpak-bluetooth-access).

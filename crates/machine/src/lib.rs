@@ -48,8 +48,6 @@ pub use protocol::{
     encode_registration, protocol_for,
 };
 pub use registry::{BUILTIN_MACHINES_TOML, DeviceRegistry, USB_VENDORS, UsbIds};
-#[cfg(all(feature = "bluetooth", target_os = "linux"))]
-pub use transport::BluetoothTransport;
 #[cfg(feature = "serial")]
 pub use transport::SerialTransport;
 pub use transport::{
@@ -61,6 +59,8 @@ pub use transport::{
     any(target_os = "linux", target_os = "macos", target_os = "windows")
 ))]
 pub use transport::{BleTransport, list_ble_devices};
+#[cfg(all(feature = "bluetooth", target_os = "linux"))]
+pub use transport::{BluetoothTransport, list_classic_devices};
 #[cfg(all(
     feature = "usb",
     not(any(target_arch = "wasm32", target_os = "freebsd"))
