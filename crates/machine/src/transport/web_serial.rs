@@ -32,7 +32,7 @@ mod browser {
     };
     use crate::{DeviceRegistry, ESC_STATUS, MachineError, MakeConnection, Support};
     use craft_plotter::gpgl::silhouette::VERSION_QUERY;
-    use js_sys::{Reflect, Uint8Array};
+    use js_sys::{Array, Promise, Reflect, Uint8Array};
     use wasm_bindgen::{JsCast, JsValue};
     use wasm_bindgen_futures::spawn_local;
     use web_sys::{
@@ -176,6 +176,22 @@ mod browser {
             if ![VERSION_QUERY, ESC_STATUS.as_bytes()].contains(&bytes) {
                 return Err(error("only firmware and readiness queries are allowed"));
             }
+            if bytes == ESC_STATUS.as_bytes() {
+                // An already queued read settles ahead of the sentinel. If the
+                // queue is empty, releasing the reader rejects the pending read,
+                // whose rejection is handled by race. Never consume the next reply.
+                let reader = Reader(
+                    ReadableStreamDefaultReader::new(&self.port()?.readable())
+                        .map_err(|_| error("cannot check pending serial data"))?,
+                );
+                let pending = Array::of2(&reader.0.read(), &JsValue::UNDEFINED);
+                let first = Promise::race(&pending)
+                    .await
+                    .map_err(|_| error("serial port failed before readiness"))?;
+                if !first.is_undefined() {
+                    return Err(error("unexpected serial data before readiness"));
+                }
+            }
             let writer = Writer(
                 WritableStreamDefaultWriter::new(&self.port()?.writable())
                     .map_err(|_| error("cannot acquire serial writer"))?,
@@ -212,11 +228,23 @@ mod browser {
             }
         }
         async fn disconnect(&mut self) -> Result<(), MachineError> {
-            if let Some(port) = self.0.take() {
-                port.close()
-                    .await
-                    .map_err(|_| error("could not close the port"))?;
-            }
+            let Some(port) = self.0.take() else {
+                return Ok(());
+            };
+            // A UI deadline must not drop the owner of an in-flight close.
+            // On rejection Session::drop makes a final cleanup attempt.
+            let (tx, rx) = futures_channel::oneshot::channel();
+            spawn_local(async move {
+                let mut owner = Session(Some(port.clone()));
+                let closed = port.close().await;
+                if closed.is_ok() {
+                    owner.0 = None;
+                }
+                let _ = tx.send(closed);
+            });
+            rx.await
+                .map_err(|_| error("closing the port was interrupted"))?
+                .map_err(|_| error("could not close the port"))?;
             Ok(())
         }
     }
