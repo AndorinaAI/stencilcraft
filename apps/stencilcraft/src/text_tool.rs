@@ -685,6 +685,7 @@ impl StencilApp {
         let mut size = self.text_size;
         let mut style = self.text_style.clone();
         let mut family = self.text_family.clone();
+        #[cfg(not(target_arch = "wasm32"))]
         let mut pick_font = false;
         let query = style.query.to_lowercase();
         let matching: Vec<String> = self
@@ -753,6 +754,7 @@ impl StencilApp {
                 let _ = Select::new("Font", Bind::bound(&mut family), &family_entries)
                     .id_salt("text-font")
                     .show(ui);
+                #[cfg(not(target_arch = "wasm32"))]
                 if button(ui, "Load Font File…", true) {
                     pick_font = true;
                 }
@@ -900,6 +902,7 @@ impl StencilApp {
         if changed {
             self.apply_text_style(edit);
         }
+        #[cfg(not(target_arch = "wasm32"))]
         if pick_font
             && let Some(path) = rfd::FileDialog::new()
                 .add_filter("Fonts", &["ttf", "otf", "ttc"])

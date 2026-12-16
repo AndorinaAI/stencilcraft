@@ -6319,6 +6319,7 @@ dependencies = [
  "craft-automation",
  "craft-behavior",
  "craft-draw",
+ "craft-file-import",
  "craft-font-manager",
  "craft-host",
  "craft-i18n",
@@ -6334,6 +6335,7 @@ dependencies = [
  "craft-window",
  "eframe",
  "egui_kittest",
+ "js-sys",
  "kurbo",
  "log",
  "rfd 0.18.0",
@@ -6357,6 +6359,9 @@ dependencies = [
  "stencilcraft-ui-egui",
  "tiny-skia 0.12.0",
  "vectorcraft-text",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
  "winresource",
 ]
 

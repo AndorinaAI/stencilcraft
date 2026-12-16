@@ -98,7 +98,7 @@ clean-room posture for studying Silhouette Studio and Cricut Design Space.
    command set is not wrapped in dedicated tools, the JSON channel
    has no fuzz corpus, and a request can only be answered while the window is alive. (The
    document reader does have a malformed-input no-panic corpus now.)
-9. **wasm**: no web build.
+9. **wasm**: the editor preview supports local files and downloads. Full export parity and machine jobs remain open.
 10. **ci**: `xtask layers` checks dependencies by reading manifests (cheap and honest),
    but there is no `cleanroom`/`assets` check yet; `ASSETS.md` is enforced by review only.
 11. **Raster trace**: PNG, JPEG, BMP, GIF, TIFF and WebP import as placed image objects

@@ -148,9 +148,10 @@ recomputes and round-trips so a kerf build is always present in tests).
   the D-Bus development headers (`libdbus-1-dev` on Debian/Ubuntu). To build the
   desktop without Bluetooth, use `cargo build -p stencilcraft --no-default-features
   --features usb`.
-- **wasm**: planned; until the wasm build exists, `cargo xtask ci` only checks that every
-  dependency stays wasm-buildable on paper (no platform-conditional non-wasm deps added
-  to crates the web app will share). Web shell lands in M5.
+- **Browser preview** — Install the wasm32-unknown-unknown target and Trunk, then
+  run `trunk serve --locked` in `apps/stencilcraft`. See the
+  [hosting notes](../packaging/web/README.md) for packaging and browser requirements.
+  Run the browser build separately from the native workspace checks.
 
 ## Fonts
 

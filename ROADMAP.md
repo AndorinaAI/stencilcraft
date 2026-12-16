@@ -18,7 +18,7 @@ edits shapes, previews kerf, saves/opens `.stencilcraft`.
 | Agent surface | working | CLI `run`/MCP tools and legacy JSON-lines control; desktop `--control` drives the visible document; shared bounded JSON-RPC and MCP session envelopes |
 | Machine control | preliminary | 32-model catalog (Silhouette/Graphtec, Graphtec CE, generic GP-GL/HP-GL/DMPL), limit-checked encoders, `nusb` USB, Bluetooth LE on Linux (BlueZ) and macOS (CoreBluetooth) and Linux Bluetooth Classic; Cameo 4 BLE firmware/status and blade-up movement verified on Linux, Cameo 5 BLE queries and a completed Test Cut verified on macOS, cut scale and origin wrong (#211) (docs/machine.md) |
 | Craft-libs & parity | integrated | `craft-ui`, `craft-theme`, `craft-window`, `craft-settings`, `craft-atomic` integrated across desktop app; design aligns with VectorCraft and laser/vinyl prep suites |
-| Platforms | preliminary | desktop native OK; wasm planned |
+| Platforms | preliminary | desktop native OK; WASM editor preview with browser file import and download |
 
 ## Milestones
 

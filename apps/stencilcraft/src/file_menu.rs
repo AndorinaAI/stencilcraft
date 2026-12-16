@@ -64,6 +64,7 @@ pub const EXPORT_DPI: f64 = 300.0;
 
 impl StencilApp {
     /// Keep both desktop image pickers in sync with the shared raster capability registry.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn import_image_dialog(&mut self) {
         let extensions: Vec<_> = stencilcraft_import::FORMAT_CAPABILITIES
             .iter()
@@ -78,6 +79,7 @@ impl StencilApp {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn import_vector_dialog(&mut self, kind: ImportKind) {
         let (name, extensions) = kind.filter();
         if let Some(path) = rfd::FileDialog::new()
@@ -99,6 +101,7 @@ impl StencilApp {
             .map_err(|e| e.to_string())
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn export_dialog(&mut self, kind: ExportKind) {
         let Some(path) = rfd::FileDialog::new()
             .add_filter(kind.label(), &[kind.extension()])
@@ -126,6 +129,7 @@ impl StencilApp {
         stencilcraft_doc::save_to(&self.engine.doc, path).map_err(|e| e.to_string())
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn save_copy_dialog(&mut self) {
         let suggested_name = format!(
             "{} copy.{}",
@@ -166,6 +170,7 @@ impl StencilApp {
 
     /// File › Save Selection As: save just the selection as its own document; the open
     /// document and its file are unchanged.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn save_selection_dialog(&mut self) {
         let Some(doc) = self.selection_document() else {
             self.status = "select shapes to save".to_string();

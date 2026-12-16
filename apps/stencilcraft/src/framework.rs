@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use eframe::egui;
 
-#[cfg(test)]
+#[cfg(any(test, target_arch = "wasm32"))]
 use craft_host::target::Caps;
 use craft_host::target::{Backend, ShellInfo};
 use craft_host::{AppInfo, Host};
@@ -22,7 +22,7 @@ use craft_ui::runtime::focus::{EditSet, KeyUse};
 use craft_ui::runtime::frame::FrameInput;
 use craft_ui::runtime::keys::{Intent, with_window_intents};
 use craft_ui::shell::embed::{self, CloseDecision};
-#[cfg(test)]
+#[cfg(any(test, target_arch = "wasm32"))]
 use craft_window::system::NoWindows;
 use craft_window::system::{SystemWindows, WindowSystem};
 
@@ -120,7 +120,7 @@ pub fn install(ctx: &egui::Context, frame: craft_window::policy::Decision) -> Re
 }
 
 /// Installs the runtime with no window system: for every test harness that runs the app's UI.
-#[cfg(test)]
+#[cfg(any(test, target_arch = "wasm32"))]
 pub fn install_headless(ctx: &egui::Context) -> Result<(), String> {
     let mut shell = ShellInfo::default();
     // The harness reads the accessibility tree of the window, which has no native menu bar:
@@ -183,7 +183,10 @@ pub fn before_input(
 
 /// Each pass, first in `ui`: hands the runtime the native window.
 pub fn before_ui(ctx: &egui::Context, frame: &eframe::Frame) {
+    #[cfg(not(target_arch = "wasm32"))]
     embed::before_ui(ctx, frame);
+    #[cfg(target_arch = "wasm32")]
+    let _ = (ctx, frame);
 }
 
 /// Each frame, last in `logic`: the root window's close path. StencilCraft autosaves and keeps

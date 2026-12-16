@@ -240,6 +240,12 @@ pub fn make_export_counts(doc: &stencilcraft_doc::Document) -> (usize, usize) {
 }
 
 impl StencilApp {
+    #[cfg(target_arch = "wasm32")]
+    fn export_make_vector(&mut self, _extension: &str) {
+        self.web_unavailable();
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     fn export_make_vector(&mut self, extension: &str) {
         let label = extension.to_ascii_uppercase();
         if let Some(path) = rfd::FileDialog::new()

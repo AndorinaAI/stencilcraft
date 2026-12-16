@@ -321,7 +321,16 @@ fn file(app: &StencilApp) -> Vec<MenuEntry<A>> {
         SEP,
         item("Close", A::CloseDoc).shortcut(kbd(CMD, Key::W)).into(),
         todo("Close All"),
-        item("Save", A::SaveDoc).shortcut(kbd(CMD, Key::S)).into(),
+        item(
+            if cfg!(target_arch = "wasm32") {
+                "Download Document…"
+            } else {
+                "Save"
+            },
+            A::SaveDoc,
+        )
+        .shortcut(kbd(CMD, Key::S))
+        .into(),
         item("Save As…", A::SaveAsDoc)
             .shortcut(kbd(cmd_shift(), Key::S))
             .into(),
@@ -1812,4 +1821,34 @@ mod tests {
             && *enabled
             && *action == A::CancelSend));
     }
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn build_web(app: &StencilApp) -> Vec<MenuItem<A>> {
+    fn prune(item: &mut MenuItem<A>) -> bool {
+        if let Some(children) = &mut item.children {
+            children.retain_mut(|entry| match entry {
+                MenuEntry::Item(child) => prune(child),
+                MenuEntry::Separator => true,
+            });
+            let mut separator = true;
+            children.retain(|entry| match entry {
+                MenuEntry::Item(_) => {
+                    separator = false;
+                    true
+                }
+                MenuEntry::Separator => !std::mem::replace(&mut separator, true),
+            });
+            if separator {
+                children.pop();
+            }
+            if children.is_empty() {
+                return false;
+            }
+        }
+        item.command.is_none_or(crate::web::action_available)
+    }
+    let mut menus = build(app);
+    menus.retain_mut(prune);
+    menus
 }
