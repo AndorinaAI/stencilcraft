@@ -142,7 +142,15 @@ choose **Check USB** and grant the device in the browser chooser. A successful
 check claims and releases the interface. It does not query firmware or verify
 data transfer. For **Check Bluetooth LE**, select a supported advertising cutter.
 The page reports the validated firmware and readiness, then disconnects.
-Neither check sends a job. Record the model, browser, OS and result when
+For **Check Bluetooth Classic**, pair the cutter in system settings, select its
+model, then choose the cutter by name in the browser. Use a desktop browser with
+[Web Serial over Bluetooth](https://developer.chrome.com/blog/serial-over-bluetooth).
+The serial port chooser can include unrelated paired devices. Choose only your
+cutter. This path requires the Serial Port Profile (SPP) and works independently
+of LE service discovery. The browser handles addresses and channels. The
+`web-bluetooth` feature exposes `probe_silhouette_classic` alongside the LE check.
+It reads firmware, checks the model before requesting readiness, then closes
+the port. A timeout means the result is unknown. No check sends a job. Record the model, browser, OS and result when
 validating hardware. Do not include serial numbers or device addresses.
 
 **Browser transport foundation.** The optional `webusb` feature provides an
