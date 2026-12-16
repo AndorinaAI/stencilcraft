@@ -15,6 +15,14 @@ use std::time::Duration;
 
 use crate::MachineError;
 
+mod async_transport;
+pub use async_transport::AsyncTransport;
+
+#[cfg(all(feature = "webusb", target_arch = "wasm32"))]
+mod web_usb;
+#[cfg(all(feature = "webusb", target_arch = "wasm32"))]
+pub use web_usb::WebUsbTransport;
+
 #[cfg(all(feature = "bluetooth", target_os = "linux"))]
 mod ble;
 #[cfg(all(feature = "bluetooth", any(target_os = "macos", target_os = "windows")))]

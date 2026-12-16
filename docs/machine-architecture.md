@@ -125,6 +125,26 @@ Both `BleTransport` backends carry the Silhouette cutter GATT service;
 RFCOMM port also works through the serial transport. What has been verified on
 hardware is in [machine.md](machine.md).
 
+**Browser transport foundation.** The optional `webusb` feature provides an
+awaitable byte pipe backed by `nusb` WebUSB. It is not wired to the browser UI
+or to the synchronous desktop job runner. The browser caller must start the
+permission chooser from a user gesture in a browser with WebUSB on a secure
+origin. The chooser is filtered to one exact built-in Silhouette USB profile;
+opening and claiming the interface sends no cutter protocol commands. No
+browser/device combination is hardware-verified here.
+
+The opt-in WebAssembly check (ordinary builds do not need this flag):
+
+```sh
+CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS="--cfg=web_sys_unstable_apis" \
+  cargo check --locked -p stencilcraft-machine --target wasm32-unknown-unknown --features webusb
+```
+
+WebUSB cannot cancel individual in-flight transfers. A dropped or failed
+transfer invalidates this connection, rather than letting a subsequent read
+consume stale data. A future browser session should reconnect explicitly after
+such a failure. Browser transfer boundaries are not protocol message boundaries.
+
 ### `DeviceRegistry` (`registry.rs`)
 
 The built-in table (`DeviceRegistry::builtin()`), user overrides
