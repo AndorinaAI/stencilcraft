@@ -34,6 +34,10 @@ btleplug = { version = "0.13.5", optional = true }
 tokio = { version = "1", optional = true, features = ["rt", "rt-multi-thread", "time"] }
 futures-util = { version = "0.3", optional = true }
 
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+futures-channel = { version = "0.3", optional = true }
+wasm-bindgen-futures = { version = "0.4", optional = true }
+
 [features]
 bluetooth = ["dep:bluer", "dep:btleplug", "dep:tokio", "dep:futures-util"]
 default = []
@@ -45,7 +49,7 @@ serial = ["dep:serialport"]
 # `nusb` (MIT OR Apache-2.0, pure Rust). Off by default: dry runs need nothing.
 usb = ["dep:nusb"]
 # Foundation only: opt-in WASM builds also need --cfg=web_sys_unstable_apis.
-webusb = ["dep:nusb"]
+webusb = ["dep:nusb", "dep:futures-channel", "dep:wasm-bindgen-futures"]
 
 [dev-dependencies]
 stencilcraft-testkit = { workspace = true }

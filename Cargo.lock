@@ -6523,6 +6523,7 @@ dependencies = [
  "btleplug",
  "craft-gcode",
  "craft-plotter",
+ "futures-channel",
  "futures-util",
  "nusb",
  "serde",
@@ -6533,6 +6534,7 @@ dependencies = [
  "toml",
  "vectorcraft-geom",
  "vectorcraft-pathops",
+ "wasm-bindgen-futures",
 ]
 
 [[package]]

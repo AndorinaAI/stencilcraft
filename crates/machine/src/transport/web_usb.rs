@@ -63,9 +63,15 @@ impl WebUsbTransport {
                 .await
                 .map_err(|err| transport("configuration", err))?;
         }
-        let interface = device
-            .claim_interface(0)
+        // A browser claim cannot be cancelled. Finish polling even if the caller
+        // goes away so nusb constructs an Interface whose Drop releases the claim.
+        let (sender, receiver) = futures_channel::oneshot::channel();
+        wasm_bindgen_futures::spawn_local(async move {
+            let _ = sender.send(device.claim_interface(0).await);
+        });
+        let interface = receiver
             .await
+            .map_err(|err| transport("claim task", err))?
             .map_err(|err| transport("claim interface 0", err))?;
         let mut addresses = (None, None);
         if let Some(desc) = interface.descriptor() {
