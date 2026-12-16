@@ -141,6 +141,9 @@ Close other applications using the cutter. For USB, select the matching model,
 choose **Check USB** and grant the device in the browser chooser. A successful
 check claims and releases the interface. It does not query firmware or verify
 data transfer. For **Check Bluetooth LE**, select a supported advertising cutter.
+The default filter requires the cutter service and model to avoid same-named
+Classic entries. If the browser does not yet know the service, try **Model name only**.
+Both modes open the same service before querying firmware.
 The page reports the validated firmware and readiness, then disconnects.
 For **Check Bluetooth Classic**, pair the cutter in system settings, select its
 model, then choose the cutter by name in the browser. Use a desktop browser with
@@ -175,8 +178,9 @@ such a failure. Browser transfer boundaries are not protocol message boundaries.
 
 **Browser Bluetooth LE preview API.** The optional `web-bluetooth` feature uses
 the same async transport boundary and GATT profile to identify supported built-in
-Silhouette BLE profiles and read firmware and readiness. Exact chooser names
-come from the built-in registry; a complete firmware reply must identify the
+Silhouette BLE profiles and read firmware and readiness. The chooser accepts
+built-in model names and names with a hyphen followed by a hexadecimal unit identifier.
+A complete firmware reply must identify the
 same model before readiness is queried. It requires Chrome with Web Bluetooth on a
 secure origin and a user-initiated chooser. It does not connect without
 permission or expose motion/cut commands. Classic uses the separate Web Serial check above. The LE API
@@ -186,9 +190,12 @@ yet. A Linux Cameo 4 test could open the Classic serial port intermittently,
 but the LE check could not find the cutter GATT service.
 
 Compile it with the scoped flag above and `--features web-bluetooth`.
-The [desktop BLE verification](machine.md#bluetooth-le-on-linux) is evidence
-for the GATT profile, not a claim that this browser route is hardware-tested.
-Cameo 4 is still the first browser hardware verification target.
+On Linux with BlueZ 5.88 and a Cameo 4, Chromium found the suffixed name.
+The service filter isolated the LE entry when BlueZ knew the service UUID.
+BlueZ reported services resolved but exposed no GATT service objects, and
+Chromium could not open the service. The LE check shows the browser's error
+when available. See [desktop BLE verification](machine.md#bluetooth-le-on-linux)
+for the native transport.
 
 ### `DeviceRegistry` (`registry.rs`)
 

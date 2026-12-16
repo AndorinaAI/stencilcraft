@@ -44,7 +44,10 @@ mod web_serial;
 #[cfg(all(feature = "web-bluetooth", target_arch = "wasm32"))]
 pub use web_serial::{classic_models, probe_silhouette_classic};
 #[cfg(all(feature = "web-bluetooth", target_arch = "wasm32"))]
-pub use {silhouette_ble_probe::SilhouetteBleProbe, web_bluetooth::probe_silhouette_ble};
+pub use {
+    silhouette_ble_probe::SilhouetteBleProbe,
+    web_bluetooth::{probe_silhouette_ble, probe_silhouette_ble_by_service},
+};
 #[cfg(all(feature = "bluetooth", target_os = "linux"))]
 mod bluetooth;
 mod net;

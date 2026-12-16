@@ -20,6 +20,12 @@
   <button id="usb" disabled>Check USB</button>
   <h2>Bluetooth LE</h2>
   <p>Choose a nearby supported cutter to read its firmware and readiness.</p>
+  <label for="filter">Bluetooth filter</label>
+  <select id="filter" disabled>
+    <option value="service">Model and cutter service</option>
+    <option value="name">Model name only</option>
+  </select>
+  <p>Try model name only if the list is empty. This can also show a Classic device with the same name. Both options verify the LE service before sending queries.</p>
   <button id="ble" disabled>Check Bluetooth LE</button>
   <h2>Bluetooth Classic</h2>
   <p>Pair in system settings first. Choose only your cutter in the serial port list.
