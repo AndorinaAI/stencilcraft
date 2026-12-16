@@ -38,6 +38,8 @@ futures-util = { version = "0.3", optional = true }
 js-sys = { version = "0.3", optional = true }
 wasm-bindgen = { version = "0.2", optional = true }
 web-sys = { version = "0.3", optional = true, features = [
+    "Serial", "SerialOptions", "SerialPort", "SerialPortInfo", "SerialPortFilter", "SerialPortRequestOptions",
+    "ReadableStream", "ReadableStreamDefaultReader", "WritableStream", "WritableStreamDefaultWriter",
     "Bluetooth", "BluetoothDevice", "BluetoothLeScanFilterInit", "BluetoothRemoteGattCharacteristic",
     "BluetoothRemoteGattServer", "BluetoothRemoteGattService", "Event", "EventTarget", "Navigator",
     "RequestDeviceOptions", "Window", "Document", "Element", "HtmlSelectElement", "HtmlButtonElement",
@@ -58,7 +60,7 @@ serial = ["dep:serialport"]
 usb = ["dep:nusb"]
 # Foundation only: opt-in WASM builds also need --cfg=web_sys_unstable_apis.
 webusb = ["dep:nusb", "dep:futures-channel", "dep:wasm-bindgen-futures"]
-web-bluetooth = ["dep:js-sys", "dep:wasm-bindgen", "dep:web-sys"]
+web-bluetooth = ["dep:wasm-bindgen-futures", "dep:futures-channel", "dep:js-sys", "dep:wasm-bindgen", "dep:web-sys"]
 
 [dev-dependencies]
 stencilcraft-testkit = { workspace = true }

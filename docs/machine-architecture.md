@@ -142,7 +142,15 @@ choose **Check USB** and grant the device in the browser chooser. A successful
 check claims and releases the interface. It does not query firmware or verify
 data transfer. For **Check Bluetooth LE**, select a supported advertising cutter.
 The page reports the validated firmware and readiness, then disconnects.
-Neither check sends a job. Record the model, browser, OS and result when
+For **Check Bluetooth Classic**, pair the cutter in system settings, select its
+model, then choose the cutter by name in the browser. Use a desktop browser with
+[Web Serial over Bluetooth](https://developer.chrome.com/blog/serial-over-bluetooth).
+The serial port chooser can include unrelated paired devices. Choose only your
+cutter. This path requires the Serial Port Profile (SPP) and works independently
+of LE service discovery. The browser handles addresses and channels. The
+`web-bluetooth` feature exposes `probe_silhouette_classic` alongside the LE check.
+It reads firmware, checks the model before requesting readiness, then closes
+the port. A timeout means the result is unknown. No check sends a job. Record the model, browser, OS and result when
 validating hardware. Do not include serial numbers or device addresses.
 
 **Browser transport foundation.** The optional `webusb` feature provides an
@@ -165,16 +173,17 @@ transfer invalidates this connection, rather than letting a subsequent read
 consume stale data. A future browser session should reconnect explicitly after
 such a failure. Browser transfer boundaries are not protocol message boundaries.
 
-**Browser Bluetooth preview API.** The optional `web-bluetooth` feature uses
+**Browser Bluetooth LE preview API.** The optional `web-bluetooth` feature uses
 the same async transport boundary and GATT profile to identify supported built-in
 Silhouette BLE profiles and read firmware and readiness. Exact chooser names
 come from the built-in registry; a complete firmware reply must identify the
 same model before readiness is queried. It requires Chrome with Web Bluetooth on a
 secure origin and a user-initiated chooser. It does not connect without
-permission, expose motion/cut commands, or enable Bluetooth Classic. The API
+permission or expose motion/cut commands. Classic uses the separate Web Serial check above. The LE API
 reports unsupported browsers and exits on timeout or disconnect; file export
 remains available independently. The browser app is not wired to this API
-yet, and the Chrome-to-cutter check has not been tested on hardware.
+yet. A Linux Cameo 4 test could open the Classic serial port intermittently,
+but the LE check could not find the cutter GATT service.
 
 Compile it with the scoped flag above and `--features web-bluetooth`.
 The [desktop BLE verification](machine.md#bluetooth-le-on-linux) is evidence

@@ -101,6 +101,8 @@ Completed items should be marked here only when behavior is usable end-to-end.
 
 - 2026-12-16 — M5: [browser cutter check](docs/machine-architecture.md#check-a-cutter-in-the-browser)
   for USB interface access and Bluetooth LE firmware and readiness. Hardware validation is pending.
+- 2026-12-16 — M5: the browser cutter check reads firmware and readiness over
+  Bluetooth Classic through Web Serial. Verified on a Linux Cameo 4 with intermittent reconnects.
 - 2026-12-16 — M5: opt-in WebUSB claims an exact cutter profile and releases late claims after cancellation. Physical USB validation is pending.
 
 - 2026-12-09 — `--control` answers a new `ui.find` method: it names one control of the

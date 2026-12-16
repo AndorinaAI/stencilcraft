@@ -313,7 +313,7 @@ impl Drop for Timer {
     }
 }
 
-async fn deadline<F: IntoFuture>(
+pub(super) async fn deadline<F: IntoFuture>(
     window: &Window,
     ms: i32,
     operation: F,

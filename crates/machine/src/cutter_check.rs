@@ -13,18 +13,41 @@ fn main() -> Result<(), wasm_bindgen::JsValue> {
 mod browser {
     use stencilcraft_machine::{
         MachineError,
-        transport::{AsyncTransport, WebUsbTransport, probe_silhouette_ble},
+        transport::{
+            AsyncTransport, WebUsbTransport, classic_models, probe_silhouette_ble,
+            probe_silhouette_classic,
+        },
     };
     use wasm_bindgen::{JsCast, JsValue, closure::Closure};
     use web_sys::{HtmlButtonElement, HtmlSelectElement};
 
-    async fn check(usb: bool, model: String) -> Result<String, MachineError> {
-        if usb {
-            if let Some(mut device) = WebUsbTransport::request(&model).await? {
-                device.disconnect().await?;
-                return Ok(format!("USB interface claimed and released for {model}."));
+    #[derive(Clone, Copy)]
+    enum Check {
+        Usb,
+        Ble,
+        Classic,
+    }
+
+    async fn check(
+        mode: Check,
+        model: String,
+        result: &web_sys::Element,
+    ) -> Result<String, MachineError> {
+        let info = match mode {
+            Check::Usb => {
+                if let Some(mut device) = WebUsbTransport::request(&model).await? {
+                    device.disconnect().await?;
+                    return Ok(format!("USB interface claimed and released for {model}."));
+                }
+                None
             }
-        } else if let Some(info) = probe_silhouette_ble().await? {
+            Check::Ble => probe_silhouette_ble().await?,
+            Check::Classic => {
+                probe_silhouette_classic(&model, |stage| result.set_text_content(Some(stage)))
+                    .await?
+            }
+        };
+        if let Some(info) = info {
             return Ok(format!(
                 "{} · {} · {:?}",
                 info.model_id, info.firmware, info.status
@@ -39,40 +62,76 @@ mod browser {
             .ok_or("Missing document")?;
         let element = |id: &str| document.get_element_by_id(id).ok_or("Missing control");
         let models = element("model")?.dyn_into::<HtmlSelectElement>()?;
-        for model in WebUsbTransport::models() {
+        let paired = element("classic-model")?.dyn_into::<HtmlSelectElement>()?;
+        for (list, model) in WebUsbTransport::models()
+            .map(|m| (&models, m))
+            .chain(classic_models().map(|m| (&paired, m)))
+        {
             let option = document.create_element("option")?;
             option.set_attribute("value", &model.id)?;
             option.set_text_content(Some(&model.name));
-            models.append_child(&option)?;
+            list.append_child(&option)?;
         }
         let result = element("result")?;
         let usb = element("usb")?.dyn_into::<HtmlButtonElement>()?;
         let ble = element("ble")?.dyn_into::<HtmlButtonElement>()?;
-        for (button, use_usb) in [(&usb, true), (&ble, false)] {
-            let controls = (usb.clone(), ble.clone(), models.clone(), result.clone());
+        let classic = element("classic")?.dyn_into::<HtmlButtonElement>()?;
+        for (button, mode) in [
+            (&usb, Check::Usb),
+            (&ble, Check::Ble),
+            (&classic, Check::Classic),
+        ] {
+            let initiating = button.clone();
+            let controls = (
+                usb.clone(),
+                ble.clone(),
+                models.clone(),
+                result.clone(),
+                classic.clone(),
+                paired.clone(),
+            );
             let handler = Closure::<dyn Fn()>::new(move || {
-                let (usb, ble, models, result) = controls.clone();
+                let (usb, ble, models, result, classic, paired) = controls.clone();
+                let focus = initiating.clone();
+                classic.set_disabled(true);
+                paired.set_disabled(true);
                 usb.set_disabled(true);
                 ble.set_disabled(true);
                 models.set_disabled(true);
-                result.set_text_content(Some("Waiting for the cutter chooser or device…"));
+                result.set_text_content(Some(if matches!(mode, Check::Classic) {
+                    "Choose your paired cutter in the serial port list…"
+                } else {
+                    "Waiting for the cutter chooser or device…"
+                }));
                 wasm_bindgen_futures::spawn_local(async move {
-                    let message = check(use_usb, models.value())
-                        .await
-                        .unwrap_or_else(|e| e.to_string());
+                    let message = check(
+                        mode,
+                        if matches!(mode, Check::Classic) {
+                            paired.value()
+                        } else {
+                            models.value()
+                        },
+                        &result,
+                    )
+                    .await
+                    .unwrap_or_else(|e| e.to_string());
                     result.set_text_content(Some(&message));
                     usb.set_disabled(models.length() == 0);
                     ble.set_disabled(false);
                     models.set_disabled(false);
-                    let _ = if use_usb { usb } else { ble }.focus();
+                    classic.set_disabled(paired.length() == 0);
+                    paired.set_disabled(false);
+                    let _ = focus.focus();
                 });
             });
             button.add_event_listener_with_callback("click", handler.as_ref().unchecked_ref())?;
-            handler.forget(); // Two listeners for the lifetime of the page.
+            handler.forget(); // Listeners for the lifetime of the page.
         }
         usb.set_disabled(models.length() == 0);
         ble.set_disabled(false);
         models.set_disabled(false);
+        classic.set_disabled(paired.length() == 0);
+        paired.set_disabled(false);
         result.set_text_content(Some("Choose a connection to start."));
         Ok(())
     }
