@@ -173,7 +173,7 @@ Every bundled asset is listed with its author, source and licence in [`ASSETS.md
 There are no published releases yet. Until then, [build from source](#quick-start).
 
 The release pipeline is in place: a push to the `release` branch builds signed installers
-for Windows (x64, arm64, x86 `.msi` and portable `.zip`), macOS (universal `.dmg`, signed
+for Windows (x64, arm64, x86 `.msi` and portable `.zip`), macOS (Apple silicon and Intel `.dmg` builds, signed
 and notarized), Linux (AppImage, Flatpak, `.deb`, `.rpm`, Arch package and tarball for
 x86_64, aarch64 and riscv64) and FreeBSD 15.1 or newer, and drafts the GitHub Release. Once one is
 published, the [GitHub Releases page](https://github.com/storytold/stencilcraft/releases)
