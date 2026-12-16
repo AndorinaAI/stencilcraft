@@ -58,9 +58,9 @@ Tool ids: `autoblade`, `ratchet`, `deep-cut`, `kraft`, `rotary`, `punch`, `pen`,
 
 ### `Protocol` (`protocol/`)
 
-The command languages are craft-libs crates: `craft-plotter` (GP-GL incl. the Silhouette
-dialect, HP-GL, DMPL: encoders, device queries, reply parsers) and `craft-gcode` (G-code
-lines, Grbl real-time commands and replies). Each implementation below maps the job and the
+The command languages are `craft-plotter` (GP-GL incl. the Silhouette dialect, HP-GL, DMPL:
+encoders, device queries, reply parsers) and shared `craft-gcode` (G-code lines,
+Grbl real-time commands and replies). Each implementation below maps the job and the
 machine onto them and runs the session over the transport.
 
 ```rust
@@ -124,6 +124,26 @@ Both `BleTransport` backends carry the Silhouette cutter GATT service;
 `ble_gatt.rs` holds its layout and the public source it comes from. An OS-paired
 RFCOMM port also works through the serial transport. What has been verified on
 hardware is in [machine.md](machine.md).
+
+### Check a cutter in the browser
+
+Install Trunk and the Rust `wasm32-unknown-unknown` target. Start this standalone
+diagnostic from the repository root and open the local URL in a browser that
+supports the connection. Keep the page on localhost or HTTPS.
+
+```sh
+cd crates/machine
+CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS="--cfg=web_sys_unstable_apis" \
+  trunk serve cutter-check.html --locked
+```
+
+Close other applications using the cutter. For USB, select the matching model,
+choose **Check USB** and grant the device in the browser chooser. A successful
+check claims and releases the interface. It does not query firmware or verify
+data transfer. For **Check Bluetooth LE**, select a supported advertising cutter.
+The page reports the validated firmware and readiness, then disconnects.
+Neither check sends a job. Record the model, browser, OS and result when
+validating hardware. Do not include serial numbers or device addresses.
 
 **Browser transport foundation.** The optional `webusb` feature provides an
 awaitable byte pipe backed by `nusb` WebUSB. It is not wired to the browser UI

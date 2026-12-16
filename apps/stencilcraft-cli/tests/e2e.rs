@@ -658,6 +658,201 @@ fn mcp_stdio_interactive_handshake_and_tools() {
     assert!(child.wait().expect("MCP exits").success());
 }
 
+fn parity_doc() -> stencilcraft_doc::Document {
+    use stencilcraft_doc::{Layer, Operation, OperationKind, OperationSettings};
+    let mut doc = stencilcraft_doc::Document::default();
+    doc.layers.push(Layer::new("main"));
+    let add = |doc: &mut stencilcraft_doc::Document, y: f64| {
+        let mut p = kurbo::BezPath::new();
+        p.move_to(kurbo::Point::new(0.0, y));
+        p.line_to(kurbo::Point::new(10.0, y));
+        doc.push_shape(0, p).unwrap().id
+    };
+    let cut = add(&mut doc, 0.0);
+    let eng = add(&mut doc, 20.0);
+    let score = add(&mut doc, 40.0);
+    let _orphan = add(&mut doc, 60.0);
+    let op = |id: u64, name: &str, kind: OperationKind, members: Vec<u64>| Operation {
+        id,
+        name: name.to_string(),
+        kind,
+        settings: OperationSettings::default(),
+        color: None,
+        visible: true,
+        locked: false,
+        members,
+        icon: None,
+    };
+    let mut cut_op = op(1, "cut", OperationKind::Cut, vec![cut]);
+    cut_op.settings.power = 80.0;
+    cut_op.settings.speed_mm_per_min = 600.0;
+    cut_op.settings.passes = 2;
+    let mut eng_op = op(2, "engrave", OperationKind::Engrave, vec![eng]);
+    eng_op.settings.power = 20.0;
+    eng_op.settings.speed_mm_per_min = 3000.0;
+    doc.operations.push(cut_op);
+    doc.operations.push(eng_op);
+    doc.operations
+        .push(op(3, "score", OperationKind::Score, vec![score]));
+    doc
+}
+
+fn save_native(doc: &stencilcraft_doc::Document, dir: &std::path::Path) -> PathBuf {
+    let path = dir.join("parity.stencilcraft");
+    stencilcraft_doc::save_to(doc, path.to_string_lossy().as_ref()).expect("save native document");
+    path
+}
+
+#[test]
+fn export_gcode_parity_across_desktop_cli_and_mcp() {
+    use std::io::BufReader;
+
+    let doc = parity_doc();
+    let expected =
+        stencilcraft_gcode::export_report(&doc, &stencilcraft_gcode::GcodeSettings::default())
+            .expect("in-process export");
+
+    let dir = fresh_out_dir();
+    let native = save_native(&doc, &dir);
+
+    // CLI surface.
+    let cli_out = dir.join("cli.gcode");
+    let mut cli = bin();
+    cli.args([
+        "run",
+        "--in",
+        &native.to_string_lossy(),
+        "--export",
+        &cli_out.to_string_lossy(),
+    ]);
+    let cli_run = cli.output().expect("CLI starts");
+    expect_exit0(&cli_run, &String::from_utf8_lossy(&cli_run.stdout));
+    let cli_text = std::fs::read_to_string(&cli_out).expect("read CLI output");
+    assert_eq!(
+        cli_text, expected.text,
+        "CLI bytes differ from export_report"
+    );
+    assert!(
+        !cli_text.contains("warning:"),
+        "warnings must not enter the G-code file"
+    );
+    let cli_stderr = String::from_utf8_lossy(&cli_run.stderr);
+    let cli_warnings: Vec<String> = cli_stderr
+        .lines()
+        .filter_map(|line| line.strip_prefix("warning: ").map(str::to_string))
+        .collect();
+    assert_eq!(
+        cli_warnings, expected.warnings,
+        "CLI warnings differ from export_report"
+    );
+
+    // Exporting twice is byte-identical.
+    let cli_again = dir.join("cli-again.gcode");
+    let mut cli2 = bin();
+    cli2.args([
+        "run",
+        "--in",
+        &native.to_string_lossy(),
+        "--export",
+        &cli_again.to_string_lossy(),
+    ]);
+    expect_exit0(&cli2.output().expect("CLI starts"), "second CLI export");
+    assert_eq!(
+        std::fs::read_to_string(&cli_again).expect("read second output"),
+        cli_text,
+        "repeat export differs"
+    );
+
+    // MCP surface over stdio.
+    let mcp_out = dir.join("mcp.gcode");
+    let mut child = bin()
+        .arg("mcp")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("start MCP");
+    let mut input = child.stdin.take().expect("stdin");
+    let mut output = BufReader::new(child.stdout.take().expect("stdout"));
+    fn request(
+        input: &mut impl Write,
+        output: &mut impl BufRead,
+        message: serde_json::Value,
+    ) -> serde_json::Value {
+        writeln!(input, "{message}").expect("write request");
+        input.flush().expect("flush request");
+        let mut line = String::new();
+        output.read_line(&mut line).expect("read response");
+        serde_json::from_str(&line).expect("JSON response")
+    }
+    request(
+        &mut input,
+        &mut output,
+        serde_json::json!({"jsonrpc":"2.0", "id":1, "method":"initialize", "params":{"protocolVersion":"2025-03-26", "capabilities":{}, "clientInfo":{"name":"test", "version":"1"}}}),
+    );
+    writeln!(
+        input,
+        "{}",
+        serde_json::json!({"jsonrpc":"2.0", "method":"notifications/initialized"})
+    )
+    .unwrap();
+    request(
+        &mut input,
+        &mut output,
+        serde_json::json!({"jsonrpc":"2.0", "id":2, "method":"tools/call", "params":{"name":"doc_open", "arguments":{"path": native.to_string_lossy().to_string()}}}),
+    );
+    let export = request(
+        &mut input,
+        &mut output,
+        serde_json::json!({"jsonrpc":"2.0", "id":3, "method":"tools/call", "params":{"name":"export_gcode", "arguments":{"path": mcp_out.to_string_lossy()}}}),
+    );
+    let text = export["result"]["content"][0]["text"]
+        .as_str()
+        .expect("export_gcode result text");
+    let result: serde_json::Value = serde_json::from_str(text).expect("result JSON");
+    let warnings: Vec<String> = serde_json::from_value(result["warnings"].clone()).unwrap();
+    assert_eq!(warnings, expected.warnings, "MCP warnings differ");
+    let mcp_text = std::fs::read_to_string(&mcp_out).expect("read MCP output");
+    assert_eq!(
+        mcp_text, expected.text,
+        "MCP bytes differ from export_report"
+    );
+    drop(input);
+    assert!(child.wait().expect("MCP exits").success());
+}
+
+#[test]
+fn cli_gcode_warnings_sanitize_control_characters() {
+    let mut doc = parity_doc();
+    doc.operations[2].name = "score\u{1b}[31m".to_string();
+    let dir = fresh_out_dir();
+    let native = save_native(&doc, &dir);
+    let out = dir.join("escape.gcode");
+    let mut cmd = bin();
+    cmd.args([
+        "run",
+        "--in",
+        &native.to_string_lossy(),
+        "--export",
+        &out.to_string_lossy(),
+    ]);
+    let run = cmd.output().expect("CLI starts");
+    expect_exit0(&run, &String::from_utf8_lossy(&run.stdout));
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(
+        stderr.contains("warning:"),
+        "skip warning printed: {stderr}"
+    );
+    assert!(
+        !stderr.contains('\u{1b}'),
+        "control characters must not reach the terminal"
+    );
+    let text = std::fs::read_to_string(&out).expect("read output");
+    assert!(
+        !text.contains('\u{1b}'),
+        "control characters must not reach the G-code file"
+    );
+}
+
 #[test]
 fn mcp_process_executes_vectorcraft_primitives_and_undo_redo() {
     let requests = [

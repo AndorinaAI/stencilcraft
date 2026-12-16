@@ -544,6 +544,6 @@ mod starter_tests {
         assert!(app.workspace.layout().contains(&WorkspacePanel::TextStyle));
         assert!(!app.workspace.layout().contains(&WorkspacePanel::Glyphs));
         app.handle_menu_action(TopMenuAction::ToggleStarterMode);
-        assert!(app.workspace.layout().contains(&WorkspacePanel::Glyphs));
+        assert_eq!(app.workspace, crate::default_workspace());
     }
 }

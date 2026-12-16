@@ -302,6 +302,8 @@ impl StencilApp {
                     }
                 };
                 ui.horizontal(|ui| number(ui, "Power", &mut settings.power, 0.0..=100.0, "{n}%"));
+                let _ =
+                    Text::new("For G-code, 0% power and 1 pass use the export defaults.").show(ui);
                 ui.horizontal(|ui| {
                     number(
                         ui,

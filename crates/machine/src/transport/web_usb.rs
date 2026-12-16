@@ -29,6 +29,14 @@ pub struct WebUsbTransport {
 }
 
 impl WebUsbTransport {
+    /// Built-in models accepted by the exact USB chooser.
+    pub fn models() -> impl Iterator<Item = &'static crate::Capabilities> {
+        crate::DeviceRegistry::builtin()
+            .machines()
+            .iter()
+            .filter(|model| model_usb_ids(&model.id).is_some())
+    }
+
     /// Request one exact model using the browser's permission chooser. Start
     /// polling this future directly from a user gesture, before other awaits.
     /// Does not send a device protocol command. Returns None if the chooser
@@ -63,9 +71,15 @@ impl WebUsbTransport {
                 .await
                 .map_err(|err| transport("configuration", err))?;
         }
-        let interface = device
-            .claim_interface(0)
+        // A browser claim cannot be cancelled. Finish polling even if the caller
+        // goes away so nusb constructs an Interface whose Drop releases the claim.
+        let (sender, receiver) = futures_channel::oneshot::channel();
+        wasm_bindgen_futures::spawn_local(async move {
+            let _ = sender.send(device.claim_interface(0).await);
+        });
+        let interface = receiver
             .await
+            .map_err(|err| transport("claim task", err))?
             .map_err(|err| transport("claim interface 0", err))?;
         let mut addresses = (None, None);
         if let Some(desc) = interface.descriptor() {

@@ -55,21 +55,64 @@ pub enum PipelineError {
     User(String),
 }
 
+/// The lines to print plus any warnings the exporter raised (skipped operations, clamped passes).
+#[derive(Debug, Clone, PartialEq)]
+pub struct PipelineOutput {
+    pub lines: Vec<String>,
+    pub warnings: Vec<String>,
+}
+
+struct Rendered {
+    final_name: String,
+    bytes: Vec<u8>,
+    warnings: Vec<String>,
+    gcode_text: Option<String>,
+}
+
+/// Export knobs shared by the single-file path and the preview.
+pub struct ExportOptions {
+    /// G-code profile; other formats ignore it.
+    pub gcode: GcodeSettings,
+    /// Pixels per inch for `.png`/`.jpg` exports.
+    pub dpi: f64,
+    /// Print the parsed per-operation G-code summary.
+    pub preview: bool,
+}
+
+/// Replace control characters so a hostile operation name cannot drive the terminal.
+pub(crate) fn sanitize_line(text: &str) -> String {
+    text.chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect()
+}
+
 /// Load a document, then operate:
 /// 1. if `kerf_mm` is Some, kerf-compensate into a derived document;
 /// 2. if `tiling` is Some, produce per-sheet documents and export each one;
 /// 3. otherwise export the single document.
 ///
-/// Returns human-readable one-line reports, one per exported file.
+/// Returns one human-readable report line per exported file, plus the exporter's warnings.
 pub fn run_pipeline(
     doc: &Document,
     kerf_mm: Option<f64>,
     kerf_options: &stencilcraft_kerf::OffsetOptions,
     tiling: Option<&Tiling>,
     export_base: &str,
-    gcode: &GcodeSettings,
-    dpi: f64,
-) -> Result<Vec<String>, PipelineError> {
+    export: &ExportOptions,
+) -> Result<PipelineOutput, PipelineError> {
+    if export.preview {
+        if tiling.is_some() {
+            return Err(PipelineError::User(
+                "--preview applies to a single .gcode export, not a tiled export".to_string(),
+            ));
+        }
+        let (kind, _) = ExportKind::from_filename(export_base);
+        if !matches!(kind, ExportKind::Gcode) {
+            return Err(PipelineError::User(
+                "--preview applies to a single .gcode export".to_string(),
+            ));
+        }
+    }
     let compensated = match kerf_mm {
         Some(k) => {
             let mut with_setting = doc.clone();
@@ -84,11 +127,30 @@ pub fn run_pipeline(
     let working = compensated.as_ref().unwrap_or(doc);
 
     let Some(tiling) = tiling else {
-        render(working, export_base, gcode, dpi)?;
-        return Ok(vec![format!(
+        let rendered = render(working, export_base, &export.gcode, export.dpi)?;
+        let mut lines = vec![format!(
             "exported: {export_base} (kerf {:.3} mm)",
             working.kerf.width_mm
-        )]);
+        )];
+        if export.preview {
+            let text = rendered.gcode_text.as_deref().ok_or_else(|| {
+                PipelineError::User("--preview applies to a single .gcode export".to_string())
+            })?;
+            let parsed = stencilcraft_gcode::preview::parse(text)
+                .map_err(|e| PipelineError::User(format!("--preview: {e}")))?;
+            lines.extend(
+                parsed
+                    .summary()
+                    .into_iter()
+                    .map(|line| sanitize_line(&line)),
+            );
+        }
+        std::fs::write(&rendered.final_name, &rendered.bytes)
+            .map_err(|e| PipelineError::User(format!("{}: {e}", rendered.final_name)))?;
+        return Ok(PipelineOutput {
+            lines,
+            warnings: rendered.warnings,
+        });
     };
 
     let options = stencilcraft_tiling::SheetOptions {
@@ -120,7 +182,10 @@ pub fn run_pipeline(
         working.kerf.width_mm,
         tiling.overlap
     ));
-    Ok(reports)
+    Ok(PipelineOutput {
+        lines: reports,
+        warnings: Vec::new(),
+    })
 }
 
 fn render(
@@ -128,35 +193,52 @@ fn render(
     path: &str,
     gcode: &GcodeSettings,
     dpi: f64,
-) -> Result<(), PipelineError> {
+) -> Result<Rendered, PipelineError> {
     let (kind, final_name) = ExportKind::from_filename(path);
     let user = |e: &dyn std::fmt::Display| PipelineError::User(e.to_string());
-    let text = match kind {
-        ExportKind::Pdf => {
-            stencilcraft_import::write_document(doc, "pdf", dpi).map_err(|e| user(&e))?
+    let (bytes, warnings, gcode_text) = match kind {
+        ExportKind::Pdf => (
+            stencilcraft_import::write_document(doc, "pdf", dpi).map_err(|e| user(&e))?,
+            Vec::new(),
+            None,
+        ),
+        ExportKind::Png => (
+            stencilcraft_import::write_document(doc, "png", dpi).map_err(|e| user(&e))?,
+            Vec::new(),
+            None,
+        ),
+        ExportKind::Jpeg => (
+            stencilcraft_import::write_document(doc, "jpg", dpi).map_err(|e| user(&e))?,
+            Vec::new(),
+            None,
+        ),
+        ExportKind::Svg => (
+            stencilcraft_import::write_document(doc, "svg", dpi).map_err(|e| user(&e))?,
+            Vec::new(),
+            None,
+        ),
+        ExportKind::Svgz => (
+            stencilcraft_import::write_document(doc, "svgz", dpi).map_err(|e| user(&e))?,
+            Vec::new(),
+            None,
+        ),
+        ExportKind::Dxf => (
+            stencilcraft_import::write_document(doc, "dxf", dpi).map_err(|e| user(&e))?,
+            Vec::new(),
+            None,
+        ),
+        ExportKind::Gcode => {
+            let report = stencilcraft_gcode::export_report(doc, gcode).map_err(|e| user(&e))?;
+            let text = report.text;
+            (text.clone().into_bytes(), report.warnings, Some(text))
         }
-        ExportKind::Png => {
-            stencilcraft_import::write_document(doc, "png", dpi).map_err(|e| user(&e))?
-        }
-        ExportKind::Jpeg => {
-            stencilcraft_import::write_document(doc, "jpg", dpi).map_err(|e| user(&e))?
-        }
-        ExportKind::Svg => {
-            stencilcraft_import::write_document(doc, "svg", dpi).map_err(|e| user(&e))?
-        }
-        ExportKind::Svgz => {
-            stencilcraft_import::write_document(doc, "svgz", dpi).map_err(|e| user(&e))?
-        }
-        ExportKind::Dxf => {
-            stencilcraft_import::write_document(doc, "dxf", dpi).map_err(|e| user(&e))?
-        }
-        ExportKind::Gcode => stencilcraft_gcode::export(doc, gcode)
-            .map_err(|e| user(&e))?
-            .into_bytes(),
     };
-    std::fs::write(&final_name, text)
-        .map_err(|e| PipelineError::User(format!("{final_name}: {e}")))?;
-    Ok(())
+    Ok(Rendered {
+        final_name,
+        bytes,
+        warnings,
+        gcode_text,
+    })
 }
 
 /// Parse `400x600` (mm, case-insensitive x).
@@ -215,11 +297,15 @@ mod tests {
             &Default::default(),
             None,
             &out,
-            &GcodeSettings::default(),
-            96.0,
+            &ExportOptions {
+                gcode: GcodeSettings::default(),
+                dpi: 96.0,
+                preview: false,
+            },
         )
         .unwrap();
-        assert_eq!(report.len(), 1);
+        assert_eq!(report.lines.len(), 1);
+        assert!(report.warnings.is_empty());
         let svg_name = ExportKind::from_filename(&out).1;
         let text = std::fs::read_to_string(&svg_name).unwrap();
         assert!(text.contains("stencilcraft-cut"));
@@ -244,13 +330,16 @@ mod tests {
             &Default::default(),
             Some(&tiling),
             "ignored",
-            &GcodeSettings::default(),
-            96.0,
+            &ExportOptions {
+                gcode: GcodeSettings::default(),
+                dpi: 96.0,
+                preview: false,
+            },
         )
         .unwrap();
         // The diagonal misses the top-left sheet, which is not exported: 3 tiles
         // plus the summary line.
-        assert_eq!(reports.len(), 4);
+        assert_eq!(reports.lines.len(), 4);
         assert!(
             std::fs::read_to_string(format!("{}-00.svg", tiling.prefix))
                 .unwrap()
@@ -267,9 +356,146 @@ mod tests {
             &Default::default(),
             None,
             "/tmp/never",
-            &GcodeSettings::default(),
-            96.0,
+            &ExportOptions {
+                gcode: GcodeSettings::default(),
+                dpi: 96.0,
+                preview: false,
+            },
         );
         assert!(r.is_err());
+    }
+
+    fn with_score(mut doc: stencilcraft_doc::Document, name: &str) -> stencilcraft_doc::Document {
+        doc.operations.push(stencilcraft_doc::Operation {
+            id: 99,
+            name: name.to_string(),
+            kind: stencilcraft_doc::OperationKind::Score,
+            settings: stencilcraft_doc::OperationSettings::default(),
+            color: None,
+            visible: true,
+            locked: false,
+            members: vec![1],
+            icon: None,
+        });
+        doc
+    }
+
+    #[test]
+    fn preview_lists_each_operation_and_writes_the_gcode() {
+        let dir = std::env::temp_dir().join("sc-pipeline-tests");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::env::set_current_dir(&dir).unwrap();
+        let doc = with_score(stencilcraft_testkit::simple_square(), "score");
+        let out = dir.join("preview.gcode").to_string_lossy().into_owned();
+        let report = run_pipeline(
+            &doc,
+            None,
+            &Default::default(),
+            None,
+            &out,
+            &ExportOptions {
+                gcode: GcodeSettings::default(),
+                dpi: 96.0,
+                preview: true,
+            },
+        )
+        .unwrap();
+        let preview: Vec<_> = report
+            .lines
+            .iter()
+            .filter(|line| line.starts_with("preview: "))
+            .collect();
+        assert_eq!(preview.len(), 2);
+        assert!(preview.iter().any(|line| line.contains("skipped")));
+        let written = std::fs::read_to_string(&out).unwrap();
+        assert!(written.contains("; operation cut"));
+        assert!(written.contains("skipped"));
+
+        let plain = run_pipeline(
+            &doc,
+            None,
+            &Default::default(),
+            None,
+            &out,
+            &ExportOptions {
+                gcode: GcodeSettings::default(),
+                dpi: 96.0,
+                preview: false,
+            },
+        )
+        .unwrap();
+        assert!(
+            plain
+                .lines
+                .iter()
+                .all(|line| !line.starts_with("preview: "))
+        );
+    }
+
+    #[test]
+    fn preview_rejects_non_gcode_and_tiling() {
+        let doc = stencilcraft_testkit::simple_square();
+        let svg = std::env::temp_dir().join("sc-preview.svg");
+        let err = run_pipeline(
+            &doc,
+            None,
+            &Default::default(),
+            None,
+            &svg.to_string_lossy(),
+            &ExportOptions {
+                gcode: GcodeSettings::default(),
+                dpi: 96.0,
+                preview: true,
+            },
+        )
+        .unwrap_err();
+        assert!(matches!(err, PipelineError::User(ref message) if message.contains(".gcode")));
+        assert!(!svg.exists());
+
+        let tiling = Tiling {
+            sheet_w: 300.0,
+            sheet_h: 300.0,
+            overlap: 0.0,
+            prefix: "/tmp/sc-preview-tile".to_string(),
+            marks: false,
+        };
+        let err = run_pipeline(
+            &doc,
+            None,
+            &Default::default(),
+            Some(&tiling),
+            "/tmp/sc-preview.gcode",
+            &ExportOptions {
+                gcode: GcodeSettings::default(),
+                dpi: 96.0,
+                preview: true,
+            },
+        )
+        .unwrap_err();
+        assert!(matches!(err, PipelineError::User(ref message) if message.contains(".gcode")));
+    }
+
+    #[test]
+    fn preview_sanitizes_control_characters() {
+        let dir = std::env::temp_dir().join("sc-pipeline-tests");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::env::set_current_dir(&dir).unwrap();
+        let doc = with_score(stencilcraft_testkit::simple_square(), "bad\u{1b}name");
+        let out = dir.join("sanitize.gcode").to_string_lossy().into_owned();
+        let report = run_pipeline(
+            &doc,
+            None,
+            &Default::default(),
+            None,
+            &out,
+            &ExportOptions {
+                gcode: GcodeSettings::default(),
+                dpi: 96.0,
+                preview: true,
+            },
+        )
+        .unwrap();
+        assert!(report.lines.iter().any(|line| line.contains("bad name")));
+        assert!(report.lines.iter().all(|line| !line.contains('\u{1b}')));
     }
 }

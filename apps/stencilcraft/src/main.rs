@@ -58,6 +58,7 @@ mod build_flavor;
 mod bulk;
 mod click_draw;
 mod colour_panels;
+mod contributors;
 mod control;
 mod control_access;
 mod design_file_compatibility;
@@ -79,6 +80,7 @@ mod nightly_session;
 mod operation_actions;
 mod operation_popovers;
 mod operations_panel;
+mod preview_panel;
 mod print_preview;
 mod profile;
 mod profile_popovers;
@@ -231,9 +233,51 @@ pub struct UserPrefs {
     /// Bulk "new operation" actions over more shapes than this ask first
     /// ("Create N operations? Continue?") (D-07; default 10).
     pub bulk_confirm_threshold: u32,
+    /// The profile library size above which the user is warned (default 1000).
+    /// It never stops anything or drops a saved profile.
+    pub profile_limit: usize,
     /// Operation profiles (OP-03), shared across documents. An operation is
     /// linked to a profile when its kind and settings match it.
-    pub profiles: Vec<operations::Profile>,
+    pub profiles: operations::Lenient<operations::Profile>,
+    /// The tool+strategy registry the profiles share (OUT-07).
+    pub definitions: operations::Lenient<operations::Definition>,
+    /// The profile-model version written by the last save; 0 means legacy.
+    #[serde(default)]
+    pub profiles_version: u32,
+    /// How strongly the canvas dims behind the G-code preview (0 = no dim, 0.7 = the
+    /// slider's maximum).
+    pub gcode_preview_dim: f32,
+}
+
+/// The current profile-model version (OUT-07: profiles carry definition ids).
+const PROFILE_MODEL_VERSION: u32 = 2;
+
+/// Brings the saved profiles and definitions up to date at startup. The registry and the
+/// references are validated every time, not only when the stored version is old: the pass
+/// changes nothing for valid data, and a current-version file can still hold a profile that
+/// points at another kind's definition.
+fn upgrade_profiles(prefs: &mut UserPrefs) -> operations::Migration {
+    let migration = operations::migrate_profiles(&mut prefs.definitions, &mut prefs.profiles);
+    prefs.profiles_version = PROFILE_MODEL_VERSION;
+    migration
+}
+
+/// The seed library: one definition per base profile and the profiles using it.
+fn default_profiles() -> (
+    operations::Lenient<operations::Definition>,
+    operations::Lenient<operations::Profile>,
+) {
+    let mut definitions = operations::Lenient::default();
+    let mut profiles = operations::Lenient::default();
+    for (id, kind, name, color) in operations::BASE_PROFILES {
+        let Some((process, strategy)) = operations::pair_for_kind(kind) else {
+            continue;
+        };
+        let definition =
+            operations::ensure_definition(&mut definitions, &mut profiles, process, strategy);
+        profiles.push(operations::Profile::new(id, definition, name, kind, color));
+    }
+    (definitions, profiles)
 }
 
 fn default_language() -> String {
@@ -263,6 +307,7 @@ impl OpPopupModifier {
 
 impl Default for UserPrefs {
     fn default() -> Self {
+        let (definitions, profiles) = default_profiles();
         Self {
             dark_theme: true,
             show_rulers: true,
@@ -318,10 +363,11 @@ impl Default for UserPrefs {
             op_popup_modifier: OpPopupModifier::default(),
             import_legacy_style_operations: false,
             bulk_confirm_threshold: 10,
-            profiles: operations::BASE_PROFILES
-                .iter()
-                .map(|(id, kind, name, color)| operations::Profile::new(*id, *name, *kind, *color))
-                .collect(),
+            profile_limit: operations::DEFAULT_PROFILE_LIMIT,
+            profiles,
+            definitions,
+            profiles_version: PROFILE_MODEL_VERSION,
+            gcode_preview_dim: 0.35,
         }
     }
 }
@@ -342,6 +388,9 @@ pub enum PanelMode {
 impl Settings for UserPrefs {
     const APP_ID: &'static str = "stencilcraft";
     const SCHEMA_VERSION: u32 = 1;
+    // The names the Windows portable zip ships, so `Location::Auto` keeps settings beside the exe.
+    const PORTABLE_MARKERS: &'static [&'static str] = &[profile::PORTABLE_MARKER];
+    const PORTABLE_DIR: &'static str = profile::PORTABLE_DATA_DIR;
 }
 
 /// An arrow key pressed alone or with Shift: unit direction `(dx, dy)` in screen axes and whether
@@ -1072,6 +1121,8 @@ pub enum TopMenuAction {
     ReleaseGuides,
     ClearGuides,
     ToggleKerfPreview,
+    /// Window › G-code Preview: open or close the live preview panel and its overlay.
+    ToggleGcodePreview,
     /// File › Import › DXF/PDF/AI-EPS.
     ImportVector(file_menu::ImportKind),
     /// File › Export › PDF/PNG/JPEG.
@@ -1348,6 +1399,32 @@ fn parse_cli_args(args: &[std::ffi::OsString], nightly: bool) -> Result<CliActio
     })
 }
 
+/// Export the document as G-code with `settings`, returning the text and any warnings
+/// (skipped operations, clamped passes). The single desktop call site for `export_report`.
+pub(crate) fn export_gcode_text(
+    doc: &stencilcraft_doc::Document,
+    settings: &stencilcraft_gcode::GcodeSettings,
+) -> Result<stencilcraft_gcode::GcodeReport, stencilcraft_gcode::GcodeError> {
+    stencilcraft_gcode::export_report(doc, settings)
+}
+
+/// The G-code settings the desktop exports and previews with: the CLI's defaults, since the
+/// desktop has no G-code profile controls yet. The export menu and the preview both call this,
+/// so what is previewed is what is exported.
+pub(crate) fn desktop_gcode_settings() -> stencilcraft_gcode::GcodeSettings {
+    stencilcraft_gcode::GcodeSettings::default()
+}
+
+/// The status line for a successful export: the base message plus a warning count and the first
+/// warning when there are any (English only, AGENTS 16).
+fn export_status(base: &str, warnings: &[String]) -> String {
+    match warnings {
+        [] => base.to_string(),
+        [first] => format!("{base} (1 warning: {first})"),
+        [first, ..] => format!("{base} ({} warnings; first: {first})", warnings.len()),
+    }
+}
+
 fn main() -> Result<(), String> {
     let argv: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
     // Plain `--version` or `--help` are answered before logging, root validation, or any window.
@@ -1367,8 +1444,25 @@ fn main() -> Result<(), String> {
         return Ok(());
     }
 
+    #[cfg(windows)]
+    let interactive = launch_profile::is_interactive(
+        &argv,
+        std::env::var_os("STENCILCRAFT_NO_STARTUP_DIALOG").as_deref()
+            == Some(std::ffi::OsStr::new("1")),
+    );
     let launch = launch_profile::prepare_launch(build_flavor::COMPILED, argv).map_err(|error| {
         eprintln!("StencilCraft launch profile: {error}");
+        // The Windows release executable has no console for an Explorer launch.
+        #[cfg(windows)]
+        if interactive {
+            i18n::set_current(i18n::resolve(i18n::SYSTEM));
+            let _ = rfd::MessageDialog::new()
+                .set_level(rfd::MessageLevel::Error)
+                .set_title(i18n::t("StencilCraft cannot start"))
+                .set_description(launch_profile::failure_message(&error))
+                .set_buttons(rfd::MessageButtons::Ok)
+                .show();
+        }
         error.to_string()
     })?;
     if launch.is_version_query() {
@@ -1521,6 +1615,7 @@ pub enum WorkspacePanel {
     PrintCut,
     EraseColour,
     Templates,
+    GcodePreview,
 }
 
 struct WorkspaceContent<'a> {
@@ -1614,6 +1709,7 @@ impl DockPanels<WorkspacePanel> for WorkspaceContent<'_> {
             WorkspacePanel::EraseColour => self.app.erase_colour_panel(ui),
             WorkspacePanel::Templates => self.app.sizing_templates_panel(ui),
             WorkspacePanel::PrintCut => self.app.print_cut_panel(ui),
+            WorkspacePanel::GcodePreview => self.app.gcode_preview_panel(ui),
         }
     }
 }
@@ -1653,6 +1749,7 @@ fn panel_label(panel: WorkspacePanel) -> &'static str {
         WorkspacePanel::EraseColour => "Erase",
         WorkspacePanel::Templates => "Templates",
         WorkspacePanel::PrintCut => "Print & Cut",
+        WorkspacePanel::GcodePreview => "G-code Preview",
     }
 }
 
@@ -1682,6 +1779,7 @@ pub struct StencilApp {
     pub pending_zoom: Option<f32>,
     pub kerf_preview: bool,
     pub kerf_preview_cache: Option<KerfPreviewCache>,
+    pub gcode_preview_cache: preview_panel::GcodePreviewCache,
     pub kerf_draft: Option<f64>,
     pub pressure_before: Option<f64>,
     pub speed_before: Option<f64>,
@@ -1834,6 +1932,8 @@ pub struct StencilApp {
     pub print_preview: Option<print_preview::PrintPreview>,
     /// File › Print was chosen; the next frame (which has the context) shows the preview.
     pub print_requested: bool,
+    /// Whether Help → About is showing project credits.
+    pub about_open: bool,
     /// Help-only file compatibility reference; never changes a device setting.
     pub design_file_reference: Option<design_file_compatibility::ReferenceVendor>,
     /// The panel shown last (Panel Mode › Multiple stacks the next one under it).
@@ -2014,35 +2114,16 @@ impl Default for SendTab {
 }
 
 pub fn default_workspace() -> Arc<Workspace<WorkspacePanel>> {
-    workspace_with(FULL_PANELS.to_vec())
+    workspace_with(DOCKED_PANELS.to_vec())
 }
 
-/// Silhouette's right-hand panel strip, in full.
-const FULL_PANELS: &[WorkspacePanel] = &[
+/// The everyday panels docked under Operations. Few enough that each tab shows its whole name
+/// in the 320 pt dock (a crowded panel strip shrinks every tab to its first letters); every
+/// other panel opens from the Window menu.
+const DOCKED_PANELS: &[WorkspacePanel] = &[
     WorkspacePanel::Transform,
     WorkspacePanel::Replicate,
     WorkspacePanel::Offset,
-    WorkspacePanel::Modify,
-    WorkspacePanel::Points,
-    WorkspacePanel::Trace,
-    WorkspacePanel::TextStyle,
-    WorkspacePanel::PageSetup,
-    WorkspacePanel::Effects,
-    WorkspacePanel::Contour,
-    WorkspacePanel::Library,
-    WorkspacePanel::Glyphs,
-    WorkspacePanel::LineStyle,
-    WorkspacePanel::SelectByColor,
-    WorkspacePanel::History,
-    WorkspacePanel::Preferences,
-    WorkspacePanel::Selections,
-    WorkspacePanel::Distort,
-    WorkspacePanel::GraphicStyles,
-    WorkspacePanel::Actions,
-    WorkspacePanel::PixScan,
-    WorkspacePanel::PrintCut,
-    WorkspacePanel::EraseColour,
-    WorkspacePanel::Templates,
 ];
 
 /// Starter Mode's few panels, as in Silhouette (Page Setup, Fill, Line Style, Trace,
@@ -2081,10 +2162,10 @@ fn workspace_with(strip: Vec<WorkspacePanel>) -> Arc<Workspace<WorkspacePanel>> 
                         vec![WorkspacePanel::Operations, WorkspacePanel::Profiles],
                         0,
                     ),
-                    // Silhouette's right-hand panel strip.
+                    // The everyday panels; the rest open from the Window menu.
                     Group::new(strip, 0),
                 ])
-                .with_width(300.0),
+                .with_width(320.0),
             ],
         ),
     );
@@ -2130,6 +2211,7 @@ impl StencilApp {
             pending_zoom: None,
             kerf_preview: false,
             kerf_preview_cache: None,
+            gcode_preview_cache: preview_panel::GcodePreviewCache::default(),
             kerf_draft: None,
             pressure_before: None,
             speed_before: None,
@@ -2215,6 +2297,7 @@ impl StencilApp {
             last_shown_panel: None,
             print_preview: None,
             print_requested: false,
+            about_open: false,
             design_file_reference: None,
             selection_name_draft: String::new(),
             mat_before_unload: None,
@@ -2354,6 +2437,8 @@ impl StencilApp {
         self.engine = engine;
         self.retain_valid_selection();
         self.kerf_preview_cache = None;
+        // The G-code preview is keyed by engine instance and revision, so it follows a replaced
+        // or edited document by itself and a read-only request leaves it alone.
         if succeeded {
             if replaces {
                 self.set_selection([]);
@@ -2403,8 +2488,45 @@ impl StencilApp {
             } else {
                 Location::Auto
             };
-            let (store, _report) = SettingsStore::<UserPrefs>::open(location);
+            let (mut store, _report) = SettingsStore::<UserPrefs>::open(location);
             self.prefs = store.get().clone();
+            let migration = upgrade_profiles(&mut self.prefs);
+            let mut save_error = None;
+            if migration.changed() {
+                let p = self.prefs.clone();
+                store.update(|val| *val = p);
+                save_error = store.flush().err().map(|error| error.to_string());
+            }
+            let unreadable =
+                self.prefs.definitions.unreadable_len() + self.prefs.profiles.unreadable_len();
+            let over_limit = operations::profile_limit_warning(
+                self.prefs.profiles.len(),
+                self.prefs.profile_limit,
+            );
+            if unreadable > 0
+                || over_limit.is_some()
+                || migration.unmigrated > 0
+                || save_error.is_some()
+            {
+                let mut status = crate::i18n::fill(
+                    "profiles: {unreadable} unreadable, {unmigrated} without a definition",
+                    &[
+                        ("unreadable", &unreadable.to_string()),
+                        ("unmigrated", &migration.unmigrated.to_string()),
+                    ],
+                );
+                if let Some(warning) = over_limit {
+                    status.push_str(&format!("; {warning}"));
+                }
+                if let Some(error) = save_error {
+                    status.push_str("; ");
+                    status.push_str(&crate::i18n::fill(
+                        "the migrated profiles were not saved: {error}",
+                        &[("error", &error)],
+                    ));
+                }
+                self.status = status;
+            }
             self.stores = library_panel::FileStores::open();
             // A fresh install or unavailable saved profile has no identified machine.
             self.send.model = machine_catalog::DESIGN_ONLY;
@@ -2421,10 +2543,9 @@ impl StencilApp {
             if self.prefs.starter_mode {
                 self.workspace = starter_workspace();
             }
+            // The Library panel opens on its own with them: no status line to outstay it.
             if !self.stores.recovered.is_empty() {
                 self.pending_panel = Some(WorkspacePanel::Library);
-                self.status = "recovered designs from an earlier session are in the Library panel"
-                    .to_string();
             }
             self.settings_store = Some(store);
             if !self.prefs.recent_files.is_empty() {
@@ -2562,6 +2683,11 @@ impl StencilApp {
             (true, _, _) => Action::activate(panel),
             (false, PanelMode::Multiple, Some(anchor)) => {
                 Action::open_at(panel, anchor, DockPlacement::group(true, None))
+            }
+            // A panel off the dock joins the everyday panels' group as a tab, where every panel
+            // used to be docked, instead of crowding Properties' group.
+            (false, _, _) if self.workspace.layout().contains(&WorkspacePanel::Transform) => {
+                Action::open_at(panel, WorkspacePanel::Transform, DockPlacement::tab(None))
             }
             (false, _, _) => Action::open(panel, None),
         }];
@@ -2745,18 +2871,9 @@ impl StencilApp {
         };
         match loaded {
             Ok((doc, native)) => {
-                if !self.tab_for_new_document() {
+                if !self.install_opened_document(doc, native.then_some(path)) {
                     return;
                 }
-                self.engine = stencilcraft_engine::Engine::new(doc);
-                self.saved_document = self.engine.doc.clone();
-                self.set_selection([]);
-                self.selected_image = None;
-                self.reset_geo_state();
-                self.open_path = native.then(|| path.to_string());
-                self.view_initialized = false;
-                self.last_board = None;
-                self.kerf_preview_cache = None;
                 self.record_recent_file(path.to_string());
                 self.status = if native {
                     format!("opened {path}")
@@ -2766,6 +2883,29 @@ impl StencilApp {
             }
             Err(error) => self.status = format!("open: {error}"),
         }
+    }
+
+    /// Install a decoded document in the editor. Only hosts that can overwrite the source
+    /// supply a path: a browser file picker, like an imported file, only gives us contents.
+    fn install_opened_document(
+        &mut self,
+        doc: stencilcraft_doc::Document,
+        writable_path: Option<&str>,
+    ) -> bool {
+        if !self.tab_for_new_document() {
+            return false;
+        }
+        self.engine = stencilcraft_engine::Engine::new(doc);
+        self.saved_document = self.engine.doc.clone();
+        self.set_selection([]);
+        self.selected_image = None;
+        self.reset_geo_state();
+        self.open_path = writable_path.map(str::to_owned);
+        self.view_initialized = false;
+        self.last_board = None;
+        self.kerf_preview_cache = None;
+        self.gcode_preview_cache = Default::default();
+        true
     }
 
     pub fn update_kerf_preview_cache(&mut self, doc: &stencilcraft_doc::Document) -> bool {
@@ -4734,15 +4874,15 @@ impl StencilApp {
                     .set_file_name("export.gcode")
                     .save_file()
                 {
-                    match stencilcraft_gcode::export(
-                        &self.engine.doc,
-                        &stencilcraft_gcode::GcodeSettings::default(),
-                    ) {
-                        Ok(gcode) => {
-                            if let Err(e) = std::fs::write(&path, gcode) {
+                    match export_gcode_text(&self.engine.doc, &desktop_gcode_settings()) {
+                        Ok(report) => {
+                            if let Err(e) = std::fs::write(&path, report.text) {
                                 self.status = format!("export failed: {e}");
                             } else {
-                                self.status = format!("exported G-code to {}", path.display());
+                                self.status = export_status(
+                                    &format!("exported G-code to {}", path.display()),
+                                    &report.warnings,
+                                );
                             }
                         }
                         Err(e) => self.status = format!("G-code export error: {e}"),
@@ -5075,6 +5215,19 @@ impl StencilApp {
                 self.save_prefs();
             }
             TopMenuAction::ToggleKerfPreview => self.kerf_preview = !self.kerf_preview,
+            TopMenuAction::ToggleGcodePreview => {
+                let panel = WorkspacePanel::GcodePreview;
+                if self.workspace.layout().contains(&panel) {
+                    let action = craft_behavior::dock::Action::close(panel);
+                    if let Err(error) =
+                        Arc::make_mut(&mut self.workspace).apply(action, false, panel_permissions)
+                    {
+                        self.status = format!("could not close panel: {error}");
+                    }
+                } else {
+                    self.show_panel(panel);
+                }
+            }
             TopMenuAction::OpenEffect(menu) => self.open_effect(menu),
             TopMenuAction::SendToLayer(index) => self.send_to_layer(index),
             TopMenuAction::ImportVector(kind) => self.import_vector_dialog(kind),
@@ -5165,9 +5318,8 @@ impl StencilApp {
                 self.design_file_reference =
                     Some(design_file_compatibility::ReferenceVendor::default());
             }
-            TopMenuAction::HelpManual
-            | TopMenuAction::HelpCheatsheet
-            | TopMenuAction::HelpAbout => {
+            TopMenuAction::HelpAbout => self.about_open = true,
+            TopMenuAction::HelpManual | TopMenuAction::HelpCheatsheet => {
                 self.status = "StencilCraft: clean-room Rust cut preparation".to_string();
             }
         }
@@ -5317,6 +5469,29 @@ impl StencilApp {
                 // The old bar's leading, body and trailing cells, in reading order in the bar's body.
                 let _ = Bar::new("Tool options", BarKind::Options)
                     .id_salt("stencilcraft-options")
+                    // Make stays at the bar's far end, where the selection's own controls never move it.
+                    .trailing(|ui, _| {
+                        let noun = if object_count == 1 {
+                            "object"
+                        } else {
+                            "objects"
+                        };
+                        let _ = Text::new(format!("{object_count} {noun}")).show(ui);
+                        let (mode_label, variant) = if send_mode {
+                            ("← Design", Variant::SECONDARY)
+                        } else {
+                            ("Make →", Variant::PRIMARY)
+                        };
+                        if Button::new(mode_label)
+                            .id_salt("opt-send-mode")
+                            .variant(variant)
+                            .size(ControlSize::Sm)
+                            .show(ui)
+                            .clicked()
+                        {
+                            send_mode = !send_mode;
+                        }
+                    })
                     .show(ui, |ui, _| {
                         {
                             let _ = BarTool::new(active_tool.icon(), active_tool.label()).show(ui);
@@ -5529,22 +5704,6 @@ impl StencilApp {
                                 .icon(IconId::new("grid"))
                                 .size(ControlSize::Sm)
                                 .show(ui);
-                            Divider::vertical().show(ui);
-                            let _ = Text::new(format!("{object_count} objects")).show(ui);
-                            let (mode_label, variant) = if send_mode {
-                                ("← Design", Variant::SECONDARY)
-                            } else {
-                                ("Make →", Variant::PRIMARY)
-                            };
-                            if Button::new(mode_label)
-                                .id_salt("opt-send-mode")
-                                .variant(variant)
-                                .size(ControlSize::Sm)
-                                .show(ui)
-                                .clicked()
-                            {
-                                send_mode = !send_mode;
-                            }
                         }
                     });
             });
@@ -6325,7 +6484,10 @@ impl StencilApp {
             self.offline_make_ui(ui, profile);
             return;
         }
-        #[cfg(all(feature = "bluetooth", any(target_os = "linux", target_os = "macos")))]
+        #[cfg(all(
+            feature = "bluetooth",
+            any(target_os = "linux", target_os = "macos", target_os = "windows")
+        ))]
         if let Some(profile) = profile {
             let previous = self.send.connection_mode;
             let connections: Vec<_> = profile
@@ -6388,7 +6550,7 @@ impl StencilApp {
         } else {
             let (label, command) = if self.send.connection_mode == MakeConnection::BluetoothLe {
                 (
-                    // Linux lists the cutters paired in system settings; macOS listens
+                    // Linux lists the cutters paired in system settings; macOS and Windows listen
                     // for the ones advertising nearby.
                     if cfg!(target_os = "linux") {
                         "Find paired Bluetooth cutters"
@@ -6921,6 +7083,18 @@ impl StencilApp {
             {
                 self.status = format!("kerf preview: {error}");
             }
+            let gcode_preview_open = self
+                .workspace
+                .layout()
+                .contains(&WorkspacePanel::GcodePreview);
+            if gcode_preview_open {
+                let now = ui.input(|input| input.time);
+                self.refresh_gcode_preview(now);
+                if self.gcode_preview_cache.is_pending() {
+                    ui.ctx()
+                        .request_repaint_after(std::time::Duration::from_millis(150));
+                }
+            }
             self.sync_image_textures(ui.ctx());
             let paint_doc = if self.kerf_preview {
                 self.kerf_preview_cache
@@ -7021,6 +7195,18 @@ impl StencilApp {
                 },
                 &selection,
             );
+            if gcode_preview_open {
+                let dim = self.prefs.gcode_preview_dim.clamp(0.0, 1.0);
+                if dim > 0.0 {
+                    let bg = stencilcraft_ui_egui::Palette::for_theme(self.theme).canvas_bg;
+                    let alpha = (dim * 255.0).round() as u8;
+                    let scrim =
+                        egui::Color32::from_rgba_unmultiplied(bg.r(), bg.g(), bg.b(), alpha);
+                    painter.rect_filled(clip, 0.0, scrim);
+                }
+                let overlay = self.gcode_preview_overlay(&doc);
+                stencilcraft_ui_egui::paint_gcode_preview(&painter, &view, &overlay);
+            }
             // The picked image: its outline, moved with a drag in progress.
             if let Some(image) = self
                 .selected_image
@@ -8531,6 +8717,7 @@ impl eframe::App for StencilApp {
         content.app.operation_overlays(ui);
         content.app.new_document_dialog(ui);
         content.app.spelling_dialog(ui);
+        contributors::about(ui, &mut content.app.about_open);
         content.app.design_file_compatibility_dialog(ui);
         content.app.restore_defaults_dialog(ui);
         if std::mem::take(&mut content.app.print_requested) {
@@ -8549,6 +8736,30 @@ impl eframe::App for StencilApp {
 mod tests {
     use super::*;
     use craft_behavior::dock::{Action, DockPlacement};
+
+    #[test]
+    fn the_desktop_exports_with_the_cli_default_settings() {
+        // The CLI without G-code flags exports with `GcodeSettings::default()`; the desktop
+        // must not drift from it while it has no G-code profile controls.
+        assert_eq!(
+            desktop_gcode_settings(),
+            stencilcraft_gcode::GcodeSettings::default()
+        );
+    }
+
+    #[test]
+    fn export_status_reports_zero_one_and_many_warnings() {
+        assert_eq!(export_status("exported", &[]), "exported");
+        assert_eq!(
+            export_status("exported", &["a".to_string()]),
+            "exported (1 warning: a)"
+        );
+        let many = vec!["a".to_string(), "b".to_string()];
+        assert_eq!(
+            export_status("exported", &many),
+            "exported (2 warnings; first: a)"
+        );
+    }
 
     #[test]
     fn mats_follow_machine_capabilities() {
@@ -8639,6 +8850,17 @@ mod tests {
         assert!(!control_reply_succeeded(
             r#"{"jsonrpc":"2.0","id":2,"result":{"isError":true}}"#
         ));
+    }
+
+    #[test]
+    fn a_read_only_control_request_keeps_the_gcode_preview() {
+        let mut app = StencilApp::new(None);
+        app.refresh_gcode_preview(0.0);
+        app.refresh_gcode_preview(1.0);
+        assert!(!app.gcode_preview_cache.is_pending());
+        let summary = r#"{"id":1,"method":"doc.summary"}"#;
+        let _ = app.handle_control_document_request(summary);
+        assert!(!app.gcode_preview_cache.is_pending());
     }
 
     #[test]
@@ -9450,9 +9672,9 @@ mod tests {
         app.prefs.panel_mode = PanelMode::Multiple;
         app.show_panel(WorkspacePanel::PixScan);
         // A panel already present (Transform's tab group) moves under the last one too.
-        app.show_panel(WorkspacePanel::Modify);
+        app.show_panel(WorkspacePanel::Replicate);
         let layout = app.workspace.layout();
-        assert!(layout.contains(&WorkspacePanel::Modify));
+        assert!(layout.contains(&WorkspacePanel::Replicate));
         assert!(
             layout.contains(&WorkspacePanel::Glyphs) && layout.contains(&WorkspacePanel::PixScan),
             "Multiple keeps both"
@@ -9515,6 +9737,35 @@ mod tests {
             .to_string_lossy()
             .into_owned();
         assert_eq!(app.recent_files.first(), Some(&recent_path));
+    }
+
+    #[test]
+    fn opening_document_contents_keeps_existing_edits_without_claiming_a_path() {
+        let mut app = StencilApp::new(None);
+        app.run_command(Command::ShapeAddRect {
+            x: 1.0,
+            y: 2.0,
+            width: 10.0,
+            height: 20.0,
+        });
+        let existing_tab = app.tabs.active;
+        let edited = app.engine.doc.clone();
+        assert!(app.is_modified());
+
+        let encoded = include_str!("../../../examples/starter.stencilcraft");
+        let contents = stencilcraft_doc::Document::load_json(encoded).unwrap();
+        assert!(app.install_opened_document(contents.clone(), None));
+
+        assert_ne!(app.tabs.active, existing_tab);
+        assert_eq!(app.engine.doc, contents);
+        assert!(!app.is_modified());
+        assert!(app.open_path.is_none());
+        assert!(app.recent_files.is_empty());
+
+        app.switch_tab(existing_tab);
+        assert_eq!(app.engine.doc, edited);
+        assert!(app.is_modified());
+        assert!(app.engine.can_undo());
     }
 
     #[test]
@@ -12555,6 +12806,197 @@ mod tests {
             serde_json::from_str(r#"{"dark_theme": false}"#).expect("partial JSON deserializes");
         assert!(!partial.dark_theme);
         assert_eq!(partial.language, crate::i18n::SYSTEM);
+    }
+
+    fn prefs_from_toml(text: &str) -> UserPrefs {
+        let doc = craft_settings::document::parse(text).expect("valid TOML");
+        let (prefs, errors) = craft_settings::document::deserialize_sections::<UserPrefs>(&doc);
+        assert!(errors.is_empty(), "lenient prefs read cleanly: {errors:?}");
+        prefs
+    }
+
+    #[test]
+    fn prefs_missing_profiles_seeds_base_and_version() {
+        let prefs = prefs_from_toml("dark_theme = false\n");
+        assert!(!prefs.dark_theme);
+        assert_eq!(prefs.profiles.len(), 3);
+        assert_eq!(prefs.definitions.len(), 3);
+        // A file without a version is legacy: 0 triggers migration on load.
+        assert_eq!(prefs.profiles_version, 0);
+        for profile in prefs.profiles.iter() {
+            assert!(
+                prefs.definitions.iter().any(|d| d.id == profile.definition),
+                "every seeded profile points at a seeded definition"
+            );
+        }
+    }
+
+    #[test]
+    fn prefs_bad_definition_preserves_neighbours() {
+        let prefs = prefs_from_toml(
+            r##"
+profiles_version = 2
+definitions = [
+  { id = 1, process = "laser", strategy = "line" },
+  { id = 2, process = "warp", strategy = "line" },
+]
+profiles = [
+  { id = 1, definition = 1, name = "A", kind = "cut", settings = {}, color = "#111111" },
+  { id = 2, definition = 999, name = "B", kind = "engrave", settings = {}, color = "#222222" },
+  "hostile",
+]
+"##,
+        );
+        assert_eq!(prefs.definitions.len(), 1);
+        assert_eq!(prefs.definitions.unreadable_len(), 1);
+        assert_eq!(prefs.profiles.len(), 2);
+        assert_eq!(prefs.profiles.unreadable_len(), 1);
+        assert_eq!(prefs.profiles[1].name, "B");
+        assert_eq!(prefs.profiles[1].definition, 999);
+    }
+
+    #[test]
+    fn prefs_duplicate_definition_ids_repaired() {
+        let mut definitions = crate::operations::Lenient::default();
+        definitions.push(crate::operations::Definition {
+            id: 1,
+            process: stencilcraft_doc::Process::Laser,
+            strategy: stencilcraft_doc::Strategy::Line,
+        });
+        definitions.push(crate::operations::Definition {
+            id: 1,
+            process: stencilcraft_doc::Process::Laser,
+            strategy: stencilcraft_doc::Strategy::Fill,
+        });
+        let mut profiles = crate::operations::Lenient::default();
+        profiles.push(crate::operations::Profile::new(
+            1,
+            1,
+            "A",
+            stencilcraft_doc::OperationKind::Cut,
+            "#111111",
+        ));
+        profiles.push(crate::operations::Profile::new(
+            2,
+            1,
+            "B",
+            stencilcraft_doc::OperationKind::Engrave,
+            "#222222",
+        ));
+
+        let report = crate::operations::migrate_profiles(&mut definitions, &mut profiles);
+        assert!(report.rekeyed > 0);
+        let ids: std::collections::BTreeSet<_> = definitions.iter().map(|d| d.id).collect();
+        assert_eq!(ids.len(), definitions.len(), "ids are unique");
+        assert_eq!(profiles.len(), 2, "no profile is lost");
+        for profile in profiles.iter() {
+            assert!(definitions.iter().any(|d| d.id == profile.definition));
+        }
+    }
+
+    #[test]
+    fn prefs_migration_is_idempotent() {
+        let mut definitions = crate::operations::Lenient::default();
+        let mut profiles = crate::operations::Lenient::default();
+        profiles.push(crate::operations::Profile::new(
+            1,
+            0,
+            "Legacy",
+            stencilcraft_doc::OperationKind::Cut,
+            "#111111",
+        ));
+        let first = crate::operations::migrate_profiles(&mut definitions, &mut profiles);
+        assert!(first.changed());
+        let before = (definitions.clone(), profiles.clone());
+        let second = crate::operations::migrate_profiles(&mut definitions, &mut profiles);
+        assert!(!second.changed(), "a second migration changes nothing");
+        assert_eq!((definitions, profiles), before);
+    }
+
+    #[test]
+    fn a_current_version_profile_with_another_kinds_definition_is_repaired() {
+        use crate::operations::Definition;
+        use stencilcraft_doc::{Process, Strategy};
+        let mut prefs = UserPrefs {
+            definitions: Default::default(),
+            profiles: Default::default(),
+            ..Default::default()
+        };
+        prefs.definitions.push(Definition {
+            id: 1,
+            process: Process::Laser,
+            strategy: Strategy::Fill,
+        });
+        let mut cut = crate::operations::Profile::new(
+            1,
+            1,
+            "Cut",
+            stencilcraft_doc::OperationKind::Cut,
+            "#111111",
+        );
+        cut.definition = 1;
+        prefs.profiles.push(cut);
+        prefs.profiles_version = PROFILE_MODEL_VERSION;
+
+        let migration = upgrade_profiles(&mut prefs);
+
+        assert!(migration.changed());
+        let definition = prefs.profiles[0].definition;
+        let found = prefs.definitions.iter().find(|d| d.id == definition);
+        assert_eq!(
+            found.and_then(|d| crate::operations::kind_for(d.process, d.strategy)),
+            Some(stencilcraft_doc::OperationKind::Cut)
+        );
+    }
+
+    #[test]
+    fn prefs_version_zero_triggers_migration() {
+        let mut prefs = prefs_from_toml(
+            r##"
+profiles = [
+  { id = 1, definition = 0, name = "Legacy", kind = "cut", settings = {}, color = "#111111" },
+]
+"##,
+        );
+        assert_eq!(prefs.profiles_version, 0);
+        if prefs.profiles_version < PROFILE_MODEL_VERSION {
+            crate::operations::migrate_profiles(&mut prefs.definitions, &mut prefs.profiles);
+            prefs.profiles_version = PROFILE_MODEL_VERSION;
+        }
+        assert_eq!(prefs.profiles_version, PROFILE_MODEL_VERSION);
+        assert_eq!(prefs.profiles.len(), 1);
+        assert_ne!(prefs.profiles[0].definition, 0);
+        assert!(
+            prefs
+                .definitions
+                .iter()
+                .any(|d| d.id == prefs.profiles[0].definition)
+        );
+    }
+
+    #[test]
+    fn the_profile_limit_is_read_from_the_toml_and_defaults_when_absent() {
+        let custom = prefs_from_toml("profile_limit = 7\n");
+        assert_eq!(custom.profile_limit, 7);
+        let absent = prefs_from_toml("dark_theme = true\n");
+        assert_eq!(
+            absent.profile_limit,
+            crate::operations::DEFAULT_PROFILE_LIMIT
+        );
+    }
+
+    #[test]
+    fn prefs_over_the_profile_limit_keep_every_entry() {
+        let mut text = String::from("profiles = [\n");
+        for id in 1..=(crate::operations::DEFAULT_PROFILE_LIMIT + 5) {
+            text.push_str(&format!(
+                "{{ id = {id}, definition = 0, name = \"P{id}\", kind = \"cut\", settings = {{}}, color = \"#111111\" }},\n"
+            ));
+        }
+        text.push_str("\"hostile\",\n]\n");
+        let prefs = prefs_from_toml(&text);
+        assert!(prefs.profiles.len() > prefs.profile_limit);
+        assert_eq!(prefs.profiles.unreadable_len(), 1);
     }
 
     #[test]

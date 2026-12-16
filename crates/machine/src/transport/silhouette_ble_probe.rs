@@ -92,8 +92,7 @@ pub(super) async fn probe(
         return Err(MachineError::Protocol("firmware reply is too long".into()));
     }
     let firmware = parse_version(&reply);
-    if !firmware_model(DeviceRegistry::builtin(), &firmware).is_some_and(|caps| caps.id == model.id)
-    {
+    if firmware_model(DeviceRegistry::builtin(), &firmware).is_none_or(|caps| caps.id != model.id) {
         return Err(MachineError::Protocol(
             "firmware did not match the selected cutter profile".into(),
         ));

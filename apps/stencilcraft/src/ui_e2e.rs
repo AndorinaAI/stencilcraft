@@ -797,3 +797,78 @@ fn tag_overflow_removes_membership() {
         "membership removed via the overflow menu"
     );
 }
+
+fn boot_starter() -> egui_kittest::Harness<'static, StencilApp> {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../examples/starter.stencilcraft"
+    );
+    let mut h = Harness::builder()
+        .with_size([1400.0, 900.0])
+        .with_step_dt(0.05)
+        .with_context_setup(|ctx| {
+            crate::framework::install_headless(ctx).expect("install runtime");
+        })
+        .build_eframe(|_cc| StencilApp::new(Some(path)));
+    h.run_steps(8);
+    h
+}
+
+#[test]
+fn real_dock_gcode_preview_shows_legend_rows_and_overlay_paths() {
+    let mut h = boot_starter();
+    h.state_mut()
+        .show_panel(crate::WorkspacePanel::GcodePreview);
+    h.run_steps(12);
+    assert!(
+        h.query_all_by_label_contains("G-code Preview").count() >= 1,
+        "preview panel mounted"
+    );
+    assert!(
+        h.query_all_by_label_contains("Laser (Line)").count() >= 1,
+        "legend row for the cut operation"
+    );
+    let overlay = h.state().gcode_preview_overlay(&h.state().engine.doc);
+    assert!(!overlay.is_empty(), "overlay builder yields paths");
+    assert!(
+        !overlay.iter().all(|path| path.points.len() < 2),
+        "overlay paths have drawable points"
+    );
+    let painted = h
+        .output()
+        .shapes
+        .iter()
+        .filter(|clipped| matches!(clipped.shape, egui::Shape::Path(_)))
+        .count();
+    assert!(painted > 0, "the canvas paints path shapes");
+    let scrim = h
+        .output()
+        .shapes
+        .iter()
+        .any(|clipped| match &clipped.shape {
+            egui::Shape::Rect(rect) => {
+                rect.fill.a() > 0 && rect.fill.a() < 255 && rect.rect.width() > 800.0
+            }
+            _ => false,
+        });
+    assert!(scrim, "an open preview dims the document with a scrim");
+
+    let action = craft_behavior::dock::Action::close(crate::WorkspacePanel::GcodePreview);
+    let _ = std::sync::Arc::make_mut(&mut h.state_mut().workspace).apply(
+        action,
+        false,
+        crate::panel_permissions,
+    );
+    h.run_steps(12);
+    let scrim_after = h
+        .output()
+        .shapes
+        .iter()
+        .any(|clipped| match &clipped.shape {
+            egui::Shape::Rect(rect) => {
+                rect.fill.a() > 0 && rect.fill.a() < 255 && rect.rect.width() > 800.0
+            }
+            _ => false,
+        });
+    assert!(!scrim_after, "closing the preview removes the dim scrim");
+}

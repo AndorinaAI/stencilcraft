@@ -50,7 +50,10 @@ arguments correspond to the legacy method parameters below. `tile_run` takes an 
 the cut profile: `feed` (mm/min), `power` and `engrave_power` (0–1000), `passes` (1–10),
 `ramp` (power climbs to the last pass) and `mode` (`dynamic` for `M4`, `constant` for
 `M3`). Unset knobs keep the documented defaults; out-of-range values come back as a normal
-tool error naming the knob. For example, `command_execute` accepts
+tool error naming the knob. A per-operation power, speed or passes value overrides these
+export defaults when set (zero power or speed, and passes equal to 1, mean not set; an
+operation set to passes 1 cannot override an explicit `passes` of 3). Operations whose tool
+has no G-code driver are skipped with a warning; the result lists them in `warnings`. For example, `command_execute` accepts
 `{"command":"shape.add-rect","params":{"x":0,"y":0,"width":5,"height":5}}`;
 see `crates/engine/src/lib.rs` for the complete serde-tagged command set. Undo and redo
 accept `{"command":"edit.undo"}` and `{"command":"edit.redo"}`.
@@ -294,7 +297,7 @@ produces a response with `id: null`. No request may abort the session on a bad p
 | `kerf.apply` | `{width_mm}` | `{width_mm}` |
 | `export.svg` | `{path, artwork?}` | `{path}`. Set `artwork: true` for a page-sized artwork SVG with visual stroke widths and unassigned paths; hidden shapes, hidden contours and guide-only shapes are left out. The default exports production geometry. |
 | `export.dxf` | `{path}` | `{path}` |
-| `export.gcode` | `{path, feed?, power?, engrave_power?, passes?, ramp?, mode?}` | `{path}` |
+| `export.gcode` | `{path, feed?, power?, engrave_power?, passes?, ramp?, mode?}` | `{path, warnings: [..]}` |
 | `tile.run` | `{path, sheet_w, sheet_h, overlap, marks?}` | `{tiles: n}` |
 | `tile.preview` | `{path, sheet_w, sheet_h, overlap, columns?, scale?, marks?}` | `{path, tiles: n}` |
 | `machines.list` | `{}` | array of machines: `{id, name, vendor, protocol, stock_surface, preparation_mat_group, make_export, make_connections, support, usb, firmware, cut_width_mm, cut_length_mm, media_width_mm, mats, tool_holders, tools, max_force_gf, force{min,max,unit}, speed{min,max,unit}, roll_feed, bluetooth, regmarks, quad_regmarks, overcut, multi_pass, notes}` (`null` = undocumented or unset) |

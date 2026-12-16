@@ -57,7 +57,7 @@ pub async fn probe_silhouette_ble() -> Result<Option<SilhouetteBleProbe>, Machin
     let window =
         web_sys::window().ok_or_else(|| error("use a browser window or export the file"))?;
     let bluetooth = window.navigator().bluetooth().ok_or_else(|| {
-        error("not available in this browser or on this origin; export the file instead")
+        error("unavailable here. Use a browser with Web Bluetooth on HTTPS or localhost")
     })?;
 
     let registry = DeviceRegistry::builtin();
@@ -91,7 +91,7 @@ pub async fn probe_silhouette_ble() -> Result<Option<SilhouetteBleProbe>, Machin
         }
         Err(_) => {
             return Err(error(
-                "the chooser could not grant access; try again or export the file",
+                "the chooser could not grant access; verify browser permissions and try again",
             ));
         }
     };

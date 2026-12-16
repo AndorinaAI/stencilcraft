@@ -27,9 +27,9 @@ bluer = { version = "0.17.4", optional = true, features = ["rfcomm", "bluetoothd
 tokio = { version = "1", optional = true, features = ["rt", "net", "time", "io-util"] }
 futures-util = { version = "0.3", optional = true }
 
-# Bluetooth LE on macOS (CoreBluetooth); Linux keeps `bluer` above.
+# Bluetooth LE on macOS (CoreBluetooth) and Windows (WinRT); Linux keeps `bluer` above.
 # MIT/Apache-2.0/BSD-3-Clause.
-[target.'cfg(target_os = "macos")'.dependencies]
+[target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
 btleplug = { version = "0.13.5", optional = true }
 tokio = { version = "1", optional = true, features = ["rt", "rt-multi-thread", "time"] }
 futures-util = { version = "0.3", optional = true }
@@ -40,8 +40,11 @@ wasm-bindgen = { version = "0.2", optional = true }
 web-sys = { version = "0.3", optional = true, features = [
     "Bluetooth", "BluetoothDevice", "BluetoothLeScanFilterInit", "BluetoothRemoteGattCharacteristic",
     "BluetoothRemoteGattServer", "BluetoothRemoteGattService", "Event", "EventTarget", "Navigator",
-    "RequestDeviceOptions", "Window",
+    "RequestDeviceOptions", "Window", "Document", "Element", "HtmlSelectElement", "HtmlButtonElement",
 ] }
+
+futures-channel = { version = "0.3", optional = true }
+wasm-bindgen-futures = { version = "0.4", optional = true }
 
 [features]
 bluetooth = ["dep:bluer", "dep:btleplug", "dep:tokio", "dep:futures-util"]
@@ -54,8 +57,13 @@ serial = ["dep:serialport"]
 # `nusb` (MIT OR Apache-2.0, pure Rust). Off by default: dry runs need nothing.
 usb = ["dep:nusb"]
 # Foundation only: opt-in WASM builds also need --cfg=web_sys_unstable_apis.
-webusb = ["dep:nusb"]
+webusb = ["dep:nusb", "dep:futures-channel", "dep:wasm-bindgen-futures"]
 web-bluetooth = ["dep:js-sys", "dep:wasm-bindgen", "dep:web-sys"]
 
 [dev-dependencies]
 stencilcraft-testkit = { workspace = true }
+
+[[bin]]
+name = "cutter-check"
+path = "src/cutter_check.rs"
+required-features = ["webusb", "web-bluetooth"]

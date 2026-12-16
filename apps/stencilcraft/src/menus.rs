@@ -1416,6 +1416,9 @@ fn panels(app: &StencilApp) -> Vec<MenuEntry<A>> {
             A::ShowPanel(crate::WorkspacePanel::Operations),
         )
         .into(),
+        item("G-code Preview", A::ToggleGcodePreview)
+            .check(app.workspace.layout().contains(&P::GcodePreview))
+            .into(),
         item("Pathfinder", A::ShowPanel(P::Modify)).into(),
         item("Profiles", A::ShowPanel(crate::WorkspacePanel::Profiles)).into(),
         item("Properties", A::ShowPanel(crate::WorkspacePanel::Inspector)).into(),

@@ -5,7 +5,7 @@
 //! `file:job.plt`, `stdout`).
 //!
 //! Bluetooth LE has a BlueZ backend on Linux (`ble.rs`) and a CoreBluetooth
-//! backend on macOS (`ble_central.rs`); Bluetooth Classic RFCOMM is
+//! backend on macOS and Windows (`ble_central.rs`); Bluetooth Classic RFCOMM is
 //! Linux only (`bluetooth.rs`). An OS-paired RFCOMM port also works through the
 //! serial transport.
 
@@ -25,10 +25,13 @@ pub use web_usb::WebUsbTransport;
 
 #[cfg(all(feature = "bluetooth", target_os = "linux"))]
 mod ble;
-#[cfg(all(feature = "bluetooth", target_os = "macos"))]
+#[cfg(all(feature = "bluetooth", any(target_os = "macos", target_os = "windows")))]
 mod ble_central;
 #[cfg(any(
-    all(feature = "bluetooth", any(target_os = "linux", target_os = "macos")),
+    all(
+        feature = "bluetooth",
+        any(target_os = "linux", target_os = "macos", target_os = "windows")
+    ),
     all(feature = "web-bluetooth", target_arch = "wasm32"),
 ))]
 mod ble_gatt;
@@ -51,7 +54,7 @@ mod usb;
 
 #[cfg(all(feature = "bluetooth", target_os = "linux"))]
 pub use ble::{BleTransport, list_ble_devices};
-#[cfg(all(feature = "bluetooth", target_os = "macos"))]
+#[cfg(all(feature = "bluetooth", any(target_os = "macos", target_os = "windows")))]
 pub use ble_central::{BleTransport, list_ble_devices};
 #[cfg(all(feature = "bluetooth", target_os = "linux"))]
 pub use bluetooth::BluetoothTransport;
@@ -64,7 +67,10 @@ pub use serial::SerialTransport;
 ))]
 pub use usb::{UsbTransport, list_usb_devices};
 
-#[cfg(all(feature = "bluetooth", any(target_os = "linux", target_os = "macos")))]
+#[cfg(all(
+    feature = "bluetooth",
+    any(target_os = "linux", target_os = "macos", target_os = "windows")
+))]
 fn ensure_blocking_context() -> Result<(), crate::MachineError> {
     if tokio::runtime::Handle::try_current().is_ok() {
         return Err(crate::MachineError::Transport(
