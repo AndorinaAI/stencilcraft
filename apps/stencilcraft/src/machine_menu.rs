@@ -62,6 +62,15 @@ impl StencilApp {
         }
     }
 
+    pub fn discovery_command(&self) -> stencilcraft_engine::HardwareCommand {
+        use stencilcraft_engine::HardwareCommand;
+        match self.send.connection_mode {
+            MakeConnection::Usb => HardwareCommand::Devices,
+            MakeConnection::BluetoothLe => HardwareCommand::BluetoothDevices,
+            MakeConnection::BluetoothClassic => HardwareCommand::BluetoothClassicDevices,
+        }
+    }
+
     /// Whether a cutter is chosen in the Send tab.
     pub fn cutter_chosen(&self) -> bool {
         if !crate::machine_catalog::caps(self.send.model).is_some_and(|c| {
@@ -69,7 +78,8 @@ impl StencilApp {
         }) {
             return false;
         }
-        if self.send.connection_mode == MakeConnection::BluetoothClassic {
+        if self.send.connection_mode == MakeConnection::BluetoothClassic && self.send.manual_classic
+        {
             !self.send.bluetooth_address.trim().is_empty()
         } else {
             self.send.devices.iter().any(|(location, model, _)| {
@@ -85,11 +95,7 @@ impl StencilApp {
         };
         match action {
             MachineAction::Rescan => {
-                let command = if self.send.connection_mode == MakeConnection::BluetoothLe {
-                    stencilcraft_engine::HardwareCommand::BluetoothDevices
-                } else {
-                    stencilcraft_engine::HardwareCommand::Devices
-                };
+                let command = self.discovery_command();
                 self.start_hardware(command, ctx.clone());
             }
             MachineAction::TestCut | MachineAction::Cut if !self.cutter_chosen() => {
@@ -119,6 +125,44 @@ impl StencilApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(all(feature = "bluetooth", target_os = "linux"))]
+    #[test]
+    fn classic_picker_uses_selected_port_instead_of_stale_manual_address() {
+        use stencilcraft_engine::HardwareCommand;
+        let mut app = StencilApp::new(None);
+        app.select_machine("cameo-4");
+        app.send.connection_mode = MakeConnection::BluetoothClassic;
+        app.send.bluetooth_address = "old".into();
+        assert!(matches!(
+            app.discovery_command(),
+            HardwareCommand::BluetoothClassicDevices
+        ));
+        assert!(!app.cutter_chosen());
+        app.send
+            .devices
+            .push(("paired".into(), "cameo-4".into(), "CAMEO 4".into()));
+        app.send.device = "paired".into();
+        assert!(app.cutter_chosen());
+        let HardwareCommand::Cut {
+            bluetooth: Some(port),
+            ..
+        } = app.cut_command(false)
+        else {
+            panic!("missing port")
+        };
+        assert_eq!(port.address, app.send.device);
+        assert!(!port.ble);
+        app.send.manual_classic = true;
+        let HardwareCommand::Cut {
+            bluetooth: Some(port),
+            ..
+        } = app.cut_command(false)
+        else {
+            panic!("missing manual port")
+        };
+        assert_eq!(port.address, app.send.bluetooth_address);
+    }
 
     #[test]
     fn test_cut_is_a_square_and_triangle_and_actions_need_a_cutter() {

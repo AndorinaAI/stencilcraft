@@ -2053,6 +2053,7 @@ pub struct SendTab {
     pub devices: Vec<(String, String, String)>,
     pub device: String,
     pub connection_mode: MakeConnection,
+    pub manual_classic: bool,
     pub bluetooth_address: String,
     pub bluetooth_channel: u8,
     pub hardware_result: HardwareResult,
@@ -2102,6 +2103,7 @@ impl Default for SendTab {
             devices: Vec::new(),
             device: String::new(),
             connection_mode: MakeConnection::Usb,
+            manual_classic: false,
             bluetooth_address: String::new(),
             bluetooth_channel: 1,
             hardware_result: Default::default(),
@@ -2664,6 +2666,7 @@ impl StencilApp {
             self.mat_before_unload = None;
             self.send.device.clear();
             self.send.bluetooth_address.clear();
+            self.send.manual_classic = false;
             self.send.firmware = None;
             self.send.summary = None;
             self.send.all_cutters = false;
@@ -6414,7 +6417,9 @@ impl StencilApp {
             mirror: self.send.mirror,
             bluetooth: (self.send.connection_mode != MakeConnection::Usb).then(|| {
                 stencilcraft_engine::hardware::BluetoothTarget {
-                    address: if self.send.connection_mode == MakeConnection::BluetoothLe {
+                    address: if self.send.connection_mode == MakeConnection::BluetoothLe
+                        || !self.send.manual_classic
+                    {
                         self.send.device.clone()
                     } else {
                         self.send.bluetooth_address.trim().to_owned()
@@ -6587,13 +6592,24 @@ impl StencilApp {
             .id_salt("cutter-connection")
             .show(ui);
             if previous != self.send.connection_mode {
+                self.send.manual_classic = false;
+                self.send.bluetooth_address.clear();
                 self.send.device.clear();
                 self.send.devices.clear();
                 self.send.summary = None;
             }
         }
-        if self.send.connection_mode == MakeConnection::BluetoothClassic {
-            let _ = Text::new("Pair the Classic Bluetooth device in system settings; enter its Classic address and RFCOMM channel.").show(ui);
+        let classic = self.send.connection_mode == MakeConnection::BluetoothClassic;
+        if classic {
+            let _ = Text::new(i18n::t(
+                "Pair the cutter in system settings, then find it by name.",
+            ))
+            .show(ui);
+            let _ = Checkbox::new(Bind::bound(&mut self.send.manual_classic))
+                .label(i18n::t("Enter address manually"))
+                .show(ui);
+        }
+        if classic && self.send.manual_classic {
             ui.horizontal(|ui| {
                 let _ = Text::new("Bluetooth address")
                     .role(TypeRole::Label)
@@ -6605,33 +6621,15 @@ impl StencilApp {
                 .id_salt("send-bt-address")
                 .show(ui);
             });
-            ui.horizontal(|ui| {
-                let _ = Text::new("RFCOMM channel").role(TypeRole::Label).show(ui);
-                panels::number_u8(
-                    ui,
-                    "send-bt-channel",
-                    "RFCOMM channel",
-                    &mut self.send.bluetooth_channel,
-                    1..=30,
-                );
-            });
         } else {
-            let (label, command) = if self.send.connection_mode == MakeConnection::BluetoothLe {
-                (
-                    // Linux lists the cutters paired in system settings; macOS and Windows listen
-                    // for the ones advertising nearby.
-                    if cfg!(target_os = "linux") {
-                        "Find paired Bluetooth cutters"
-                    } else {
-                        "Find Bluetooth cutters"
-                    },
-                    stencilcraft_engine::HardwareCommand::BluetoothDevices,
-                )
-            } else {
-                (
-                    "Find USB cutters",
-                    stencilcraft_engine::HardwareCommand::Devices,
-                )
+            let command = self.discovery_command();
+            let label = match self.send.connection_mode {
+                MakeConnection::BluetoothClassic => "Find paired Classic cutters",
+                MakeConnection::BluetoothLe if cfg!(target_os = "linux") => {
+                    "Find paired Bluetooth cutters"
+                }
+                MakeConnection::BluetoothLe => "Find Bluetooth cutters",
+                MakeConnection::Usb => "Find USB cutters",
             };
             if Button::new(i18n::t(label))
                 .id_salt("send-find")
@@ -6645,11 +6643,22 @@ impl StencilApp {
                 .devices
                 .iter()
                 .map(|(location, _, name)| {
-                    Entry::new(location.clone(), format!("{name} ({location})"))
+                    let label = if classic
+                        && self.send.devices.iter().filter(|d| &d.2 == name).count() == 1
+                    {
+                        name.clone()
+                    } else {
+                        format!("{name} ({location})")
+                    };
+                    Entry::new(location.clone(), label)
                 })
                 .collect();
             let _ = Select::new(
-                "Connected cutter",
+                if classic {
+                    "Paired cutter"
+                } else {
+                    "Connected cutter"
+                },
                 Bind::bound(&mut self.send.device),
                 &devices,
             )
@@ -6685,6 +6694,18 @@ impl StencilApp {
             }
         }
 
+        if classic {
+            ui.horizontal(|ui| {
+                let _ = Text::new("RFCOMM channel").role(TypeRole::Label).show(ui);
+                panels::number_u8(
+                    ui,
+                    "send-bt-channel",
+                    "RFCOMM channel",
+                    &mut self.send.bluetooth_channel,
+                    1..=30,
+                );
+            });
+        }
         self.send_assign_ui(ui);
         Divider::horizontal().show(ui);
         if let Some(firmware) = &self.send.firmware {

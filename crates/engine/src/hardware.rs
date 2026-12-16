@@ -13,6 +13,9 @@ pub enum HardwareCommand {
     /// on macOS (which takes a few seconds). Nothing is sent to a cutter.
     #[serde(rename = "hardware.bluetooth_devices")]
     BluetoothDevices,
+    /// List paired Linux Classic serial cutters without opening a connection.
+    #[serde(rename = "hardware.bluetooth_classic_devices")]
+    BluetoothClassicDevices,
     /// Ask the USB cutter at `location` whether it is ready, busy or without media, and for its
     /// firmware version. Nothing moves.
     #[serde(rename = "hardware.status")]
@@ -108,6 +111,14 @@ fn execute(
 ) -> Result<serde_json::Value, machine::MachineError> {
     if matches!(command, HardwareCommand::BluetoothDevices) {
         return bluetooth_devices();
+    }
+    if matches!(command, HardwareCommand::BluetoothClassicDevices) {
+        #[cfg(all(feature = "bluetooth", target_os = "linux"))]
+        return Ok(bluetooth_list(machine::list_classic_devices()?));
+        #[cfg(not(all(feature = "bluetooth", target_os = "linux")))]
+        return Err(machine::MachineError::Config(
+            "Bluetooth Classic requires a Linux build with Bluetooth enabled".into(),
+        ));
     }
     if let HardwareCommand::Status { location } = command {
         return usb_status(location);
@@ -458,10 +469,15 @@ fn send_usb(
 ))]
 fn bluetooth_devices() -> Result<serde_json::Value, machine::MachineError> {
     check_ble_preview()?;
-    let devices = machine::list_ble_devices()?;
-    Ok(
-        serde_json::json!({"bluetooth_devices": devices.into_iter().map(|(address, model, name)| serde_json::json!({"location":address,"model":model,"name":name})).collect::<Vec<_>>()}),
-    )
+    Ok(bluetooth_list(machine::list_ble_devices()?))
+}
+
+#[cfg(all(
+    feature = "bluetooth",
+    any(target_os = "linux", target_os = "macos", target_os = "windows")
+))]
+fn bluetooth_list(devices: Vec<(String, String, String)>) -> serde_json::Value {
+    serde_json::json!({"bluetooth_devices": devices.into_iter().map(|(address, model, name)| serde_json::json!({"location":address,"model":model,"name":name})).collect::<Vec<_>>()})
 }
 #[cfg(not(all(
     feature = "bluetooth",

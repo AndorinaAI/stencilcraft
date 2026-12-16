@@ -53,7 +53,7 @@ mod serial;
 mod usb;
 
 #[cfg(all(feature = "bluetooth", target_os = "linux"))]
-pub use ble::{BleTransport, list_ble_devices};
+pub use ble::{BleTransport, list_ble_devices, list_classic_devices};
 #[cfg(all(feature = "bluetooth", any(target_os = "macos", target_os = "windows")))]
 pub use ble_central::{BleTransport, list_ble_devices};
 #[cfg(all(feature = "bluetooth", target_os = "linux"))]
