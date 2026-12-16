@@ -27,11 +27,20 @@ pub use web_usb::WebUsbTransport;
 mod ble;
 #[cfg(all(feature = "bluetooth", any(target_os = "macos", target_os = "windows")))]
 mod ble_central;
-#[cfg(all(
-    feature = "bluetooth",
-    any(target_os = "linux", target_os = "macos", target_os = "windows")
+#[cfg(any(
+    all(
+        feature = "bluetooth",
+        any(target_os = "linux", target_os = "macos", target_os = "windows")
+    ),
+    all(feature = "web-bluetooth", target_arch = "wasm32"),
 ))]
 mod ble_gatt;
+#[cfg(any(test, all(feature = "web-bluetooth", target_arch = "wasm32")))]
+mod silhouette_ble_probe;
+#[cfg(all(feature = "web-bluetooth", target_arch = "wasm32"))]
+mod web_bluetooth;
+#[cfg(all(feature = "web-bluetooth", target_arch = "wasm32"))]
+pub use {silhouette_ble_probe::SilhouetteBleProbe, web_bluetooth::probe_silhouette_ble};
 #[cfg(all(feature = "bluetooth", target_os = "linux"))]
 mod bluetooth;
 mod net;

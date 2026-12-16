@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>StencilCraft cutter check</title>
+<link rel="icon" href="data:,">
+<link data-trunk rel="rust" data-bin="cutter-check" data-cargo-features="webusb,web-bluetooth">
+<style>
+  body { font: 1.1rem/1.5 system-ui; max-width: 38rem; margin: 6vh auto; padding: 1rem; color-scheme: light dark; background: Canvas; color: CanvasText }
+  select, button { font: inherit; padding: .4em; margin: .3em 0; max-width: 100% }
+  output { display: block; margin-top: 2rem; border: 1px solid; padding: 1rem; overflow-wrap: anywhere }
+</style>
+<main>
+  <h1>StencilCraft cutter check</h1>
+  <p>Experimental connection tests. Neither test moves the cutter or sends a job.</p>
+  <h2>USB</h2>
+  <p>Claim and release the USB interface without sending a cutter command.</p>
+  <label for="model">Cutter model</label>
+  <select id="model" disabled></select>
+  <button id="usb" disabled>Check USB</button>
+  <h2>Bluetooth LE</h2>
+  <p>Choose a nearby supported cutter to read its firmware and readiness.</p>
+  <button id="ble" disabled>Check Bluetooth LE</button>
+  <output id="result" aria-live="polite">Loading connection tests…</output>
+</main>
+</html>

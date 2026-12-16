@@ -125,6 +125,26 @@ Both `BleTransport` backends carry the Silhouette cutter GATT service;
 RFCOMM port also works through the serial transport. What has been verified on
 hardware is in [machine.md](machine.md).
 
+### Check a cutter in the browser
+
+Install Trunk and the Rust `wasm32-unknown-unknown` target. Start this standalone
+diagnostic from the repository root and open the local URL in a browser that
+supports the connection. Keep the page on localhost or HTTPS.
+
+```sh
+cd crates/machine
+CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS="--cfg=web_sys_unstable_apis" \
+  trunk serve cutter-check.html --locked
+```
+
+Close other applications using the cutter. For USB, select the matching model,
+choose **Check USB** and grant the device in the browser chooser. A successful
+check claims and releases the interface. It does not query firmware or verify
+data transfer. For **Check Bluetooth LE**, select a supported advertising cutter.
+The page reports the validated firmware and readiness, then disconnects.
+Neither check sends a job. Record the model, browser, OS and result when
+validating hardware. Do not include serial numbers or device addresses.
+
 **Browser transport foundation.** The optional `webusb` feature provides an
 awaitable byte pipe backed by `nusb` WebUSB. It is not wired to the browser UI
 or to the synchronous desktop job runner. The browser caller must start the
@@ -144,6 +164,22 @@ WebUSB cannot cancel individual in-flight transfers. A dropped or failed
 transfer invalidates this connection, rather than letting a subsequent read
 consume stale data. A future browser session should reconnect explicitly after
 such a failure. Browser transfer boundaries are not protocol message boundaries.
+
+**Browser Bluetooth preview API.** The optional `web-bluetooth` feature uses
+the same async transport boundary and GATT profile to identify supported built-in
+Silhouette BLE profiles and read firmware and readiness. Exact chooser names
+come from the built-in registry; a complete firmware reply must identify the
+same model before readiness is queried. It requires Chrome with Web Bluetooth on a
+secure origin and a user-initiated chooser. It does not connect without
+permission, expose motion/cut commands, or enable Bluetooth Classic. The API
+reports unsupported browsers and exits on timeout or disconnect; file export
+remains available independently. The browser app is not wired to this API
+yet, and the Chrome-to-cutter check has not been tested on hardware.
+
+Compile it with the scoped flag above and `--features web-bluetooth`.
+The [desktop BLE verification](machine.md#bluetooth-le-on-linux) is evidence
+for the GATT profile, not a claim that this browser route is hardware-tested.
+Cameo 4 is still the first browser hardware verification target.
 
 ### `DeviceRegistry` (`registry.rs`)
 
