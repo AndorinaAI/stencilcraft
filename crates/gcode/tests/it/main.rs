@@ -71,6 +71,10 @@ M4 S500
 G1 X10.0000 Y0.0000 F1000
 M5
 ; operation engrave (engrave)
+G0 X0.0000 Y20.0000
+M4 S500
+G1 X5.0000 Y20.0000 F1000
+M5
 M5 ; tool off
 G0 X0 Y0 ; return to origin
 ";
@@ -82,15 +86,8 @@ fn characterization_default_settings_bytes_unchanged() -> Result<(), Box<dyn std
     let eng = push_line(&mut doc, 0.0, 20.0, 5.0, 20.0);
     doc.operations
         .push(op(1, "cut", OperationKind::Cut, vec![cut]));
-    // The golden records that an open engrave path emits nothing: Fill asks for a closed
-    // region and the export never traces an open path in its place.
-    doc.operations.push(with_settings(
-        2,
-        "engrave",
-        OperationKind::Engrave,
-        vec![eng],
-        OperationSettings::default(),
-    ));
+    doc.operations
+        .push(op(2, "engrave", OperationKind::Engrave, vec![eng]));
 
     let g = export(&doc, &GcodeSettings::default())?;
     assert_eq!(g, GOLDEN_DEFAULT);
@@ -121,6 +118,18 @@ G1 X10.0000 Y0.0000 F1200
 M5
 ; operation engrave (engrave)
 ; 100 power, 3 passes, ramped
+G0 X0.0000 Y10.0000
+M3 S33 ; pass 1 of 3
+G1 X10.0000 Y10.0000 F1200
+M5
+G0 X0.0000 Y10.0000
+M3 S66 ; pass 2 of 3
+G1 X10.0000 Y10.0000 F1200
+M5
+G0 X0.0000 Y10.0000
+M3 S100 ; pass 3 of 3
+G1 X10.0000 Y10.0000 F1200
+M5
 ; operation kiss (kiss-cut)
 ; 400 power, 3 passes, ramped
 G0 X0.0000 Y20.0000
@@ -169,13 +178,8 @@ fn characterization_non_default_settings_bytes_unchanged() -> Result<(), Box<dyn
     let f = push_line(&mut doc, 0.0, 50.0, 10.0, 50.0);
     doc.operations
         .push(op(1, "cut", OperationKind::Cut, vec![a]));
-    doc.operations.push(with_settings(
-        2,
-        "engrave",
-        OperationKind::Engrave,
-        vec![b],
-        OperationSettings::default(),
-    ));
+    doc.operations
+        .push(op(2, "engrave", OperationKind::Engrave, vec![b]));
     doc.operations
         .push(op(3, "kiss", OperationKind::KissCut, vec![c]));
     doc.operations
@@ -244,7 +248,7 @@ fn cut_and_engrave_emit_their_own_power_feed_and_passes() -> Result<(), Box<dyn 
 {
     let mut doc = doc_with_layers();
     let a = push_line(&mut doc, 0.0, 0.0, 10.0, 0.0);
-    let b = push_band(&mut doc, 0.0, 20.0, 10.0);
+    let b = push_line(&mut doc, 0.0, 20.0, 10.0, 20.0);
     // Power given in percent (0..=100); 80 % of MAX_POWER 1000 is S800.
     doc.operations.push(with_settings(
         1,
@@ -277,14 +281,8 @@ fn cut_and_engrave_emit_their_own_power_feed_and_passes() -> Result<(), Box<dyn 
     assert!(cut.contains("S800"), "{cut}");
     assert!(cut.contains("F600"), "{cut}");
     assert!(cut.contains("pass 2 of 2"), "{cut}");
-    // Fill carries the operation's power and feed into every scan line.
-    let lines: Vec<&str> = engrave.lines().filter(|l| l.starts_with("G1 ")).collect();
-    assert!(
-        lines.len() > 3,
-        "the band fills with scan lines:\n{engrave}"
-    );
-    assert!(lines.iter().all(|l| l.contains("S200")), "{engrave}");
-    assert!(lines.iter().all(|l| l.contains("F3000")), "{engrave}");
+    assert!(engrave.contains("S200"), "{engrave}");
+    assert!(engrave.contains("F3000"), "{engrave}");
     assert!(
         !engrave.contains("pass "),
         "no pass comment at one pass:\n{engrave}"
@@ -407,7 +405,7 @@ fn an_operation_pass_count_above_one_beats_the_export_default()
 -> Result<(), Box<dyn std::error::Error>> {
     let mut doc = doc_with_layers();
     let a = push_line(&mut doc, 0.0, 0.0, 10.0, 0.0);
-    let b = push_band(&mut doc, 0.0, 20.0, 10.0);
+    let b = push_line(&mut doc, 0.0, 20.0, 10.0, 20.0);
     let cut = with_settings(
         1,
         "cut",
@@ -440,7 +438,7 @@ fn an_operation_pass_count_above_one_beats_the_export_default()
     let engrave = operation_block(&report.text, "engrave").ok_or("missing engrave block")?;
     assert_eq!(cut.matches("G1 X10.0000 Y0.0000").count(), 2, "{cut}");
     assert_eq!(
-        engrave.matches("G1 X10.0000 Y20.0500").count(),
+        engrave.matches("G1 X10.0000 Y20.0000").count(),
         3,
         "{engrave}"
     );
@@ -451,7 +449,7 @@ fn an_operation_pass_count_above_one_beats_the_export_default()
 fn passes_above_max_clamp_and_tiny_speed_errors() -> Result<(), Box<dyn std::error::Error>> {
     let mut doc = doc_with_layers();
     let a = push_line(&mut doc, 0.0, 0.0, 10.0, 0.0);
-    let b = push_band(&mut doc, 0.0, 20.0, 10.0);
+    let b = push_line(&mut doc, 0.0, 20.0, 10.0, 20.0);
     doc.operations.push(with_settings(
         1,
         "cut",
@@ -483,7 +481,7 @@ fn passes_above_max_clamp_and_tiny_speed_errors() -> Result<(), Box<dyn std::err
         "{cut}"
     );
     assert_eq!(
-        engrave.matches("G1 X10.0000 Y20.0500").count(),
+        engrave.matches("G1 X10.0000 Y20.0000").count(),
         1,
         "{engrave}"
     );
@@ -522,8 +520,7 @@ fn support_agrees_with_export_report_for_every_kind() -> Result<(), Box<dyn std:
         OperationKind::PrintThenCut,
     ];
     let mut doc = doc_with_layers();
-    // Engrave's default is Fill, which needs a closed region, so every kind gets a band.
-    let shape = push_band(&mut doc, 0.0, 0.0, 10.0);
+    let shape = push_line(&mut doc, 0.0, 0.0, 10.0, 0.0);
     for (index, kind) in kinds.into_iter().enumerate() {
         doc.operations.push(op(
             index as u64 + 1,

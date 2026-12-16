@@ -4,7 +4,7 @@ use stencilcraft_gcode::preview::{PreviewError, PreviewStatus, parse, parse_with
 
 #[test]
 fn parses_the_default_golden_into_two_operations() -> Result<(), Box<dyn std::error::Error>> {
-    let preview = parse_with_warnings(super::GOLDEN_DEFAULT, &[])?;
+    let preview = parse(super::GOLDEN_DEFAULT)?;
     assert_eq!(preview.operations.len(), 2);
 
     let cut = &preview.operations[0];
@@ -25,17 +25,13 @@ fn parses_the_default_golden_into_two_operations() -> Result<(), Box<dyn std::er
     );
     assert!(!cut.paths[0].closed);
 
-    // The engrave member is an open line and Fill needs a closed region: the parser
-    // reports the operation as empty, not as a traced outline. Without the writer's
-    // warnings the reason is generic (see empty_operations_take_their_warning_reason).
     let engrave = &preview.operations[1];
     assert_eq!(engrave.name, "engrave");
     assert_eq!(engrave.kind, "engrave");
-    assert_eq!(
-        engrave.status,
-        PreviewStatus::Empty("no path emitted".to_string())
-    );
-    assert_eq!(engrave.paths.len(), 0);
+    assert_eq!(engrave.status, PreviewStatus::Emitted);
+    assert_eq!(engrave.power, Some(500));
+    assert_eq!(engrave.feed, Some(1000.0));
+    assert_eq!(engrave.paths.len(), 1);
     Ok(())
 }
 

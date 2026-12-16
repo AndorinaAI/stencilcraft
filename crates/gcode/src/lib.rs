@@ -392,7 +392,7 @@ mod tests {
         )
         .unwrap();
         assert!(g.contains("M4 S800"), "{g}");
-        assert!(g.contains("S150 "), "engrave power reached the burn: {g}");
+        assert!(g.contains("M4 S150"), "{g}");
     }
 
     #[test]

@@ -452,8 +452,9 @@ impl State {
         let op = &mut self.operations[index];
         if wrote {
             op.status = PreviewStatus::Emitted;
-        } else if !matches!(op.status, PreviewStatus::Skipped(_)) {
-            // The operation ran but wrote no burn path of its own.
+        } else if op.paths.is_empty() && !matches!(op.status, PreviewStatus::Skipped(_)) {
+            // The operation ran but wrote no burn path of its own. Settling twice (at the
+            // final tool-off and again at the end) must not demote one that did write.
             op.status = PreviewStatus::Empty("no path emitted".to_string());
         }
     }

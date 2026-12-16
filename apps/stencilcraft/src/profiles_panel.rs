@@ -655,7 +655,9 @@ pub fn import_profile_list(
             ids.take(profile.id);
         }
         profile.definition = match operations::pair_for_kind(profile.kind) {
-            Some((process, strategy)) => {
+            Some((process, kind_strategy)) => {
+                // An explicit strategy (Laser/Raster on an Engrave) wins over the kind's default.
+                let strategy = profile.settings.strategy.unwrap_or(kind_strategy);
                 operations::ensure_definition(definitions, profiles, process, strategy)
             }
             // A Guide profile has no physical definition; it is kept as it was read.
