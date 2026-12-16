@@ -464,10 +464,9 @@ fn pack_group(
             options.rotation_step_deg,
             all,
             members,
+            one_sheet,
         )?;
-        if let Some(sheets) = sheets
-            && (!one_sheet || sheets.len() <= 1)
-        {
+        if let Some(sheets) = sheets {
             return Ok((sheets, Some(NestAlgorithm::Voxel)));
         }
     }
@@ -478,13 +477,16 @@ fn pack_group(
 
 /// Voxel packing of `members` onto as many sheets of the packer's area as they need, each sheet
 /// taking the pieces the ones before it left. `None` when the voxel packer declines (no usable
-/// grid, over its budget) or a fresh sheet places nothing, so the caller falls back.
+/// grid, over its budget) or a fresh sheet places nothing, so the caller falls back. With
+/// `one_sheet` it also returns `None` as soon as a sheet leaves pieces over, without packing
+/// the remaining sheets.
 fn voxel_sheets(
     packer: &Packer,
     cell: f64,
     rotation_step_deg: f64,
     all: &[Piece],
     members: &[usize],
+    one_sheet: bool,
 ) -> Result<Option<Vec<Vec<Placed>>>> {
     // Big pieces first leave the gaps for the small ones, as for the bounding boxes.
     let mut order: Vec<usize> = members.to_vec();
@@ -554,6 +556,9 @@ fn voxel_sheets(
             .filter_map(|&u| left.get(u).copied())
             .collect();
         sheets.push(sheet);
+        if one_sheet && !left.is_empty() {
+            return Ok(None);
+        }
     }
     Ok(Some(sheets))
 }
@@ -1685,6 +1690,33 @@ mod tests {
             assert!(mat.placements.iter().all(|p| p.rotation_deg == 0.0));
         }
         check_geometry(&doc, &layout, options.spacing_mm);
+    }
+
+    #[test]
+    fn voxel_sheets_stop_after_the_first_sheet_when_one_sheet_is_asked() {
+        // Two 60 mm squares do not share a 100 mm area, so they need two sheets.
+        let mut doc = Document::default();
+        for _ in 0..2 {
+            let mut square = BezPath::new();
+            square.move_to((0.0, 0.0));
+            square.line_to((60.0, 0.0));
+            square.line_to((60.0, 60.0));
+            square.line_to((0.0, 60.0));
+            square.close_path();
+            doc.push_shape(0, square).unwrap();
+        }
+        let pieces = collect_pieces(&doc);
+        let members: Vec<usize> = (0..pieces.len()).collect();
+        let packer = Packer {
+            area: Rect::new(0.0, 0.0, 100.0, 100.0),
+            spacing: 0.0,
+            nest: true,
+            angles: vec![0.0],
+        };
+        let many = voxel_sheets(&packer, 1.0, 0.0, &pieces, &members, false).unwrap();
+        assert_eq!(many.map(|sheets| sheets.len()), Some(2));
+        let one = voxel_sheets(&packer, 1.0, 0.0, &pieces, &members, true).unwrap();
+        assert!(one.is_none());
     }
 
     #[test]
