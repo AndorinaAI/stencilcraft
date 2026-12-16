@@ -6643,14 +6643,7 @@ impl StencilApp {
                 .devices
                 .iter()
                 .map(|(location, _, name)| {
-                    let label = if classic
-                        && self.send.devices.iter().filter(|d| &d.2 == name).count() == 1
-                    {
-                        name.clone()
-                    } else {
-                        format!("{name} ({location})")
-                    };
-                    Entry::new(location.clone(), label)
+                    Entry::new(location.clone(), format!("{name} ({location})"))
                 })
                 .collect();
             let _ = Select::new(

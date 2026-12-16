@@ -2,7 +2,8 @@
 //! per request, one line per response — the same session core the CLI's `mcp`
 //! mode uses (`crates/mcp`). Agents drive the running app without window tricks.
 //!
-//! Requests are not executed on the socket thread: each one is queued for the UI
+//! Classic inventory is document-independent and runs on the connection thread.
+//! Other requests are queued for the UI
 //! thread, which runs it against the engine backing the visible canvas and hands
 //! the response back. That way an agent edits the document the user is looking at,
 //! undo history and all, instead of a private copy.
@@ -127,6 +128,18 @@ fn serve_with_timeout(
     Some(Jobs { rx, port, snapshot })
 }
 
+fn classic_inventory(value: &serde_json::Value) -> bool {
+    let params = &value["params"];
+    let command = match value["method"].as_str() {
+        Some("command.execute") => &params["command"],
+        Some("tools/call") if params["name"] == "command_execute" => {
+            &params["arguments"]["command"]
+        }
+        _ => return false,
+    };
+    command == "hardware.bluetooth_classic_devices"
+}
+
 fn handle_connection(
     stream: TcpStream,
     jobs: Sender<Job>,
@@ -178,6 +191,19 @@ fn handle_connection(
             let (reply, answered) = mpsc::channel();
             let request = line;
             let value = serde_json::from_str::<serde_json::Value>(&request).ok();
+            // BlueZ may block. Only standalone discovery is independent of editor state.
+            if value.as_ref().is_some_and(classic_inventory) {
+                match stencilcraft_mcp::Session::new().handle_stdio_line(&request) {
+                    Ok(Some(response)) => {
+                        if writeln!(out, "{response}").is_err() {
+                            return;
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(_) => return,
+                }
+                continue;
+            }
             if jobs
                 .send(Job {
                     line: request,
@@ -287,6 +313,26 @@ mod tests {
             .read_line(&mut response)
             .expect("read");
         response
+    }
+
+    #[test]
+    fn classic_inventory_answers_without_an_editor_frame() {
+        let jobs = serve(0, || {}).expect("bind");
+        let response = ask(
+            jobs.port(),
+            r#"{"id":"paired","method":"command.execute","params":{"command":"hardware.bluetooth_classic_devices"}}"#,
+        );
+        let value: serde_json::Value = serde_json::from_str(&response).expect("json");
+        assert_eq!(value["id"], "paired");
+        // A host without Bluetooth can return a backend error, but never a UI timeout.
+        assert_ne!(value["error"], NO_FRAMES_ERROR);
+        assert!(
+            value["result"]["Hardware"]["bluetooth_devices"].is_array()
+                || value["error"].is_string()
+        );
+        assert!(!classic_inventory(
+            &serde_json::json!({"method":"tools/call","params":{"name":"command_execute","arguments":{"command":"hardware.cut"}}})
+        ));
     }
 
     #[test]
