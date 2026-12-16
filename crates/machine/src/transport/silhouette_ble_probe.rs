@@ -92,10 +92,17 @@ pub(super) async fn probe(
         return Err(MachineError::Protocol("firmware reply is too long".into()));
     }
     let firmware = parse_version(&reply);
-    if firmware_model(DeviceRegistry::builtin(), &firmware).is_none_or(|caps| caps.id != model.id) {
-        return Err(MachineError::Protocol(
-            "firmware did not match the selected cutter profile".into(),
-        ));
+    let Some(actual) = firmware_model(DeviceRegistry::builtin(), &firmware) else {
+        return Err(MachineError::Protocol(format!(
+            "unrecognized firmware reply ({} bytes). Check that you chose the cutter and close other cutter sessions.",
+            reply.len()
+        )));
+    };
+    if actual.id != model.id {
+        return Err(MachineError::Protocol(format!(
+            "the cutter identifies as {}. You selected {}.",
+            actual.name, model.name
+        )));
     }
     transport.write(ESC_STATUS.as_bytes()).await?;
     let reply = transport.read().await?;
@@ -193,6 +200,21 @@ make_connections = ["bluetooth-le"]
             .unwrap();
         assert!(by_advertised_name(&ambiguous, "CAMEO 4").is_none());
         assert!(!chooser_names(&ambiguous).contains("CAMEO 4"));
+    }
+
+    #[test]
+    fn only_recognized_mismatches_suggest_a_different_model() {
+        let (other, writes) = run("CAMEO 4", &[b"CAMEO 4 PLUS V1.20\x03"]);
+        let name = DeviceRegistry::builtin()
+            .by_id("cameo-4-plus")
+            .unwrap()
+            .name
+            .as_str();
+        assert!(other.unwrap_err().to_string().contains(name));
+        assert_eq!(writes, VERSION_QUERY);
+        let (invalid, writes) = run("CAMEO 4", &[b"CAMEO 4 PLUS V1.\x03"]);
+        assert!(!invalid.unwrap_err().to_string().contains(name));
+        assert_eq!(writes, VERSION_QUERY);
     }
 
     #[test]

@@ -43,6 +43,26 @@ mod browser {
     const SPP: &str = "00001101-0000-1000-8000-00805f9b34fb";
     const SERVICE: &str = "bluetoothServiceClassId";
 
+    fn open_error(reason: JsValue) -> MachineError {
+        let name = Reflect::get(&reason, &"name".into())
+            .ok()
+            .and_then(|n| n.as_string());
+        match name.as_deref() {
+            Some("InvalidStateError") => error(
+                "InvalidStateError. This port is already open or changing state. Close other cutter sessions and retry.",
+            ),
+            Some("NetworkError") => error(
+                "NetworkError. The browser could not open the paired port. Close other cutter apps and tabs, then reconnect the cutter and try again.",
+            ),
+            Some("SecurityError" | "NotAllowedError") => {
+                error("Serial access was blocked. Check site permissions and try again.")
+            }
+            _ => error(
+                "Could not open the paired port. Check the cutter connection and close other cutter sessions.",
+            ),
+        }
+    }
+
     /// Built-in profiles eligible for the paired serial port check.
     pub fn classic_models() -> impl Iterator<Item = &'static crate::Capabilities> {
         DeviceRegistry::builtin().machines().iter().filter(|m| {
@@ -106,7 +126,7 @@ mod browser {
                 .open(&SerialOptions::new(9600))
                 .await
                 .map(|_| Session(Some(port)))
-                .map_err(|_| error("could not open the paired port"));
+                .map_err(open_error);
             let _ = tx.send(result);
         });
         let mut session = deadline(&window, 20_000, rx)
