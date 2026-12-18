@@ -13,6 +13,7 @@ use craft_ui::choice::Segmented;
 use craft_ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _};
 use craft_ui::dialog::Dialog;
 use craft_ui::display::{Divider, Shade, Text};
+use craft_ui::layout_components::Row;
 use craft_ui::pickers::Select;
 use craft_ui::sections::{DialogRole, FooterButton};
 use craft_ui::text::{NumberField, TextField};
@@ -967,7 +968,7 @@ impl NewDocState {
             .collect();
         let pad = PAD_CONTROL;
         let mut picked = None;
-        ui.horizontal_wrapped(|ui| {
+        Row::new().wrap(true).show(ui, |ui, _| {
             ui.spacing_mut().item_spacing.x = GAP_SECTION;
             for (i, (title, id)) in titles.iter().zip(&ids).enumerate() {
                 if hidden_tab == Some(i) {
@@ -1264,7 +1265,7 @@ impl NewDocState {
         }
 
         ui.add_space(GAP_ROW);
-        ui.horizontal(|ui| {
+        Row::new().show(ui, |ui, _| {
             if Button::new("Save as Preset")
                 .size(ControlSize::Sm)
                 .id_salt("new-doc-save-preset")

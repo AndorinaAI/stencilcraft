@@ -5,6 +5,7 @@
 use craft_theme::{ControlSize, Variant};
 use craft_ui::buttons::Button;
 use craft_ui::contract::{Props as _, Show as _, ShowContainer as _};
+use craft_ui::layout_components::Row;
 use craft_ui::sections::Panel;
 use eframe::egui;
 use stencilcraft_engine::Command;
@@ -199,7 +200,7 @@ impl StencilApp {
                         ui,
                         "Select shapes, then choose Free Distort or Lattice Distort.",
                     );
-                    ui.horizontal(|ui| {
+                    Row::new().show(ui, |ui, _| {
                         if button(ui, "Free Distort", !self.selected_shapes.is_empty()) {
                             start = Some((1, 1));
                         }
@@ -242,7 +243,7 @@ impl StencilApp {
                         draft.columns = columns;
                         draft.reset();
                     }
-                    ui.horizontal(|ui| {
+                    Row::new().show(ui, |ui, _| {
                         if button(ui, "Reset", true) {
                             draft.reset();
                         }

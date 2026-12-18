@@ -6,8 +6,9 @@
 use craft_theme::{ControlSize, TypeRole};
 use craft_ui::buttons::Button;
 use craft_ui::choice::Checkbox;
-use craft_ui::contract::{Bind, Entry, Props as _, Show as _};
+use craft_ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _};
 use craft_ui::display::{Divider, Text};
+use craft_ui::layout_components::Row;
 use craft_ui::pickers::Select;
 use craft_ui::text::TextField;
 use eframe::egui;
@@ -181,7 +182,7 @@ impl StencilApp {
         self.send.rows = rows_for(&self.engine.doc, mode, &self.send.rows, defaults);
         let action_entries = [Entry::new(false, "Cut"), Entry::new(true, "Draw")];
         for row in &mut self.send.rows {
-            ui.horizontal_wrapped(|ui| {
+            Row::new().wrap(true).show(ui, |ui, _| {
                 let _ = Checkbox::new(Bind::bound(&mut row.enabled))
                     .label(format!("{} ({})", row.label, row.shapes))
                     .id_salt(("send-row-enabled", row.key.as_str()))
@@ -229,7 +230,7 @@ impl StencilApp {
             self.send.order = "roller".to_string();
         }
         ui.scope(|ui| {
-            ui.horizontal(|ui| {
+            Row::new().show(ui, |ui, _| {
                 let _ = Text::new("Cut order").role(TypeRole::Label).show(ui);
                 let _ = Select::new(
                     "Cut order",
@@ -243,7 +244,7 @@ impl StencilApp {
                 .label("Cut inner contours first")
                 .id_salt("send-interior-first")
                 .show(ui);
-            ui.horizontal(|ui| {
+            Row::new().show(ui, |ui, _| {
                 let _ = Text::new("Overcut").role(TypeRole::Label).show(ui);
                 crate::panels::length_drag(
                     ui,
@@ -330,7 +331,7 @@ impl StencilApp {
         Divider::horizontal().show(ui);
         let _ = Text::new("Job queue").role(TypeRole::Label).show(ui);
         let numbers = self.locale_numbers.clone();
-        ui.horizontal(|ui| {
+        Row::new().show(ui, |ui, _| {
             let _ = Text::new("Copies").role(TypeRole::Label).show(ui);
             let mut times = f64::from(self.send.queue_repeat);
             crate::panels::number(
@@ -354,7 +355,7 @@ impl StencilApp {
         });
         let mut remove = None;
         for (i, job) in self.send.queue.iter().enumerate() {
-            ui.horizontal(|ui| {
+            Row::new().show(ui, |ui, _| {
                 let _ = Text::new(format!("{}. {} × {}", i + 1, job.name, job.repeat)).show(ui);
                 if Button::new("Remove")
                     .size(ControlSize::Sm)
@@ -370,7 +371,7 @@ impl StencilApp {
             self.send.queue.remove(i);
         }
         let ready = !self.send.queue.is_empty() && !self.send.busy;
-        ui.horizontal(|ui| {
+        Row::new().show(ui, |ui, _| {
             if Button::new("Send Queue")
                 .size(ControlSize::Sm)
                 .id_salt("send-queue-send")
@@ -461,7 +462,7 @@ impl StencilApp {
         let mut selected = self.send.custom_material;
         let mut picked = None;
         let mut delete = false;
-        ui.horizontal(|ui| {
+        Row::new().show(ui, |ui, _| {
             let edit = Select::new("My materials", Bind::bound(&mut selected), &entries)
                 .id_salt("send-my-material")
                 .show(ui);
@@ -476,7 +477,7 @@ impl StencilApp {
                 .clicked();
         });
         let mut save = false;
-        ui.horizontal(|ui| {
+        Row::new().show(ui, |ui, _| {
             let _ = TextField::new("Material name", Bind::bound(&mut self.send.custom_name))
                 .placeholder("Material name")
                 .id_salt("send-my-material-name")
@@ -666,7 +667,7 @@ impl StencilApp {
         let _ = Text::new("Selected lines").role(TypeRole::Label).show(ui);
         let any = !self.selected_shapes.is_empty();
         let mut chosen = None;
-        ui.horizontal_wrapped(|ui| {
+        Row::new().wrap(true).show(ui, |ui, _| {
             for (label, assign) in SEND_ASSIGN_BUTTONS {
                 if crate::panels::button(ui, label, any) {
                     chosen = Some(*assign);

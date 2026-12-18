@@ -2,8 +2,9 @@
 //! whose labels match the Operations row, and the overlay paths the canvas paints.
 
 use craft_theme::TypeRole;
-use craft_ui::contract::Show as _;
+use craft_ui::contract::{Show as _, ShowContainer as _};
 use craft_ui::display::Text;
+use craft_ui::layout_components::Row;
 use eframe::egui;
 use stencilcraft_doc::{Document, Operation};
 use stencilcraft_gcode::preview::{Preview, PreviewStatus};
@@ -253,7 +254,7 @@ impl StencilApp {
 }
 
 fn draw_legend_row(ui: &mut egui::Ui, row: &GcodeLegendRow) {
-    ui.horizontal(|ui| {
+    Row::new().show(ui, |ui, _| {
         let (rect, _) = ui.allocate_exact_size(egui::vec2(12.0, 12.0), egui::Sense::hover());
         ui.painter().rect_filled(rect, 2.0, row.colour);
         let _ = Text::new(format!("{} · {}", row.name, row.label))

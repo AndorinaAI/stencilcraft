@@ -5,6 +5,7 @@
 
 use craft_ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
 use craft_ui::display::Text;
+use craft_ui::layout_components::Row;
 use craft_ui::sections::Panel;
 use craft_ui::text::TextField;
 use eframe::egui;
@@ -124,7 +125,7 @@ impl StencilApp {
                     }
                 }
                 for (i, a) in actions.iter().enumerate() {
-                    ui.horizontal(|ui| {
+                    Row::new().show(ui, |ui, _| {
                         let _ = Text::new(format!("{} ({} steps)", a.name, a.steps.len())).show(ui);
                         if button(ui, "Play", recording.is_none()) {
                             play = Some(i);

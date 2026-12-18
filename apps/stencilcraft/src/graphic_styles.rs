@@ -4,6 +4,7 @@
 
 use craft_ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
 use craft_ui::display::Text;
+use craft_ui::layout_components::Row;
 use craft_ui::sections::Panel;
 use craft_ui::text::TextField;
 use eframe::egui;
@@ -122,7 +123,7 @@ impl StencilApp {
             .id_salt("stencilcraft-graphic-styles-panel")
             .show(ui, |ui, _| {
                 for (i, s) in styles.iter().enumerate() {
-                    ui.horizontal(|ui| {
+                    Row::new().show(ui, |ui, _| {
                         if let Some(c) = s
                             .fill_color
                             .as_deref()
@@ -160,7 +161,7 @@ impl StencilApp {
                 if name.chars().count() > 80 {
                     name = name.chars().take(80).collect();
                 }
-                ui.horizontal(|ui| {
+                Row::new().show(ui, |ui, _| {
                     save = button(
                         ui,
                         "Save Style from Selection",

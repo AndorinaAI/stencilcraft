@@ -20,6 +20,7 @@ use craft_ui::buttons::{Button, IconButton, ToggleButton};
 use craft_ui::choice::Checkbox;
 use craft_ui::contract::{Entry, Props as _, Show as _, ShowContainer as _, Trigger};
 use craft_ui::display::{Divider, Shade, Text};
+use craft_ui::layout_components::Row;
 use craft_ui::menu::Menu;
 use craft_ui::patterns::panels::Inspector;
 use craft_ui::pickers::{ReferencePoint, Select};
@@ -5834,7 +5835,7 @@ impl StencilApp {
                 let _ = Section::fixed("Select")
                     .id_salt("tools-select")
                     .show(ui, |ui, _| {
-                        ui.horizontal_wrapped(|ui| {
+                        Row::new().wrap(true).show(ui, |ui, _| {
                             let _ = ToggleButton::new("Lasso select", Bind::bound(&mut lasso))
                                 .id_salt("tools-lasso")
                                 .icon(IconId::new("lasso"))
@@ -5861,7 +5862,7 @@ impl StencilApp {
                 let _ = Section::fixed("Add")
                     .id_salt("tools-add")
                     .show(ui, |ui, _| {
-                        ui.horizontal_wrapped(|ui| {
+                        Row::new().wrap(true).show(ui, |ui, _| {
                             for (label, icon, tool) in [
                                 ("Rectangle", "rectangle", ToolsAction::Rectangle),
                                 ("Image", "image", ToolsAction::Image),
@@ -6023,7 +6024,7 @@ impl StencilApp {
                         let names = ["X", "Y", "W", "H"];
                         let shown = values;
                         for (a, b) in [(0, 1), (2, 3)] {
-                            ui.horizontal(|ui| {
+                            Row::new().show(ui, |ui, _| {
                                 for index in [a, b] {
                                     let _ = Text::new(names[index]).role(TypeRole::Label).show(ui);
                                     let min = if index < 2 { -10_000.0 } else { 0.01 };
@@ -6043,7 +6044,7 @@ impl StencilApp {
                                 }
                             });
                         }
-                        ui.horizontal_wrapped(|ui| {
+                        Row::new().wrap(true).show(ui, |ui, _| {
                             for (label, op) in [
                                 ("−15°", ShapeAction::Rotate(-15.0)),
                                 ("+15°", ShapeAction::Rotate(15.0)),
@@ -6098,7 +6099,7 @@ impl StencilApp {
             let _ = Section::new("Pathfinder")
                 .id_salt("inspector-pathfinder")
                 .show(ui, |ui, _| {
-                    ui.horizontal_wrapped(|ui| {
+                    Row::new().wrap(true).show(ui, |ui, _| {
                         for (label, op) in [
                             ("Unite", BooleanOperation::Union),
                             ("Minus Front", BooleanOperation::Difference),
@@ -6151,7 +6152,7 @@ impl StencilApp {
                 }
                 None => {}
             }
-            ui.horizontal(|ui| {
+            Row::new().show(ui, |ui, _| {
                 if Button::new("−15°")
                     .id_salt("inspector-rotate-ccw")
                     .show(ui)
@@ -6610,7 +6611,7 @@ impl StencilApp {
                 .show(ui);
         }
         if classic && self.send.manual_classic {
-            ui.horizontal(|ui| {
+            Row::new().show(ui, |ui, _| {
                 let _ = Text::new("Bluetooth address")
                     .role(TypeRole::Label)
                     .show(ui);
@@ -6688,7 +6689,7 @@ impl StencilApp {
         }
 
         if classic {
-            ui.horizontal(|ui| {
+            Row::new().show(ui, |ui, _| {
                 let _ = Text::new("RFCOMM channel").role(TypeRole::Label).show(ui);
                 panels::number_u8(
                     ui,
@@ -6823,7 +6824,7 @@ impl StencilApp {
         let _ = Select::new("Tool", Bind::bound(&mut self.send.tool), &tools)
             .id_salt("send-tool")
             .show(ui);
-        ui.horizontal(|ui| {
+        Row::new().show(ui, |ui, _| {
             let _ = Text::new("Tool holder").role(TypeRole::Label).show(ui);
             let max = caps.and_then(|c| c.tool_holders).unwrap_or(1).max(1);
             self.send.holder = self.send.holder.clamp(1, max);
@@ -6879,7 +6880,7 @@ impl StencilApp {
                 .show(ui);
         }
         if self.send.set_blade_depth {
-            ui.horizontal(|ui| {
+            Row::new().show(ui, |ui, _| {
                 let _ = Text::new("AutoBlade depth").role(TypeRole::Label).show(ui);
                 panels::number_u8(
                     ui,

@@ -4,6 +4,7 @@ use craft_theme::TypeRole;
 use craft_ui::choice::{Checkbox, Segmented};
 use craft_ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _};
 use craft_ui::display::{Divider, Text};
+use craft_ui::layout_components::Row;
 use craft_ui::patterns::panels::{HistoryEvent, HistoryKey, HistoryPanel, HistoryRow};
 use craft_ui::pickers::Select;
 use craft_ui::sections::Panel;
@@ -42,7 +43,7 @@ pub struct SavedSelection {
 /// choice for no colour.
 pub(crate) fn swatch_row(ui: &mut egui::Ui, id: &str, value: &mut Option<String>, none: bool) {
     use craft_ui::choice::Swatch;
-    ui.horizontal_wrapped(|ui| {
+    Row::new().wrap(true).show(ui, |ui, _| {
         if none && crate::panels::button(ui, "Default", value.is_some()) {
             *value = None;
         }
@@ -463,7 +464,7 @@ impl StencilApp {
                 }
                 save = button(ui, "Save Current Selection", any && !name.trim().is_empty());
                 for (i, s) in saved.iter().enumerate() {
-                    ui.horizontal(|ui| {
+                    Row::new().show(ui, |ui, _| {
                         let _ = Text::new(format!("{} ({})", s.name, s.ids.len())).show(ui);
                         if button(ui, "Select", true) {
                             pick = Some(i);

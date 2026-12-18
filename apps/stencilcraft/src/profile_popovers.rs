@@ -5,6 +5,7 @@ use craft_ui::buttons::Button;
 use craft_ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
 use craft_ui::dialog::Dialog;
 use craft_ui::display::{Shade, Text};
+use craft_ui::layout_components::Row;
 use craft_ui::sections::{DialogRole, FooterButton};
 use craft_ui::text::NumberField;
 use eframe::egui;
@@ -81,10 +82,12 @@ impl StencilApp {
                         *value = v / per;
                     }
                 };
-                ui.horizontal(|ui| number(ui, "Power", &mut settings.power, 0.0..=100.0, "{n}%"));
+                Row::new().show(ui, |ui, _| {
+                    number(ui, "Power", &mut settings.power, 0.0..=100.0, "{n}%")
+                });
                 let _ =
                     Text::new("For G-code, 0% power and 1 pass use the export defaults.").show(ui);
-                ui.horizontal(|ui| {
+                Row::new().show(ui, |ui, _| {
                     number(
                         ui,
                         "Speed",
@@ -93,7 +96,7 @@ impl StencilApp {
                         "{n} mm/min",
                     )
                 });
-                ui.horizontal(|ui| {
+                Row::new().show(ui, |ui, _| {
                     let _ = Text::new("Passes").show(ui);
                     let edit =
                         NumberField::new("Passes", Bind::given(Some(settings.passes as f64)))
@@ -104,7 +107,7 @@ impl StencilApp {
                         settings.passes = v.round().max(1.0) as u32;
                     }
                 });
-                ui.horizontal(|ui| {
+                Row::new().show(ui, |ui, _| {
                     number(
                         ui,
                         "Focus",
@@ -113,7 +116,9 @@ impl StencilApp {
                         "{n} mm",
                     )
                 });
-                ui.horizontal(|ui| number(ui, "Kerf", &mut settings.kerf_mm, 0.0..=10.0, "{n} mm"));
+                Row::new().show(ui, |ui, _| {
+                    number(ui, "Kerf", &mut settings.kerf_mm, 0.0..=10.0, "{n} mm")
+                });
                 if Button::new("Close")
                     .size(ControlSize::Sm)
                     .show(ui)

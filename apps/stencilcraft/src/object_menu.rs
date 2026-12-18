@@ -4,6 +4,7 @@
 
 use craft_ui::choice::Checkbox;
 use craft_ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
+use craft_ui::layout_components::Row;
 use craft_ui::sections::Panel;
 use eframe::egui;
 use stencilcraft_engine::document::DocumentCommand;
@@ -198,7 +199,7 @@ impl StencilApp {
                         change = Some((vec![i], !shown));
                     }
                 }
-                ui.horizontal(|ui| {
+                Row::new().show(ui, |ui, _| {
                     if button(ui, "Hide All Contours", *count > 1) {
                         change = Some(((1..*count).collect(), true));
                     }

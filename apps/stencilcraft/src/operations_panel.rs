@@ -12,6 +12,7 @@ use craft_ui::contract::{
     Bind, CollectionEvent, ColumnSpec, Entry, Props as _, Show as _, ShowCollection as _,
     ShowContainer as _, ToggleColumn, Trigger,
 };
+use craft_ui::layout_components::Row;
 use craft_ui::list::{List, ListRow, RowEvent, RowInk, ToggleCell, ToggleFace, ToggleState};
 use craft_ui::menu::{Menu, MenuItem};
 use craft_ui::primitives::IconSpec;
@@ -789,7 +790,7 @@ struct OpListCtx<'a> {
 
 /// The footer buttons: new operation from the selection, the variants menu, add to current.
 fn new_operation_footer(ui: &mut egui::Ui, bulk: &mut Option<BulkKind>, add_to_current: &mut bool) {
-    ui.horizontal(|ui| {
+    Row::new().show(ui, |ui, _| {
         // A new operation over the selection; the chevron lists the variants.
         if IconButton::new(IconId::new("new_layer"))
             .label("New operation from all selected")

@@ -4,6 +4,7 @@
 
 use craft_ui::choice::{Checkbox, Segmented};
 use craft_ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _};
+use craft_ui::layout_components::Row;
 use craft_ui::sections::Panel;
 use eframe::egui;
 use stencilcraft_engine::Command;
@@ -185,7 +186,7 @@ impl StencilApp {
                         .label("Contiguous")
                         .show(ui);
                 }
-                ui.horizontal(|ui| {
+                Row::new().show(ui, |ui, _| {
                     let label = if state.brush {
                         "Start Erasing"
                     } else {
