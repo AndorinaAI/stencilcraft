@@ -77,7 +77,11 @@ impl StencilApp {
             return false;
         }
         if gesture.hover.is_some() {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
+            craft_ui::runtime::cursor::request(
+                ui.ctx(),
+                craft_behavior::CursorIcon::Crosshair.into(),
+                craft_behavior::CursorPriority::Tool,
+            );
         }
         if self.erase_colour.brush {
             self.brush_canvas(gesture, painter);

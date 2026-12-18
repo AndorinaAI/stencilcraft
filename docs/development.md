@@ -48,6 +48,14 @@ Use craft-ui menus and tooltips for canvas actions. Define shortcuts with
 `framework::CanvasInput` snapshot per pass. It combines the shared pointer frame
 with the canvas response so a click on an overlay cannot start a drawing gesture.
 
+Read activation from each Craft component's output. Reserve raw pointer
+responses for canvas gestures that need the button, position or drag owner.
+Use `craft_ui::runtime::cursor` for tool and drag cursors, `runtime::frame`
+for in-frame repaints and `ClipboardHandle` for clipboard writes. Give workers
+a `craft_host::Wake` from `framework::root_wake` before leaving the UI thread.
+The workspace Clippy check enforces the method list in `clippy.toml`, including
+stock controls, row layouts and direct runtime calls.
+
 Use `ContentPainterCx::with_draw` for lines, handles, text and textures. The
 renderer can pass batches of document paths and meshes through `data_shapes`
 to avoid rebuilding them one primitive at a time.

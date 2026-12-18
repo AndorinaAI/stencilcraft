@@ -111,7 +111,11 @@ impl StencilApp {
         let view = self.view;
         if self.pixscan.picking {
             if gesture.hover.is_some() {
-                ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
+                craft_ui::runtime::cursor::request(
+                    ui.ctx(),
+                    craft_behavior::CursorIcon::Crosshair.into(),
+                    craft_behavior::CursorPriority::Tool,
+                );
             }
             if let Some(pos) = gesture.click {
                 let p = view.screen_to_world(pos.to_vec2());

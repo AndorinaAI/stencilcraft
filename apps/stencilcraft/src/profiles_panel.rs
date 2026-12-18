@@ -44,7 +44,6 @@ impl StencilApp {
                                 .size(ControlSize::Sm)
                                 .tooltip("Save the profile library to a JSON file")
                                 .show(ui)
-                                .response
                                 .clicked()
                             {
                                 export = true;
@@ -54,7 +53,6 @@ impl StencilApp {
                                 .size(ControlSize::Sm)
                                 .tooltip("Load profiles from a JSON file")
                                 .show(ui)
-                                .response
                                 .clicked()
                             {
                                 import = true;
@@ -64,18 +62,16 @@ impl StencilApp {
                             .label("New profile")
                             .size(ControlSize::Sm)
                             .tooltip("Create a profile from a tool and strategy")
-                            .show(ui)
-                            .response;
+                            .show(ui);
                         if new_profile.clicked() {
                             toggle_new_profile = true;
                         }
-                        new_profile_anchor = Some(new_profile);
+                        new_profile_anchor = Some(new_profile.response);
                         if IconButton::new(IconId::new("eyedropper"))
                             .label("Extract profiles")
                             .size(ControlSize::Sm)
                             .tooltip("Add a profile for each operation whose settings it lacks")
                             .show(ui)
-                            .response
                             .clicked()
                         {
                             extract = true;
@@ -133,7 +129,6 @@ impl StencilApp {
                                             "Apply the {name} profile to the selected operations"
                                         ))
                                         .show(ui)
-                                        .response
                                         .clicked()
                                     {
                                         link = Some(index);
@@ -148,10 +143,9 @@ impl StencilApp {
                                         .label(format!("Profile settings {name}"))
                                         .size(ControlSize::Sm)
                                         .tooltip("Edit this profile's parameters")
-                                        .show(ui)
-                                        .response;
+                                        .show(ui);
                                     if cog.clicked() {
-                                        edit = Some((index, cog));
+                                        edit = Some((index, cog.response));
                                     }
                                 });
                         }
@@ -234,14 +228,13 @@ impl StencilApp {
             .show(ui, |ui, _| {
                 Text::new("In use").shade(Shade::Muted).show(ui);
                 for (id, label) in &definitions {
-                    let response = Button::new(format!("{label} profile"))
+                    let button = Button::new(format!("{label} profile"))
                         .painted(label.clone())
                         .variant(Variant::GHOST)
                         .size(ControlSize::Sm)
-                        .show(ui)
-                        .response;
-                    entry_ids.push(response.id);
-                    if response.clicked() {
+                        .show(ui);
+                    entry_ids.push(button.response.id);
+                    if button.clicked() {
                         choice = Some(operations::DefinitionChoice::Existing(*id));
                     }
                 }
@@ -252,14 +245,13 @@ impl StencilApp {
                         .show(ui);
                 }
                 for (process, strategy, label) in &other {
-                    let response = Button::new(format!("{label} profile"))
+                    let button = Button::new(format!("{label} profile"))
                         .painted(label.clone())
                         .variant(Variant::GHOST)
                         .size(ControlSize::Sm)
-                        .show(ui)
-                        .response;
-                    entry_ids.push(response.id);
-                    if response.clicked() {
+                        .show(ui);
+                    entry_ids.push(button.response.id);
+                    if button.clicked() {
                         choice = Some(operations::DefinitionChoice::Pair(*process, *strategy));
                     }
                 }
@@ -689,7 +681,7 @@ pub(crate) mod tests {
         let mut app = StencilApp::new(None);
         let mut then = Some(then);
         let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-            let anchor = ui.label("anchor");
+            let anchor = Text::new("anchor").show(ui);
             app.profile_color_popup = Some((0, anchor.clone()));
             app.color_popup_value = RED;
             app.color_popup_dirty = true;

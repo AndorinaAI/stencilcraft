@@ -104,12 +104,19 @@ fn ui_fonts_for(lang: Lang) -> UiFonts<'static> {
     UiFonts::new(&I18nScripts).ui_language(crate::i18n::code(lang))
 }
 
+/// Workers have no current UI pass. Wake the root window that owns the
+/// document even if a different viewport is rendering when a job finishes.
+pub(crate) fn root_wake(ctx: &egui::Context) -> craft_host::Wake {
+    let ctx = ctx.clone();
+    craft_host::Wake::new(move || ctx.request_repaint_of(egui::ViewportId::ROOT))
+}
+
 /// Installs the runtime on the native app's context, with the platform's windows and the
 /// window frame `frame` decided at start, then the interface fonts. Call once, from eframe's
 /// creator.
 pub fn install(ctx: &egui::Context, frame: craft_window::policy::Decision) -> Result<(), String> {
-    let repaint = ctx.clone();
-    let system = SystemReader::start(move || repaint.request_repaint());
+    let wake = root_wake(ctx);
+    let system = SystemReader::start(move || wake.wake());
     let spec = spec(
         ShellInfo::default().backend(Backend::from_env()),
         Arc::new(SystemWindows),
@@ -388,7 +395,13 @@ impl CanvasInput {
             origin,
             at,
             hover: response.hover_pos(),
-            click: if response.clicked() { at } else { None },
+            // The document hit region also receives secondary clicks for its menu.
+            // Only primary clicks with canvas coordinates belong to drawing tools.
+            click: if response.clicked_by(egui::PointerButton::Primary) {
+                at
+            } else {
+                None
+            },
             double_click,
             started: response.drag_started(),
             dragging: response.dragged(),

@@ -689,7 +689,7 @@ impl StencilApp {
             row = row.trailing_field(
                 Swatch::new(format!("Colour {name}"), Srgba::from(col)),
                 move |out| {
-                    if out.response.clicked() {
+                    if out.clicked {
                         *hit.borrow_mut() = Some((id, out.response));
                     }
                 },
@@ -709,7 +709,7 @@ impl StencilApp {
                     .label(format!("Operation settings {label}"))
                     .size(ControlSize::Sm),
                 move |out| {
-                    if out.response.clicked() {
+                    if out.clicked() {
                         *settings_hit.borrow_mut() = Some((id, out.response));
                     }
                 },
@@ -719,7 +719,7 @@ impl StencilApp {
                     .label(format!("Delete operation {label}"))
                     .size(ControlSize::Sm),
                 move |out| {
-                    if out.response.clicked() {
+                    if out.clicked() {
                         *delete_hit.borrow_mut() = Some(id);
                     }
                 },
@@ -730,7 +730,7 @@ impl StencilApp {
                     .label(format!("Rename {label}"))
                     .size(ControlSize::Sm),
                 move |out| {
-                    if out.response.clicked() {
+                    if out.clicked() {
                         *rename_hit.borrow_mut() = Some((id, out.response));
                     }
                 },
@@ -750,7 +750,7 @@ impl StencilApp {
                     .label(format!("Remove #{shape} from {name}"))
                     .size(ControlSize::Sm),
                 move |out| {
-                    if out.response.clicked() {
+                    if out.clicked() {
                         *hit.borrow_mut() = Some((op, shape));
                     }
                 },
@@ -807,7 +807,6 @@ fn new_operation_footer(ui: &mut egui::Ui, bulk: &mut Option<BulkKind>, add_to_c
             .label("New operation from all selected")
             .size(ControlSize::Sm)
             .show(ui)
-            .response
             .clicked()
         {
             *bulk = Some(BulkKind::AllSelected);
@@ -840,7 +839,6 @@ fn new_operation_footer(ui: &mut egui::Ui, bulk: &mut Option<BulkKind>, add_to_c
             .size(ControlSize::Sm)
             .tooltip("Add the selected shapes to the current operation")
             .show(ui)
-            .response
             .clicked()
         {
             *add_to_current = true;
@@ -937,7 +935,7 @@ mod tests {
         let ctx = egui::Context::default();
         crate::framework::install_headless(&ctx).unwrap();
         let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-            let anchor = ui.label("row");
+            let anchor = craft_ui::display::Text::new("row").show(ui);
             app.apply_row_action(first, 0, OpAct::Down, anchor);
         });
         output.textures_delta.clear();
