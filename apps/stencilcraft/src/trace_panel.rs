@@ -364,30 +364,26 @@ impl StencilApp {
 
     /// The canvas part of tracing: the area drag while picking, then the area and the preview.
     /// Returns true when it claimed the pointer.
-    pub fn trace_canvas(
+    pub(crate) fn trace_canvas(
         &mut self,
         ui: &egui::Ui,
-        response: &egui::Response,
-        painter: &egui::Painter,
+        gesture: &crate::framework::CanvasInput,
+        painter: &craft_ui::primitives::ContentPainterCx<'_>,
     ) -> bool {
         let shown = std::mem::take(&mut self.panels.trace_shown);
         let view = self.view;
         let mut claimed = false;
         if self.panels.trace.picking {
             claimed = true;
-            if response.hovered() {
+            if gesture.hover.is_some() {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
             }
-            if response.drag_started()
-                && let Some(press) = ui
-                    .input(|input| input.pointer.press_origin())
-                    .or(response.interact_pointer_pos())
+            if gesture.started
+                && let Some(press) = gesture.origin.or(gesture.at)
             {
                 self.trace_area_drag = Some(view.screen_to_world(press.to_vec2()));
             }
-            if let (Some(start), Some(now)) =
-                (self.trace_area_drag, ui.ctx().pointer_interact_pos())
-            {
+            if let (Some(start), Some(now)) = (self.trace_area_drag, gesture.pointer.pick_pos) {
                 let now = view.screen_to_world(now.to_vec2());
                 let box_ = [
                     start.x.min(now.x),
@@ -402,9 +398,8 @@ impl StencilApp {
                     stencilcraft_ui_egui::Palette::for_theme(self.theme).selection,
                 );
             }
-            if response.drag_stopped()
-                && let (Some(start), Some(end)) =
-                    (self.trace_area_drag.take(), response.interact_pointer_pos())
+            if gesture.stopped
+                && let (Some(start), Some(end)) = (self.trace_area_drag.take(), gesture.at)
             {
                 let end = view.screen_to_world(end.to_vec2());
                 if let Some(area) = area_between(start, end) {
@@ -423,8 +418,7 @@ impl StencilApp {
         };
         // The × button clears the area, as in Silhouette.
         if !self.panels.trace.picking
-            && response.clicked()
-            && let Some(at) = response.interact_pointer_pos()
+            && let Some(at) = gesture.click
             && at.distance(area_close_button(area, &view)) <= CLOSE_RADIUS_PX
         {
             self.panels.trace.area = None;
@@ -435,10 +429,8 @@ impl StencilApp {
         }
         // Silhouette's trace box resizes from its handles and moves when dragged inside.
         if !self.panels.trace.picking {
-            if response.drag_started()
-                && let Some(press) = ui
-                    .input(|input| input.pointer.press_origin())
-                    .or(response.interact_pointer_pos())
+            if gesture.started
+                && let Some(press) = gesture.origin.or(gesture.at)
             {
                 let handle = area_handles(area, &view)
                     .into_iter()
@@ -455,12 +447,12 @@ impl StencilApp {
             }
             if let Some((grab, original, from)) = self.trace_area_grab {
                 claimed = true;
-                if let Some(now) = response.interact_pointer_pos() {
+                if let Some(now) = gesture.at {
                     let now = view.screen_to_world(now.to_vec2());
                     area = edit_area(original, grab, now - from);
                     self.panels.trace.area = Some(area);
                 }
-                if response.drag_stopped() {
+                if gesture.stopped {
                     self.trace_area_grab = None;
                 }
             }
@@ -485,11 +477,12 @@ impl StencilApp {
                         .iter()
                         .map(|p| view.world_to_screen(*p))
                         .collect();
-                    painter.add(egui::Shape::convex_polygon(
-                        quad,
-                        egui::Color32::from_white_alpha(170),
-                        egui::Stroke::NONE,
-                    ));
+                    painter.with_draw(|draw| {
+                        draw.data_fill(
+                            &craft_ui::primitives::PaintShape::Polygon(quad),
+                            egui::Color32::from_white_alpha(170).into(),
+                        )
+                    });
                     stencilcraft_ui_egui::paint_preview_paths(
                         painter,
                         &view,
@@ -506,27 +499,26 @@ impl StencilApp {
             &[outline_of(area_corners(area))],
             colour,
         );
-        for (_, at) in area_handles(area, &view) {
-            painter.rect_filled(
-                egui::Rect::from_center_size(at, egui::vec2(7.0, 7.0)),
-                1.0,
-                colour,
-            );
-        }
-        if !self.panels.trace.picking {
-            let at = area_close_button(area, &view);
-            painter.circle_filled(at, CLOSE_RADIUS_PX, colour);
-            let arm = CLOSE_RADIUS_PX * 0.45;
-            let stroke = egui::Stroke::new(1.6, egui::Color32::WHITE);
-            painter.line_segment(
-                [at + egui::vec2(-arm, -arm), at + egui::vec2(arm, arm)],
-                stroke,
-            );
-            painter.line_segment(
-                [at + egui::vec2(-arm, arm), at + egui::vec2(arm, -arm)],
-                stroke,
-            );
-        }
+        painter.with_draw(|draw| {
+            use craft_ui::primitives::{DataWidth, PaintShape};
+            for (_, at) in area_handles(area, &view) {
+                let handle = egui::Rect::from_center_size(at, egui::vec2(7., 7.));
+                draw.data_fill(&PaintShape::Rect(handle, 1.into()), colour.into());
+            }
+            if !self.panels.trace.picking {
+                let at = area_close_button(area, &view);
+                draw.data_fill(&PaintShape::Circle(at, CLOSE_RADIUS_PX), colour.into());
+                let arm = CLOSE_RADIUS_PX * 0.45;
+                for y in [-arm, arm] {
+                    let delta = egui::vec2(arm, y);
+                    draw.stroke(
+                        &PaintShape::Path(vec![at - delta, at + delta]),
+                        DataWidth::points(1.6),
+                        craft_ui::style::DataColor::from(egui::Color32::WHITE),
+                    );
+                }
+            }
+        });
         claimed
     }
 

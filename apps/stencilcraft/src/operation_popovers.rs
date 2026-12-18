@@ -214,8 +214,9 @@ impl StencilApp {
             .show(ui, |ui, _| {
                 let field = TextField::new("Operation name", Bind::bound(&mut text))
                     .id_salt("operation-rename-name")
+                    .submits()
                     .show(ui);
-                if field.response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                if field.submitted {
                     commit = true;
                 }
                 Row::new().show(ui, |ui, _| {

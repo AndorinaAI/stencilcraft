@@ -850,7 +850,7 @@ impl StencilApp {
     }
 
     /// Paint the effect preview, only while the Effects panel is on screen.
-    pub fn paint_effect_preview(&mut self, painter: &egui::Painter) {
+    pub fn paint_effect_preview(&mut self, painter: &craft_ui::primitives::ContentPainterCx<'_>) {
         if !std::mem::take(&mut self.effects.shown) {
             return;
         }

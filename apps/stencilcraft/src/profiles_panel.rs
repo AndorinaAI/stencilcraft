@@ -24,8 +24,10 @@ impl StencilApp {
         let mut extract = false;
         let mut import = false;
         let mut export = false;
-        let open_id = egui::Id::unique("stencilcraft-new-profile-open");
-        let mut new_profile_open = ui.data(|data| data.get_temp::<bool>(open_id).unwrap_or(false));
+        use craft_ui::runtime::memory::{SaveKey, run_value, set_run_value};
+        const OPEN: SaveKey = SaveKey::new("stencilcraft.new_profile_open");
+        let was_open: bool = run_value(ui.ctx(), &OPEN);
+        let mut new_profile_open = was_open;
         let mut new_profile_anchor: Option<egui::Response> = None;
         let mut toggle_new_profile = false;
 
@@ -40,9 +42,9 @@ impl StencilApp {
                             if IconButton::new(IconId::new("open"))
                                 .label("Export profiles")
                                 .size(ControlSize::Sm)
+                                .tooltip("Save the profile library to a JSON file")
                                 .show(ui)
                                 .response
-                                .on_hover_text("Save the profile library to a JSON file")
                                 .clicked()
                             {
                                 export = true;
@@ -50,9 +52,9 @@ impl StencilApp {
                             if IconButton::new(IconId::new("folder_open"))
                                 .label("Import profiles")
                                 .size(ControlSize::Sm)
+                                .tooltip("Load profiles from a JSON file")
                                 .show(ui)
                                 .response
-                                .on_hover_text("Load profiles from a JSON file")
                                 .clicked()
                             {
                                 import = true;
@@ -61,9 +63,9 @@ impl StencilApp {
                         let new_profile = IconButton::new(IconId::new("plus"))
                             .label("New profile")
                             .size(ControlSize::Sm)
+                            .tooltip("Create a profile from a tool and strategy")
                             .show(ui)
-                            .response
-                            .on_hover_text("Create a profile from a tool and strategy");
+                            .response;
                         if new_profile.clicked() {
                             toggle_new_profile = true;
                         }
@@ -71,11 +73,9 @@ impl StencilApp {
                         if IconButton::new(IconId::new("eyedropper"))
                             .label("Extract profiles")
                             .size(ControlSize::Sm)
+                            .tooltip("Add a profile for each operation whose settings it lacks")
                             .show(ui)
                             .response
-                            .on_hover_text(
-                                "Add a profile for each operation whose settings it lacks",
-                            )
                             .clicked()
                         {
                             extract = true;
@@ -106,17 +106,14 @@ impl StencilApp {
                                     };
                                     // A mark, not a button: a dimly lit link while some operation
                                     // uses the profile, and nothing (the room is kept) when none does.
-                                    ui.scope(|ui| {
-                                        if count == 0 {
-                                            ui.set_opacity(0.0);
-                                        }
-                                        let _ = craft_ui::display::Icon::new(IconSpec::svg(
-                                            IconId::new("link"),
-                                        ))
+                                    let mut icon = IconSpec::svg(IconId::new("link"));
+                                    if count == 0 {
+                                        icon = icon.data_color(egui::Color32::TRANSPARENT.into());
+                                    }
+                                    craft_ui::display::Icon::new(icon)
                                         .label(linked_label)
                                         .enabled(false)
                                         .show(ui);
-                                    });
                                     let swatch = Swatch::new(
                                         format!("Profile colour {name}"),
                                         Srgba::from(color),
@@ -132,11 +129,11 @@ impl StencilApp {
                                         .variant(Variant::GHOST)
                                         .size(ControlSize::Sm)
                                         .room_for("Engrave")
-                                        .show(ui)
-                                        .response
-                                        .on_hover_text(format!(
+                                        .tooltip(format!(
                                             "Apply the {name} profile to the selected operations"
                                         ))
+                                        .show(ui)
+                                        .response
                                         .clicked()
                                     {
                                         link = Some(index);
@@ -150,9 +147,9 @@ impl StencilApp {
                                     let cog = IconButton::new(IconId::new("settings"))
                                         .label(format!("Profile settings {name}"))
                                         .size(ControlSize::Sm)
+                                        .tooltip("Edit this profile's parameters")
                                         .show(ui)
-                                        .response
-                                        .on_hover_text("Edit this profile's parameters");
+                                        .response;
                                     if cog.clicked() {
                                         edit = Some((index, cog));
                                     }
@@ -171,7 +168,9 @@ impl StencilApp {
                 new_profile_open = false;
             }
         }
-        ui.data_mut(|data| data.insert_temp(open_id, new_profile_open));
+        if was_open != new_profile_open {
+            set_run_value(ui.ctx(), &OPEN, new_profile_open);
+        }
 
         if let Some((index, anchor)) = recolor_click {
             self.toggle_profile_colour_popup(index, anchor);
@@ -266,13 +265,18 @@ impl StencilApp {
                 }
             });
 
-        if let Some(focused) = ui.memory(|memory| memory.focused())
-            && let Some(index) = entry_ids.iter().position(|id| *id == focused)
-        {
-            let down = ui
-                .input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown));
-            let up =
-                ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp));
+        use craft_ui::runtime::focus::{self, FocusTarget};
+        if let Some(index) = entry_ids.iter().position(|id| focus::has(ui.ctx(), *id)) {
+            let down = crate::framework::take_shortcut(
+                ui.ctx(),
+                craft_keymap::Mods::NONE,
+                craft_keymap::Key::Down,
+            );
+            let up = crate::framework::take_shortcut(
+                ui.ctx(),
+                craft_keymap::Mods::NONE,
+                craft_keymap::Key::Up,
+            );
             if down || up {
                 let len = entry_ids.len();
                 let next = if down {
@@ -281,7 +285,7 @@ impl StencilApp {
                     (index + len - 1) % len
                 };
                 if let Some(id) = entry_ids.get(next) {
-                    ui.memory_mut(|memory| memory.request_focus(*id));
+                    focus::request(ui.ctx(), FocusTarget::Id(*id));
                 }
             }
         }
@@ -289,7 +293,7 @@ impl StencilApp {
         if let Some(choice) = choice {
             self.status = self.create_profile_from_choice(choice);
             *open = false;
-            anchor.request_focus();
+            focus::request(ui.ctx(), FocusTarget::Id(anchor.id));
         }
     }
 

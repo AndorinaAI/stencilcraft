@@ -26,9 +26,11 @@ pub(crate) fn show(ui: &mut egui::Ui, unavailable: &str) {
         Text::new(unavailable.to_owned()).show(ui);
         return;
     };
+    let env = craft_ui::runtime::env::Env::of(ui);
+    let height = craft_ui::style::StyleCx::of_env(ui.ctx(), &env).button_height();
     Stack::new()
         .scroll(Scroll::vertical())
-        .room_height(ui.spacing().interact_size.y * 8.0)
+        .room_height(height * 8.0)
         .show(ui, |ui, _| {
             for account in &snapshot.contributors {
                 Link::new(format!("@{}", account.login))

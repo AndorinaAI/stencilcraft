@@ -67,25 +67,23 @@ impl StencilApp {
     /// While picking: a crosshair; a click on an image erases its colour there, or with the
     /// brush a drag (or a click) over it erases the stroke. Returns true while picking (it owns
     /// the pointer).
-    pub fn erase_colour_canvas(
+    pub(crate) fn erase_colour_canvas(
         &mut self,
         ui: &egui::Ui,
-        response: &egui::Response,
-        painter: &egui::Painter,
+        gesture: &crate::framework::CanvasInput,
+        painter: &craft_ui::primitives::ContentPainterCx<'_>,
     ) -> bool {
         if !self.erase_colour.picking {
             return false;
         }
-        if response.hovered() {
+        if gesture.hover.is_some() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
         }
         if self.erase_colour.brush {
-            self.brush_canvas(ui, response, painter);
+            self.brush_canvas(gesture, painter);
             return true;
         }
-        if response.clicked()
-            && let Some(pos) = response.interact_pointer_pos()
-        {
+        if let Some(pos) = gesture.click {
             match stencilcraft_ui_egui::hit_test_image(&self.engine.doc, &self.view, pos) {
                 Some(image) => {
                     let at = self.view.screen_to_world(pos.to_vec2());
@@ -97,18 +95,22 @@ impl StencilApp {
         true
     }
 
-    fn brush_canvas(&mut self, ui: &egui::Ui, response: &egui::Response, painter: &egui::Painter) {
+    fn brush_canvas(
+        &mut self,
+        gesture: &crate::framework::CanvasInput,
+        painter: &craft_ui::primitives::ContentPainterCx<'_>,
+    ) {
         let view = self.view;
         let world = |pos: egui::Pos2| view.screen_to_world(pos.to_vec2());
-        if response.drag_started()
-            && let Some(press) = ui.input(|input| input.pointer.press_origin())
+        if gesture.started
+            && let Some(press) = gesture.origin
             && let Some(image) =
                 stencilcraft_ui_egui::hit_test_image(&self.engine.doc, &view, press)
         {
             self.erase_colour.stroke = Some((image, vec![world(press)]));
         }
-        if response.dragged()
-            && let Some(pos) = response.interact_pointer_pos()
+        if gesture.dragging
+            && let Some(pos) = gesture.at
             && let Some((_, points)) = self.erase_colour.stroke.as_mut()
             && points.len() < stencilcraft_raster::MAX_BRUSH_POINTS
         {
@@ -119,13 +121,11 @@ impl StencilApp {
                 points.push(p);
             }
         }
-        if response.drag_stopped()
+        if gesture.stopped
             && let Some((image, points)) = self.erase_colour.stroke.take()
         {
             self.brush_erase_image(image, &points);
-        } else if response.clicked()
-            && let Some(pos) = response.interact_pointer_pos()
-        {
+        } else if let Some(pos) = gesture.click {
             match stencilcraft_ui_egui::hit_test_image(&self.engine.doc, &view, pos) {
                 Some(image) => self.brush_erase_image(image, &[world(pos)]),
                 None => self.status = "brush over a placed image to erase it".to_string(),
@@ -134,16 +134,25 @@ impl StencilApp {
         // The stroke so far, and the brush under the pointer.
         let radius = (self.erase_colour.brush_mm / 2.0 * f64::from(view.zoom)) as f32;
         let colour = stencilcraft_ui_egui::Palette::for_theme(self.theme).selection;
-        if let Some((_, points)) = &self.erase_colour.stroke {
-            let screen: Vec<egui::Pos2> = points.iter().map(|p| view.world_to_screen(*p)).collect();
-            painter.add(egui::Shape::line(
-                screen,
-                egui::Stroke::new(radius * 2.0, colour.gamma_multiply(0.35)),
-            ));
-        }
-        if let Some(at) = response.hover_pos() {
-            painter.circle_stroke(at, radius, egui::Stroke::new(1.0, colour));
-        }
+        painter.with_draw(|draw| {
+            use craft_ui::primitives::{DataWidth, PaintShape};
+            use craft_ui::style::DataColor;
+            if let Some((_, points)) = &self.erase_colour.stroke {
+                let screen = points.iter().map(|p| view.world_to_screen(*p)).collect();
+                draw.stroke(
+                    &PaintShape::Path(screen),
+                    DataWidth::points(radius * 2.0),
+                    DataColor::from(colour.gamma_multiply(0.35)),
+                );
+            }
+            if let Some(at) = gesture.hover {
+                draw.stroke(
+                    &PaintShape::Circle(at, radius),
+                    DataWidth::points(1.0),
+                    DataColor::from(colour),
+                );
+            }
+        });
     }
 
     pub fn erase_colour_panel(&mut self, ui: &mut egui::Ui) {

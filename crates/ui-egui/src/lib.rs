@@ -3,9 +3,12 @@
 //! The UI is thin: it reads document state and produces paint commands; all
 //! acting goes through the engine's commands (owned by the app). Nothing here
 //! depends on the app crate; the app depends on this crate and calls
-//! [`paint_document`] with an [`egui::Painter`].
+//! [`paint_document`] with a shared content painter.
 
 pub mod layers;
+
+use craft_ui::primitives::{ContentPainterCx, Dashes, DataWidth, PaintShape, StrokePlace};
+use craft_ui::style::DataColor;
 
 /// Theme selection shared by the workspace chrome and canvas renderer.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -630,32 +633,51 @@ fn valid_view_extent(width_mm: f64, height_mm: f64, viewport: egui::Rect) -> boo
         && viewport.height() > 0.0
 }
 
+/// The mat and dimension readouts follow the shared caption metrics even when
+/// the document is zoomed. Their anchors stay in screen coordinates.
+fn canvas_caption(
+    painter: &ContentPainterCx<'_>,
+    text: &str,
+    colour: egui::Color32,
+) -> craft_ui::primitives::TextLayout {
+    painter.with_draw(|draw| {
+        let run = craft_ui::primitives::TextRun::new(text)
+            .role(craft_theme::TypeRole::Caption)
+            .data_color(colour.into());
+        draw.layout(&run, f32::INFINITY)
+    })
+}
+
 /// Paint the cutting mat: surface, inch grid, one-inch ruler ticks on the
 /// top and left edges, and the mat label. The sheet paints on top later.
-fn paint_mat(painter: &egui::Painter, view: &View, backdrop: &MatBackdrop, palette: Palette) {
+fn paint_mat(
+    painter: &ContentPainterCx<'_>,
+    view: &View,
+    backdrop: &MatBackdrop,
+    palette: Palette,
+) {
     let rect = view.mat_rect_screen(backdrop);
     let frame = view.mat_frame_rect_screen(backdrop);
-    painter.rect_filled(
-        frame,
-        (MAT_RIM_SIDE_MM as f32 * view.zoom).min(12.0),
-        palette.mat,
-    );
+    let radius = (MAT_RIM_SIDE_MM as f32 * view.zoom).min(12.0);
+    painter.with_draw(|draw| {
+        draw.data_fill(&PaintShape::Rect(frame, radius.into()), palette.mat.into())
+    });
     // The arrow marks the edge fed into the machine. It lives in the top rim,
     // outside the document, and scales with the mat as the canvas is zoomed.
-    painter.add(egui::Shape::mesh(mat_feed_arrow(
+    painter.data_shapes([egui::Shape::mesh(mat_feed_arrow(
         view,
         backdrop,
         palette.ruler,
-    )));
+    ))]);
 
     let seg = |x0: f64, y0: f64, x1: f64, y1: f64, color| {
-        painter.line_segment(
+        painter.data_shapes([egui::Shape::line_segment(
             [
                 view.world_to_screen(stencilcraft_geom::Point::new(x0, y0)),
                 view.world_to_screen(stencilcraft_geom::Point::new(x1, y1)),
             ],
             (1.0, color),
-        );
+        )]);
     };
     let (w, h) = (backdrop.width_mm, backdrop.height_mm);
     let inch_px = (25.4 * view.zoom as f64) as f32;
@@ -692,24 +714,21 @@ fn paint_mat(painter: &egui::Painter, view: &View, backdrop: &MatBackdrop, palet
     let label_at = view.world_to_screen(stencilcraft_geom::Point::new(0.0, h));
     let toward = rect.center() - label_at;
     let inset = egui::vec2(4.0_f32.copysign(toward.x), 4.0_f32.copysign(toward.y));
-    painter.text(
-        label_at + inset,
-        egui::Align2([
-            if toward.x >= 0.0 {
-                egui::Align::Min
-            } else {
-                egui::Align::Max
-            },
-            if toward.y >= 0.0 {
-                egui::Align::Min
-            } else {
-                egui::Align::Max
-            },
-        ]),
-        &backdrop.label,
-        egui::FontId::proportional(10.0),
-        palette.text,
-    );
+    let layout = canvas_caption(painter, &backdrop.label, palette.text);
+    let anchor = egui::Align2([
+        if toward.x >= 0.0 {
+            egui::Align::Min
+        } else {
+            egui::Align::Max
+        },
+        if toward.y >= 0.0 {
+            egui::Align::Min
+        } else {
+            egui::Align::Max
+        },
+    ]);
+    let pos = anchor.anchor_size(label_at + inset, layout.size()).min;
+    painter.with_draw(|draw| draw.galley(pos, &layout));
 }
 
 /// The mat's rim around its cutting area; the top rim is deeper.
@@ -835,16 +854,14 @@ fn artwork_fill(
         .and_then(parse_hex_colour)
 }
 
-/// Paint a whole document onto a painter: board rectangle, millimetre grid at a
-/// sensible pitch, then each visible shape's flattened outline.
-///
-/// Headless-testable: the only egui requirement is a `Painter`, which tests can
-/// obtain via `egui::Context::begin_pass`-style setup or a scratch painter.
 /// The ink of a guide layer's lines.
 pub const GUIDE_LAYER_INK: egui::Color32 = egui::Color32::from_rgb(140, 146, 158);
 
+/// Paint the board, mat, grid and visible artwork through the shared content painter.
+/// Keep segment batches, meshes and owned polylines on its data-shape path so a
+/// dense grid needs no per-line point buffers and long contours move without a copy.
 pub fn paint_document(
-    painter: &egui::Painter,
+    painter: &ContentPainterCx<'_>,
     clip: egui::Rect,
     doc: &stencilcraft_doc::Document,
     view: &View,
@@ -860,18 +877,26 @@ pub fn paint_document(
     // Canvas backing, then (optionally) the cutting mat, then the design
     // sheet. Overflow beyond the mat simply stays canvas — a real-world
     // situation (12×24 art on a 12×12 mat) is visible, not masked.
-    painter.rect_filled(clip, 0.0, palette.canvas_bg);
+    painter.with_draw(|draw| {
+        draw.data_fill(
+            &PaintShape::Rect(clip, Default::default()),
+            palette.canvas_bg.into(),
+        )
+    });
     if let Some(backdrop) = backdrop {
         paint_mat(painter, view, backdrop, palette);
     }
     let page = view.board_rect_screen(doc);
-    painter.rect_filled(page, 0.0, page_fill(palette.board, &options));
-    painter.rect_stroke(
-        page,
-        0.0,
-        egui::Stroke::new(1.0, palette.page_border),
-        egui::StrokeKind::Outside,
-    );
+    painter.with_draw(|draw| {
+        let board = PaintShape::Rect(page, Default::default());
+        draw.data_fill(&board, page_fill(palette.board, &options).into());
+        draw.stroke_placed(
+            &board,
+            StrokePlace::Outside,
+            DataWidth::points(1.0),
+            DataColor::from(palette.page_border),
+        );
+    });
 
     // Grid: the document's grid (10 mm by default) with its subdivisions once they are
     // far enough apart, drawn only over the board as hairlines.
@@ -886,13 +911,13 @@ pub fn paint_document(
                 return;
             }
             let seg = |x0, y0, x1, y1| {
-                painter.line_segment(
+                painter.data_shapes([egui::Shape::line_segment(
                     [
                         view.world_to_screen(stencilcraft_geom::Point::new(x0, y0)),
                         view.world_to_screen(stencilcraft_geom::Point::new(x1, y1)),
                     ],
                     (1.0, colour),
-                );
+                )]);
             };
             // At most 10 000 lines a side: a tiny pitch on a huge board stays bounded.
             let mut i = 0.0_f64;
@@ -929,20 +954,22 @@ pub fn paint_document(
     if options.cut_border
         && let Some(points) = board_inset_screen(doc, view, cut_border_inset(&options))
     {
-        painter.add(egui::Shape::line(
+        painter.data_shapes([egui::Shape::line(
             points,
             egui::Stroke::new(1.0, palette.cut_line.linear_multiply(0.6)),
-        ));
+        )]);
     }
     if options.print_border
         && let Some(points) = board_inset_screen(doc, view, PRINT_BORDER_INSET_MM)
     {
-        painter.extend(egui::Shape::dashed_line(
-            &points,
-            egui::Stroke::new(1.0, palette.engrave_line),
-            6.0,
-            4.0,
-        ));
+        painter.with_draw(|draw| {
+            draw.dashed(
+                &points,
+                Dashes::new(6., 4.),
+                DataWidth::points(1.),
+                DataColor::from(palette.engrave_line),
+            )
+        });
     }
 
     // Placed images, under the cut lines, each mapped corner to corner so a turned view turns
@@ -998,7 +1025,7 @@ pub fn paint_document(
                 .filter(|(i, pl)| pl.closed && !shape.production.hidden_contours.contains(i))
                 .map(|(_, pl)| pl.points.iter().map(|p| view.world_to_screen(*p)).collect())
                 .collect();
-                painter.add(egui::Shape::mesh(even_odd_fill(&polygons, clip, fill)));
+                painter.data_shapes([egui::Shape::mesh(even_odd_fill(&polygons, clip, fill))]);
             }
             // A zero width keeps the operation's width: the line is still cut, and Print & Cut
             // prints it as the default hairline.
@@ -1048,9 +1075,16 @@ pub fn paint_document(
                     screen.push(view.world_to_screen(*first));
                 }
                 if guide {
-                    painter.extend(egui::Shape::dashed_line(&screen, (width, color), 6.0, 4.0));
+                    painter.with_draw(|draw| {
+                        draw.dashed(
+                            &screen,
+                            Dashes::new(6., 4.),
+                            DataWidth::points(width),
+                            DataColor::from(color),
+                        )
+                    });
                 } else {
-                    painter.add(egui::Shape::line(screen, (width, color)));
+                    painter.data_shapes([egui::Shape::line(screen, (width, color))]);
                 }
             }
         }
@@ -1082,11 +1116,11 @@ pub fn paint_document(
                 .map(|(_, pl)| pl.points.iter().map(|p| view.world_to_screen(*p)).collect())
                 .collect();
             if !filled.is_empty() {
-                painter.add(egui::Shape::mesh(even_odd_fill(
+                painter.data_shapes([egui::Shape::mesh(even_odd_fill(
                     &filled,
                     clip,
                     colour.linear_multiply(0.22),
-                )));
+                ))]);
             }
             for pl in &polylines {
                 if pl.points.is_empty() {
@@ -1099,7 +1133,14 @@ pub fn paint_document(
                 {
                     screen.push(view.world_to_screen(*first));
                 }
-                painter.extend(egui::Shape::dashed_line(&screen, (1.5, colour), 6.0, 4.0));
+                painter.with_draw(|draw| {
+                    draw.dashed(
+                        &screen,
+                        Dashes::new(6., 4.),
+                        DataWidth::points(1.5),
+                        DataColor::from(colour),
+                    )
+                });
             }
         }
     }
@@ -1107,19 +1148,22 @@ pub fn paint_document(
     if let Some(overlay) = selection.overlay.as_ref() {
         match overlay {
             SelectionOverlay::Box(rect) => {
-                painter.rect_stroke(
-                    *rect,
-                    0.0,
-                    egui::Stroke::new(1.0, palette.selection),
-                    egui::StrokeKind::Outside,
-                );
-                painter.rect_filled(*rect, 0.0, palette.selection.linear_multiply(0.08));
+                painter.with_draw(|draw| {
+                    let area = PaintShape::Rect(*rect, Default::default());
+                    draw.stroke_placed(
+                        &area,
+                        StrokePlace::Outside,
+                        DataWidth::points(1.),
+                        DataColor::from(palette.selection),
+                    );
+                    draw.data_fill(&area, palette.selection.linear_multiply(0.08).into());
+                });
             }
             SelectionOverlay::Lasso(points) if points.len() >= 2 => {
-                painter.add(egui::Shape::line(
+                painter.data_shapes([egui::Shape::line(
                     points.clone(),
                     egui::Stroke::new(1.0, palette.selection),
-                ));
+                )]);
             }
             SelectionOverlay::Lasso(_) => {}
         }
@@ -1132,14 +1176,16 @@ pub fn paint_document(
             view.world_to_screen(stencilcraft_geom::Point::new(union.x0, union.y0)),
             view.world_to_screen(stencilcraft_geom::Point::new(union.x1, union.y1)),
         );
-        painter.rect_stroke(
-            bounds.expand(3.0),
-            0.0,
-            egui::Stroke::new(1.0, palette.selection),
-            egui::StrokeKind::Outside,
-        );
+        painter.with_draw(|draw| {
+            draw.stroke_placed(
+                &PaintShape::Rect(bounds.expand(3.), Default::default()),
+                StrokePlace::Outside,
+                DataWidth::points(1.),
+                DataColor::from(palette.selection),
+            )
+        });
         if options.show_dimensions {
-            paint_dimensions(painter, bounds.expand(3.0), union, palette);
+            paint_dimensions(painter, clip, bounds.expand(3.0), union, palette);
         }
     }
 }
@@ -1152,46 +1198,81 @@ fn dimension(mm: f64) -> String {
     unit.format(mm, extra)
 }
 
-/// Silhouette's dimension callouts: the selection's width below it and its height to its left,
-/// each with a measuring line.
+/// Prefer the width below and height to the left. Move the measuring line
+/// with its label when the ruler or the edge of the canvas is in the way.
 fn paint_dimensions(
-    painter: &egui::Painter,
+    painter: &ContentPainterCx<'_>,
+    clip: egui::Rect,
     bounds: egui::Rect,
     world: kurbo::Rect,
     palette: Palette,
 ) {
+    if !clip.intersects(bounds) {
+        return;
+    }
     let stroke = egui::Stroke::new(1.0, palette.selection);
-    let font = egui::FontId::proportional(11.0);
     let gap = 10.0;
-    let y = bounds.max.y + gap;
-    painter.line_segment(
+    let padding = 3.0;
+    let width = canvas_caption(painter, &dimension(world.width()), palette.selection);
+    let height = canvas_caption(painter, &dimension(world.height()), palette.selection);
+    let above = bounds.bottom() + gap + padding + width.size().y > clip.bottom()
+        && bounds.top() - clip.top() > clip.bottom() - bounds.bottom();
+    let right = bounds.left() - gap - padding - height.size().x < clip.left()
+        && clip.right() - bounds.right() > bounds.left() - clip.left();
+    let y = if above {
+        bounds.top() - gap
+    } else {
+        bounds.bottom() + gap
+    };
+    painter.data_shapes([egui::Shape::line_segment(
         [egui::pos2(bounds.min.x, y), egui::pos2(bounds.max.x, y)],
         stroke,
-    );
+    )]);
     for x in [bounds.min.x, bounds.max.x] {
-        painter.line_segment([egui::pos2(x, y - 4.0), egui::pos2(x, y + 4.0)], stroke);
+        painter.data_shapes([egui::Shape::line_segment(
+            [egui::pos2(x, y - 4.0), egui::pos2(x, y + 4.0)],
+            stroke,
+        )]);
     }
-    painter.text(
-        egui::pos2(bounds.center().x, y + 3.0),
-        egui::Align2::CENTER_TOP,
-        dimension(world.width()),
-        font.clone(),
-        palette.selection,
-    );
-    let x = bounds.min.x - gap;
-    painter.line_segment(
+    let x = if right {
+        bounds.right() + gap
+    } else {
+        bounds.left() - gap
+    };
+    painter.data_shapes([egui::Shape::line_segment(
         [egui::pos2(x, bounds.min.y), egui::pos2(x, bounds.max.y)],
         stroke,
-    );
+    )]);
     for y in [bounds.min.y, bounds.max.y] {
-        painter.line_segment([egui::pos2(x - 4.0, y), egui::pos2(x + 4.0, y)], stroke);
+        painter.data_shapes([egui::Shape::line_segment(
+            [egui::pos2(x - 4.0, y), egui::pos2(x + 4.0, y)],
+            stroke,
+        )]);
     }
-    painter.text(
-        egui::pos2(x - 3.0, bounds.center().y),
-        egui::Align2::RIGHT_CENTER,
-        dimension(world.height()),
-        font,
-        palette.selection,
+    // A selection can fill the viewport. Keep both captions readable even
+    // when neither side has room, without pinning offscreen selections.
+    let visible = bounds.intersect(clip);
+    let place = |pos: egui::Pos2, layout: &craft_ui::primitives::TextLayout| {
+        let pos = pos.min(clip.max - layout.size()).max(clip.min);
+        painter.with_draw(|draw| draw.galley(pos, layout));
+    };
+    let width_y = if above {
+        y - padding - width.size().y
+    } else {
+        y + padding
+    };
+    let height_x = if right {
+        x + padding
+    } else {
+        x - padding - height.size().x
+    };
+    place(
+        egui::pos2(visible.center().x - width.size().x / 2., width_y),
+        &width,
+    );
+    place(
+        egui::pos2(height_x, visible.center().y - height.size().y / 2.),
+        &height,
     );
 }
 
@@ -1205,7 +1286,7 @@ pub fn selected_world_bounds(doc: &stencilcraft_doc::Document, ids: &[u64]) -> O
 }
 
 fn paint_registration_marks(
-    painter: &egui::Painter,
+    painter: &ContentPainterCx<'_>,
     view: &View,
     doc: &stencilcraft_doc::Document,
     palette: Palette,
@@ -1230,7 +1311,12 @@ fn paint_registration_marks(
             view.world_to_screen(stencilcraft_geom::Point::new(x, y)),
             view.world_to_screen(stencilcraft_geom::Point::new(x + w, y + h)),
         );
-        painter.rect_filled(rect, 0.0, mark_color);
+        painter.with_draw(|draw| {
+            draw.data_fill(
+                &PaintShape::Rect(rect, Default::default()),
+                mark_color.into(),
+            )
+        });
     }
 }
 
@@ -1558,7 +1644,7 @@ pub fn hit_test_image(
 }
 
 fn paint_image_quad(
-    painter: &egui::Painter,
+    painter: &ContentPainterCx<'_>,
     view: &View,
     image: &stencilcraft_doc::RasterImage,
     texture: egui::TextureId,
@@ -1569,7 +1655,7 @@ fn paint_image_quad(
 /// Paint `texture` stretched over the document quad `corners` (millimetres, clockwise from the
 /// texture's top left), so it follows a turned view.
 pub fn paint_texture_quad(
-    painter: &egui::Painter,
+    painter: &ContentPainterCx<'_>,
     view: &View,
     corners: [stencilcraft_geom::Point; 4],
     texture: egui::TextureId,
@@ -1578,22 +1664,13 @@ pub fn paint_texture_quad(
     if corners.iter().any(|p| !p.x.is_finite() || !p.y.is_finite()) {
         return;
     }
-    let uvs = [
-        egui::pos2(0.0, 0.0),
-        egui::pos2(1.0, 0.0),
-        egui::pos2(1.0, 1.0),
-        egui::pos2(0.0, 1.0),
-    ];
-    let mut mesh = egui::Mesh::with_texture(texture);
-    for (pos, uv) in corners.into_iter().zip(uvs) {
-        mesh.vertices.push(egui::epaint::Vertex {
-            pos,
-            uv,
-            color: egui::Color32::WHITE,
-        });
-    }
-    mesh.indices.extend([0, 1, 2, 0, 2, 3]);
-    painter.add(egui::Shape::mesh(mesh));
+    painter.with_draw(|draw| {
+        draw.texture_quad(
+            corners,
+            texture,
+            egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)),
+        )
+    });
 }
 
 /// A `#rrggbb` (or `#rgb`) colour, if well formed.
@@ -1918,7 +1995,7 @@ pub fn is_selectable(shape: &stencilcraft_doc::Shape) -> bool {
 /// Paint `paths` (millimetres) as solid hairlines in `color`: the live preview of an effect
 /// (Offset) before it is applied.
 pub fn paint_preview_paths(
-    painter: &egui::Painter,
+    painter: &ContentPainterCx<'_>,
     view: &View,
     paths: &[kurbo::BezPath],
     color: egui::Color32,
@@ -1936,7 +2013,7 @@ pub fn paint_preview_paths(
                 screen.push(first);
             }
             if screen.len() >= 2 {
-                painter.add(egui::Shape::line(screen, (width, color)));
+                painter.data_shapes([egui::Shape::line(screen, (width, color))]);
             }
         }
     }
@@ -1959,7 +2036,11 @@ pub struct GcodePreviewPath {
 /// The document is dimmed by a scrim before this runs, so the preview reads against it
 /// without a halo. A path with fewer than two points draws nothing. Colour is a secondary
 /// signal; the preview panel carries the matching text row.
-pub fn paint_gcode_preview(painter: &egui::Painter, view: &View, paths: &[GcodePreviewPath]) {
+pub fn paint_gcode_preview(
+    painter: &ContentPainterCx<'_>,
+    view: &View,
+    paths: &[GcodePreviewPath],
+) {
     let width = 1.5_f32.max(0.4 * view.zoom);
     for path in paths {
         if path.points.len() < 2 {
@@ -1975,7 +2056,7 @@ pub fn paint_gcode_preview(painter: &egui::Painter, view: &View, paths: &[GcodeP
         } else {
             egui::Shape::line(points, (width, path.colour))
         };
-        painter.add(shape);
+        painter.data_shapes([shape]);
     }
 }
 
@@ -2046,7 +2127,7 @@ pub struct GuidePreview {
 /// in world millimetres. A zero-length line is a snapped anchor point and gets a small
 /// square marker. Headless-testable like [`paint_document`].
 pub fn paint_snap_lines(
-    painter: &egui::Painter,
+    painter: &ContentPainterCx<'_>,
     view: &View,
     lines: &[(stencilcraft_geom::Point, stencilcraft_geom::Point)],
     color: egui::Color32,
@@ -2058,14 +2139,17 @@ pub fn paint_snap_lines(
             continue;
         }
         if sa.distance(sb) < 0.5 {
-            painter.rect_stroke(
-                egui::Rect::from_center_size(sa, egui::vec2(7.0, 7.0)),
-                0.0,
-                stroke,
-                egui::StrokeKind::Middle,
-            );
+            let rect = egui::Rect::from_center_size(sa, egui::vec2(7., 7.));
+            painter.with_draw(|draw| {
+                draw.stroke_placed(
+                    &PaintShape::Rect(rect, Default::default()),
+                    StrokePlace::Centre,
+                    DataWidth::points(1.),
+                    DataColor::from(color),
+                )
+            });
         } else {
-            painter.line_segment([sa, sb], stroke);
+            painter.data_shapes([egui::Shape::line_segment([sa, sb], stroke)]);
         }
     }
 }
@@ -2653,10 +2737,15 @@ mod tests {
     }
 
     /// Paint headlessly into a context pass and return the shapes it produced.
-    fn painted(paint: impl Fn(&egui::Painter)) -> Vec<egui::Shape> {
+    fn painted(paint: impl Fn(&super::ContentPainterCx<'_>)) -> Vec<egui::Shape> {
         let ctx = egui::Context::default();
         ctx.begin_pass(egui::RawInput::default());
-        paint(&ctx.layer_painter(egui::LayerId::background()));
+        let env = craft_ui::runtime::env::Env::of_root(&ctx);
+        paint(&super::ContentPainterCx::new(
+            ctx.layer_painter(egui::LayerId::background()),
+            &env,
+            craft_ui::style::Ink::OnPanel,
+        ));
         let mut output = ctx.end_pass();
         output.textures_delta.clear();
         output.shapes.into_iter().map(|c| c.shape).collect()
@@ -2888,6 +2977,55 @@ mod tests {
             panic!("a point gets a square marker: {:?}", shapes[1]);
         };
         assert_eq!(marker.rect.center(), egui::pos2(20.0, 20.0));
+    }
+
+    #[test]
+    fn dimension_labels_fit_inside_the_canvas_beside_rulers() {
+        let mut doc = stencilcraft_doc::Document::default();
+        let mut path = kurbo::BezPath::new();
+        path.move_to((90., 140.));
+        path.line_to((140., 200.));
+        doc.push_shape(0, path).unwrap();
+        let clip = egui::Rect::from_min_max(egui::pos2(56., 110.), egui::pos2(704., 218.));
+        let shapes = painted(|p| {
+            paint_document(
+                p,
+                clip,
+                &doc,
+                &View {
+                    zoom: 1.,
+                    ..View::default()
+                },
+                CanvasLayers {
+                    backdrop: None,
+                    image_textures: &Default::default(),
+                },
+                CanvasOptions {
+                    show_dimensions: true,
+                    show_selection_bounds: true,
+                    ..Default::default()
+                },
+                &SelectionState {
+                    selected_shapes: vec![doc.shapes[0].id],
+                    ..Default::default()
+                },
+            )
+        });
+        for value in [50., 60.] {
+            let label = super::dimension(value);
+            let text = shapes
+                .iter()
+                .find_map(|shape| match shape {
+                    egui::Shape::Text(t) if t.galley.text() == label => Some(t),
+                    _ => None,
+                })
+                .expect("dimension label");
+            assert!(
+                clip.contains_rect(egui::Rect::from_min_size(text.pos, text.galley.size())),
+                "{label} at {:?}",
+                text.pos
+            );
+        }
     }
 
     #[test]

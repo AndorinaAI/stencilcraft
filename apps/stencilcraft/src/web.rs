@@ -228,8 +228,7 @@ impl StencilApp {
     }
 
     pub(crate) fn web_shortcuts(&mut self, ctx: &eframe::egui::Context) {
-        use eframe::egui::{Key, Modifiers};
-        if ctx.input_mut(|input| crate::consume_exact(input, Modifiers::COMMAND, Key::S)) {
+        if crate::framework::take_shortcut(ctx, craft_keymap::Mods::CMD, craft_keymap::Key::S) {
             self.web_download_document(false);
         }
     }

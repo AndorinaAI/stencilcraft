@@ -462,53 +462,31 @@ impl StencilApp {
     /// Home/End, Enter and paste edit it, Esc ends it, Cmd+Z/Cmd+Shift+Z undo and redo.
     /// Plain keys never reach the tool shortcuts. Returns whether a key was used.
     pub fn handle_text_session_keys(&mut self, ctx: &egui::Context) -> bool {
-        if self.text_session.is_none() || ctx.text_edit_focused() {
+        if self.text_session.is_none() || crate::framework::editing_text(ctx) {
             return false;
         }
-        let taken: Vec<egui::Event> = ctx.input_mut(|input| {
-            let mut taken = Vec::new();
-            input.events.retain(|event| {
-                let take = match event {
-                    egui::Event::Text(_)
-                    | egui::Event::Paste(_)
-                    | egui::Event::Copy
-                    | egui::Event::Cut => true,
-                    egui::Event::Key { key, modifiers, .. } => {
-                        !modifiers.command || matches!(key, egui::Key::Z | egui::Key::Y)
-                    }
-                    _ => false,
-                };
-                if take {
-                    taken.push(event.clone());
-                }
-                !take
-            });
-            taken
-        });
+        use crate::framework::CanvasText;
+        use craft_keymap::Key;
+        let taken = crate::framework::canvas_text(ctx);
         let used = !taken.is_empty();
         for event in taken {
             if self.text_session.is_none() {
                 break;
             }
             match event {
-                egui::Event::Text(s) => self.text_insert(&typed(&s)),
-                egui::Event::Paste(s) => self.text_insert(&pasted(&s)),
-                egui::Event::Key {
-                    key,
-                    pressed: true,
-                    modifiers,
-                    ..
-                } => match key {
-                    egui::Key::Z if modifiers.command => self.text_session_history(modifiers.shift),
-                    egui::Key::Y if modifiers.command => self.text_session_history(true),
-                    egui::Key::Backspace => self.text_erase(false),
-                    egui::Key::Delete => self.text_erase(true),
-                    egui::Key::ArrowLeft => self.move_caret(prev_boundary),
-                    egui::Key::ArrowRight => self.move_caret(next_boundary),
-                    egui::Key::Home => self.move_caret(line_start),
-                    egui::Key::End => self.move_caret(line_end),
-                    egui::Key::Enter => self.text_insert("\n"),
-                    egui::Key::Escape => self.finish_typing(),
+                CanvasText::Typed(s) => self.text_insert(&typed(&s)),
+                CanvasText::Paste(s) => self.text_insert(&pasted(&s)),
+                CanvasText::Press(key, modifiers) => match key {
+                    Key::Z if modifiers.cmd => self.text_session_history(modifiers.shift),
+                    Key::Y if modifiers.cmd => self.text_session_history(true),
+                    Key::Backspace => self.text_erase(false),
+                    Key::Delete => self.text_erase(true),
+                    Key::Left => self.move_caret(prev_boundary),
+                    Key::Right => self.move_caret(next_boundary),
+                    Key::Home => self.move_caret(line_start),
+                    Key::End => self.move_caret(line_end),
+                    Key::Enter => self.text_insert("\n"),
+                    Key::Escape => self.finish_typing(),
                     _ => {}
                 },
                 _ => {}
@@ -555,11 +533,11 @@ impl StencilApp {
 
     /// The canvas part of the Text tool: clicks place, re-enter or end text, and the text box
     /// and caret are painted. Returns true while the Text tool owns the pointer.
-    pub fn text_canvas(
+    pub(crate) fn text_canvas(
         &mut self,
         ui: &egui::Ui,
-        response: &egui::Response,
-        painter: &egui::Painter,
+        gesture: &crate::framework::CanvasInput,
+        painter: &craft_ui::primitives::ContentPainterCx<'_>,
     ) -> bool {
         if self.text_session.is_some() && self.active_tool != ActiveTool::Text {
             self.end_text_session();
@@ -568,12 +546,10 @@ impl StencilApp {
             return false;
         }
         let view = self.view;
-        if response.hovered() {
+        if gesture.hover.is_some() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
         }
-        if response.clicked()
-            && let Some(pos) = response.interact_pointer_pos()
-        {
+        if let Some(pos) = gesture.click {
             let p = view.screen_to_world(pos.to_vec2());
             let inside = self
                 .text_session
@@ -604,7 +580,11 @@ impl StencilApp {
         true
     }
 
-    fn paint_text_session(&self, ui: &egui::Ui, painter: &egui::Painter) {
+    fn paint_text_session(
+        &self,
+        ui: &egui::Ui,
+        painter: &craft_ui::primitives::ContentPainterCx<'_>,
+    ) {
         let Some(session) = &self.text_session else {
             return;
         };
@@ -647,7 +627,14 @@ impl StencilApp {
         };
         if let Some((base, top)) = caret {
             let (a, b) = (view.world_to_screen(base), view.world_to_screen(top));
-            painter.line_segment([a, b], egui::Stroke::new(2.0, caret_colour));
+            painter.with_draw(|draw| {
+                use craft_ui::primitives::{DataWidth, PaintShape};
+                draw.stroke(
+                    &PaintShape::Path(vec![a, b]),
+                    DataWidth::points(2.0),
+                    craft_ui::style::DataColor::from(caret_colour),
+                );
+            });
         }
     }
 

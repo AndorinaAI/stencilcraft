@@ -100,37 +100,44 @@ impl StencilApp {
                             crate::i18n::t("Print Preview"),
                             craft_ui::list::ThumbAspect::from_ratio(size.x / size.y),
                             |cx, rect| {
-                                let painter = &cx.painter;
-                                painter.rect_filled(rect, 0.0, egui::Color32::WHITE);
-                                painter.image(
-                                    texture.id(),
-                                    rect,
-                                    egui::Rect::from_min_max(
-                                        egui::pos2(0.0, 0.0),
-                                        egui::pos2(1.0, 1.0),
-                                    ),
-                                    egui::Color32::WHITE,
-                                );
-                                // The marks, in page millimetres scaled to the picture.
-                                if let Some(rects) = &marks {
-                                    let (sx, sy) = (
-                                        rect.width() / page_mm.0 as f32,
-                                        rect.height() / page_mm.1 as f32,
+                                use craft_ui::primitives::{DataWidth, PaintShape, StrokePlace};
+                                use craft_ui::style::DataColor;
+                                cx.with_draw(|draw| {
+                                    let page = PaintShape::Rect(rect, Default::default());
+                                    draw.data_fill(&page, egui::Color32::WHITE.into());
+                                    draw.texture(
+                                        rect,
+                                        texture.id(),
+                                        egui::Rect::from_min_max(
+                                            egui::Pos2::ZERO,
+                                            egui::pos2(1.0, 1.0),
+                                        ),
                                     );
-                                    for [x, y, w, h] in rects {
-                                        let mark = egui::Rect::from_min_size(
-                                            rect.min + egui::vec2(*x as f32 * sx, *y as f32 * sy),
-                                            egui::vec2(*w as f32 * sx, *h as f32 * sy),
+                                    // The marks, in page millimetres scaled to the picture.
+                                    if let Some(rects) = &marks {
+                                        let (sx, sy) = (
+                                            rect.width() / page_mm.0 as f32,
+                                            rect.height() / page_mm.1 as f32,
                                         );
-                                        painter.rect_filled(mark, 0.0, egui::Color32::BLACK);
+                                        for [x, y, w, h] in rects {
+                                            let mark = egui::Rect::from_min_size(
+                                                rect.min
+                                                    + egui::vec2(*x as f32 * sx, *y as f32 * sy),
+                                                egui::vec2(*w as f32 * sx, *h as f32 * sy),
+                                            );
+                                            draw.data_fill(
+                                                &PaintShape::Rect(mark, Default::default()),
+                                                egui::Color32::BLACK.into(),
+                                            );
+                                        }
                                     }
-                                }
-                                painter.rect_stroke(
-                                    rect,
-                                    0.0,
-                                    egui::Stroke::new(1.0, egui::Color32::GRAY),
-                                    egui::StrokeKind::Inside,
-                                );
+                                    draw.stroke_placed(
+                                        &page,
+                                        StrokePlace::Inside,
+                                        DataWidth::points(1.0),
+                                        DataColor::from(egui::Color32::GRAY),
+                                    );
+                                });
                             },
                         )
                         .extent(craft_ui::display::PictureSize::FitCentred)
