@@ -1985,6 +1985,23 @@ pub fn paint_gcode_preview(painter: &egui::Painter, view: &View, paths: &[GcodeP
     }
 }
 
+/// One Raster operation's burned bitmap: the scan grid the machine would run, tinted with
+/// the operation's colour, as one texture instead of hundreds of thousands of line shapes.
+pub struct GcodeRasterQuad {
+    /// The uploaded bitmap.
+    pub texture: egui::TextureId,
+    /// Its placed image's document quad, in millimetres.
+    pub corners: [stencilcraft_geom::Point; 4],
+}
+
+/// Paint the raster operations' bitmaps under the line overlay. One textured quad per
+/// image, so the scan grid draws in a single call at any size.
+pub fn paint_gcode_rasters(painter: &egui::Painter, view: &View, quads: &[GcodeRasterQuad]) {
+    for quad in quads {
+        paint_texture_quad(painter, view, quad.corners, quad.texture);
+    }
+}
+
 /// Drop the screen points that land within `min_px` of the last point kept, so a dense
 /// scan samples a line the same shape with far fewer vertices. The first and last points
 /// always survive, so a run never shortens.

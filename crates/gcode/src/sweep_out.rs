@@ -85,6 +85,7 @@ pub(crate) fn write_scan_lines(
                 },
             })
             .collect();
+        sink.stroke()?;
         sink.writer
             .scan_line(&moves)
             .map_err(|e| failed(name, GcodeError::Write(e.to_string()).to_string()))?;

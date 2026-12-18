@@ -2435,10 +2435,14 @@ source = "git+https://github.com/storytold/egui.git?rev=14c39fed181756be6f357c28
 dependencies = [
  "eframe",
  "egui",
+ "egui-wgpu",
+ "image",
  "kittest",
  "log",
+ "pollster",
  "serde",
  "toml",
+ "wgpu",
 ]
 
 [[package]]
@@ -6334,6 +6338,7 @@ dependencies = [
  "craft-window",
  "eframe",
  "egui_kittest",
+ "image",
  "js-sys",
  "kurbo",
  "log",

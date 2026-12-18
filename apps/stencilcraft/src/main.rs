@@ -1804,6 +1804,8 @@ pub struct StencilApp {
     pub kerf_preview: bool,
     pub kerf_preview_cache: Option<KerfPreviewCache>,
     pub gcode_preview_cache: preview_panel::GcodePreviewCache,
+    /// A Dry Run asked for the preview; report its result when the job lands.
+    pub dry_run_waiting: bool,
     pub kerf_draft: Option<f64>,
     pub pressure_before: Option<f64>,
     pub speed_before: Option<f64>,
@@ -2252,6 +2254,7 @@ impl StencilApp {
             kerf_preview: false,
             kerf_preview_cache: None,
             gcode_preview_cache: preview_panel::GcodePreviewCache::default(),
+            dry_run_waiting: false,
             kerf_draft: None,
             pressure_before: None,
             speed_before: None,
@@ -5213,28 +5216,11 @@ impl StencilApp {
             TopMenuAction::DryRun => {
                 // The laser program the machine will run, not the cutter outline.
                 self.show_panel(WorkspacePanel::GcodePreview);
-                // Read the program now, not after the preview's debounce, so this is the same
-                // program Export and the preview show.
-                self.gcode_preview_cache.refresh_now(
-                    self.engine.revision(),
-                    &stencilcraft_gcode::GcodeSettings::default(),
-                    &self.engine.doc,
-                );
-                match self.gcode_preview_cache.state() {
-                    crate::preview_panel::GcodePreviewState::Ready { report, .. } => {
-                        self.status = format!(
-                            "dry run: {} move(s), {} warning(s) — see the G-code preview",
-                            crate::preview_panel::program_moves(&report.text),
-                            report.warnings.len()
-                        );
-                    }
-                    crate::preview_panel::GcodePreviewState::Error(error) => {
-                        self.status = format!("dry run: {error}");
-                    }
-                    crate::preview_panel::GcodePreviewState::Pending => {
-                        self.status = "dry run: preview updating".to_string();
-                    }
-                }
+                // Read the program off the UI thread so a dense raster never freezes the
+                // window; the status reports it when the job lands.
+                self.refresh_gcode_preview_now();
+                self.dry_run_waiting = true;
+                self.status = "dry run: generating the preview…".to_string();
             }
             TopMenuAction::Quit => {
                 self.quit_requested = true;
@@ -7208,6 +7194,9 @@ impl StencilApp {
             if gcode_preview_open {
                 let now = ui.input(|input| input.time);
                 self.refresh_gcode_preview(now);
+                // The repaint tick paces a real window; a test harness has no wall clock
+                // and would spin its step budget while the worker thread finishes.
+                #[cfg(not(test))]
                 if self.gcode_preview_cache.is_pending() {
                     ui.ctx()
                         .request_repaint_after(std::time::Duration::from_millis(150));
@@ -7322,7 +7311,8 @@ impl StencilApp {
                         egui::Color32::from_rgba_unmultiplied(bg.r(), bg.g(), bg.b(), alpha);
                     painter.rect_filled(clip, 0.0, scrim);
                 }
-                let overlay = self.gcode_preview_overlay(&doc);
+                let (overlay, rasters) = self.gcode_preview_overlay(&doc, ui.ctx());
+                stencilcraft_ui_egui::paint_gcode_rasters(&painter, &view, rasters);
                 stencilcraft_ui_egui::paint_gcode_preview(&painter, &view, overlay);
             }
             // The picked image: its outline, moved with a drag in progress.
@@ -8859,6 +8849,7 @@ impl eframe::App for StencilApp {
             menu.sync(content.app, ui.ctx());
             content.app.native_menu = Some(menu);
         }
+        #[cfg(not(test))]
         ui.ctx().request_repaint();
     }
 }
@@ -8922,6 +8913,7 @@ mod tests {
 
         app.refresh_gcode_preview(1.0);
         app.refresh_gcode_preview(1.2);
+        app.gcode_preview_cache.settle();
         let paths: usize =
             if let crate::preview_panel::GcodePreviewState::Ready { preview, .. } =
                 app.gcode_preview_cache.state()
@@ -8966,6 +8958,7 @@ mod tests {
         }));
 
         app.handle_menu_action(TopMenuAction::DryRun);
+        app.gcode_preview_cache.settle();
 
         assert!(
             app.workspace
@@ -9108,6 +9101,7 @@ mod tests {
         let mut app = StencilApp::new(None);
         app.refresh_gcode_preview(0.0);
         app.refresh_gcode_preview(1.0);
+        app.gcode_preview_cache.settle();
         assert!(!app.gcode_preview_cache.is_pending());
         let summary = r#"{"id":1,"method":"doc.summary"}"#;
         let _ = app.handle_control_document_request(summary);

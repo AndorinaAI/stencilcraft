@@ -901,6 +901,8 @@ fn real_dock_gcode_preview_shows_legend_rows_and_overlay_paths() {
     h.state_mut()
         .show_panel(crate::WorkspacePanel::GcodePreview);
     h.run_steps(12);
+    h.state_mut().gcode_preview_cache.settle();
+    h.run_steps(2);
     assert!(
         h.query_all_by_label_contains("G-code Preview").count() >= 1,
         "preview panel mounted"
@@ -910,13 +912,11 @@ fn real_dock_gcode_preview_shows_legend_rows_and_overlay_paths() {
         "legend row for the cut operation"
     );
     let doc = h.state().engine.doc.clone();
-    let overlay_paths = h.state_mut().gcode_preview_overlay(&doc).len();
-    assert!(overlay_paths > 0, "overlay builder yields paths");
+    let ctx = h.ctx.clone();
+    let (overlay, _rasters) = h.state_mut().gcode_preview_overlay(&doc, &ctx);
+    assert!(!overlay.is_empty(), "overlay builder yields paths");
     assert!(
-        h.state_mut()
-            .gcode_preview_overlay(&doc)
-            .iter()
-            .any(|path| path.points.len() >= 2),
+        overlay.iter().any(|path| path.points.len() >= 2),
         "overlay paths have drawable points"
     );
     let painted = h
@@ -964,7 +964,7 @@ fn a_just_imported_image_row_drags_onto_its_operation() {
 
     let asset = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../examples/phase6/assets/cat-photo.png");
-    let mut h = boot_fresh();
+    let mut h = boot_app();
     h.state_mut().picker = Picker::scripted([Pick::Path(asset)]);
     click(&mut h, "File");
     click_menu(&mut h, "Import");
@@ -1184,4 +1184,80 @@ fn capture_e2e_screens() {
             .save(dir.join(format!("{name}.png")))
             .expect("write png");
     }
+}
+
+#[test]
+#[ignore = "temporary probe"]
+fn tmp_real_journey_drag() {
+    use crate::pickers::{Pick, Picker};
+    let asset = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples/phase6/assets/cat-photo.png");
+    let mut h = boot_fresh();
+    h.state_mut().picker = Picker::scripted([Pick::Path(asset)]);
+    click(&mut h, "File");
+    click_menu(&mut h, "Import");
+    click_menu(&mut h, "Image…");
+    let image = h.state().engine.doc.images[0].id;
+    let row = h.state().engine.doc.images[0].name.clone();
+    h.state_mut().sync_geometry_with_selection();
+    h.state_mut()
+        .run_command(stencilcraft_engine::Command::ShapeAddRect {
+            x: 10.0,
+            y: 10.0,
+            width: 20.0,
+            height: 20.0,
+        });
+    let target = h
+        .state()
+        .engine
+        .doc
+        .operations
+        .first()
+        .map(|o| o.id)
+        .expect("the rect makes a Cut operation");
+    h.state_mut()
+        .run_command(stencilcraft_engine::Command::Document(
+            stencilcraft_engine::document::DocumentCommand::OperationRename {
+                id: target,
+                name: "Target".to_string(),
+            },
+        ));
+    println!(
+        "ops after create: {:?}",
+        h.state()
+            .engine
+            .doc
+            .operations
+            .iter()
+            .map(|o| (o.name.clone(), o.members.clone()))
+            .collect::<Vec<_>>()
+    );
+    println!("status after create: {}", h.state().status);
+    h.state_mut().show_panel(crate::WorkspacePanel::Operations);
+    h.state_mut().show_panel(crate::WorkspacePanel::Geometry);
+    h.state_mut()
+        .open_geo_groups
+        .insert(stencilcraft_ui_egui::layers::UNASSIGNED_GROUP);
+    h.run_steps(10);
+    for label in ["Target", "Engrave", "cat-photo", "Operation", "Raster"] {
+        let all = h.query_all_by_label_contains(label).count();
+        println!(
+            "label {label:?}: nodes {all}, row {}",
+            has_row_containing(&h, label)
+        );
+    }
+    assert!(has_row_containing(&h, &row), "image row {row:?}");
+    assert!(has_row_containing(&h, "Target"), "target row");
+    drag_row_containing(&mut h, &row, "Target");
+    h.run_steps(10);
+    let ops: Vec<(String, Vec<u64>)> = h
+        .state()
+        .engine
+        .doc
+        .operations
+        .iter()
+        .map(|o| (o.name.clone(), o.members.clone()))
+        .collect();
+    println!("image {image}, ops: {ops:?}");
+    println!("status: {}", h.state().status);
 }

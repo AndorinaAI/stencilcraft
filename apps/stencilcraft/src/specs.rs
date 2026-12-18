@@ -861,6 +861,8 @@ fn step(w: &mut World, text: &str) -> Result<(), String> {
         };
     }
     if text == "the dry run has a burn move" {
+        // The program is generated off the UI thread; wait for it as a person would.
+        w.state_mut().gcode_preview_cache.settle();
         let burn = match w.state().gcode_preview_cache.state() {
             crate::preview_panel::GcodePreviewState::Ready { report, .. } => report
                 .text
@@ -870,8 +872,12 @@ fn step(w: &mut World, text: &str) -> Result<(), String> {
             crate::preview_panel::GcodePreviewState::Error(error) => {
                 return fail(format!("the dry run failed: {error}"));
             }
-            crate::preview_panel::GcodePreviewState::Pending => {
+            crate::preview_panel::GcodePreviewState::Pending
+            | crate::preview_panel::GcodePreviewState::Running { .. } => {
                 return fail("the dry run is still pending");
+            }
+            crate::preview_panel::GcodePreviewState::Cancelled => {
+                return fail("the dry run was cancelled");
             }
         };
         return if burn > 0 {
