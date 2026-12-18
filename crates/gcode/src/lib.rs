@@ -412,6 +412,23 @@ mod tests {
     }
 
     #[test]
+    fn an_operation_pass_count_beats_the_export_default() {
+        let mut doc = line_doc();
+        doc.operations[0].settings.passes = 2;
+        let g = export(
+            &doc,
+            &GcodeSettings {
+                passes: 3,
+                ..GcodeSettings::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(g.matches("G1 X10.0000 Y0.0000 F1000").count(), 2, "{g}");
+        assert!(g.contains("; pass 2 of 2"), "{g}");
+        assert!(!g.contains("; pass 3 of 3"), "{g}");
+    }
+
+    #[test]
     fn ramp_power_climbs_to_the_set_power() {
         let settings = GcodeSettings {
             passes: 4,

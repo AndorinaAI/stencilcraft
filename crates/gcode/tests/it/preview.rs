@@ -211,6 +211,15 @@ fn rejects_arcs_modes_and_bad_numbers() {
         parse("; operation cut (cut)\nG91\n"),
         Err(PreviewError::UnsupportedMode { line: 2, .. })
     ));
+    // A supported word after an unsupported one does not launder the line.
+    assert!(matches!(
+        parse("; operation cut (cut)\nG91 G1 X10 Y0\n"),
+        Err(PreviewError::UnsupportedMode { line: 2, .. })
+    ));
+    assert!(matches!(
+        parse("; operation cut (cut)\nG2 G17 X0 Y0\n"),
+        Err(PreviewError::UnsupportedArc { line: 2 })
+    ));
     assert!(matches!(
         parse("; operation cut (cut)\nG1 XNaN Y0\n"),
         Err(PreviewError::BadNumber { line: 2, .. })
@@ -296,4 +305,27 @@ fn parser_preserves_control_characters_for_the_cli_to_sanitize()
     let preview = parse("; operation bad\u{1b}name (cut)\nG0 X0 Y0\nG1 X1 Y1\n")?;
     assert!(preview.summary()[0].contains('\u{1b}'));
     Ok(())
+}
+
+#[test]
+fn an_operation_name_that_looks_like_a_header_keeps_its_name() {
+    let preview = parse("; operation part (old) skipped: draft (cut)\nG1 X10 Y0 S100\n").unwrap();
+    assert_eq!(preview.operations.len(), 1);
+    let op = &preview.operations[0];
+    assert_eq!(op.name, "part (old) skipped: draft");
+    assert_eq!(op.kind, "cut");
+    assert_eq!(op.status, PreviewStatus::Emitted);
+    assert_eq!(op.paths.len(), 1, "the emitted path is kept");
+}
+
+#[test]
+fn a_skipped_header_still_names_its_operation_and_reason() {
+    let preview = parse("; operation photo (engrave) skipped: raster has no image\n").unwrap();
+    let op = &preview.operations[0];
+    assert_eq!(op.name, "photo");
+    assert_eq!(op.kind, "engrave");
+    assert_eq!(
+        op.status,
+        PreviewStatus::Skipped("raster has no image".to_string())
+    );
 }

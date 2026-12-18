@@ -316,9 +316,9 @@ clean-room posture for studying Silhouette Studio and Cricut Design Space.
     window draws again (the headless session could run them off the UI thread).
 
 51. **G-code preview**: the desktop's G-code Preview panel shows a static per-operation
-    legend plus the emitted polylines in each operation's colour, refreshed after edits
-    with a short debounce. The CLI's `run --preview` is text only: it prints a
-    per-operation summary of one `.gcode` export and exits. Missing (Phase 4): travel and
+    legend plus the emitted polylines (or the burned bitmap for a Raster operation) in each
+    operation's colour, refreshed after edits with a short debounce. Generation and parsing
+    run off the UI thread behind a cancelable progress line. Missing (Phase 4): travel and
     order animation, pass stepping, tabs/overcut/focus overlays, a time estimate and
     machine extents.
 

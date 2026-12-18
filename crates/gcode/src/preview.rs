@@ -485,6 +485,9 @@ fn split_comment(line: &str) -> (&str, Option<&str>) {
     }
 }
 
+/// Split `name (kind)` or `name (kind) skipped: reason`. The writer owns both formats, so the
+/// suffix is matched from the right against a known kind word: an operation whose own name
+/// contains `) skipped: ` keeps its name instead of being read as a skipped pass.
 fn split_header(rest: &str) -> (String, String, Option<String>) {
     // A plain header ends in the `(kind)` group, and a kind is one bare word. Anything else that
     // contains `) skipped: ` is the skip header; the same words inside an operation name stay name.

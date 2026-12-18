@@ -494,17 +494,34 @@ impl StencilApp {
         }
     }
 
-    /// Write the profile library to a JSON file the user picks (OP-03).
+    /// Write the profile library to a JSON file the user picks (OP-03). Only the
+    /// profiles importing can take back are written: a Guide profile or an entry
+    /// the loader could not read would make the whole file fail to import.
     #[cfg(not(target_arch = "wasm32"))]
     fn export_profiles(&mut self) {
         let Some(path) = self.picker.save(&[], "profiles.json") else {
             return;
         };
-        let written = serde_json::to_string_pretty(&self.prefs.profiles)
+        let total = self.prefs.profiles.len();
+        let importable = exportable(&self.prefs.profiles);
+        let written = serde_json::to_string_pretty(&importable)
             .ok()
             .and_then(|json| std::fs::write(&path, json).ok());
         self.status = match written {
-            Some(()) => format!("exported profiles to {}", path.display()),
+            Some(()) => {
+                let mut status = format!(
+                    "exported {} profile(s) to {}",
+                    importable.len(),
+                    path.display()
+                );
+                if importable.len() < total {
+                    status.push_str(&format!(
+                        "; {} not importable omitted",
+                        total - importable.len()
+                    ));
+                }
+                status
+            }
             None => "could not export profiles".to_string(),
         };
     }
@@ -575,6 +592,19 @@ impl StencilApp {
     fn export_profiles(&mut self) {
         self.status = "exporting profiles needs the desktop app".to_string();
     }
+}
+
+/// The profiles a file can carry and a later import can take back: readable, and
+/// with a real `(process, strategy)` pair. Guide and unknown kinds are left out,
+/// matching [`import_profile_list`]'s skip rule, so export and import agree.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn exportable(
+    profiles: &operations::Lenient<operations::Profile>,
+) -> Vec<&operations::Profile> {
+    profiles
+        .iter()
+        .filter(|profile| operations::pair_for_settings(profile.kind, &profile.settings).is_some())
+        .collect()
 }
 
 /// What importing a profile list did.
@@ -992,6 +1022,31 @@ pub(crate) mod tests {
             operations::DEFAULT_PROFILE_LIMIT,
         );
         assert!(operations::next_profile_id(&profiles).is_some());
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn export_omits_guide_profiles_and_unreadable_entries() {
+        let mut cut = imported("Cut", stencilcraft_doc::OperationKind::Cut, 10.0);
+        cut.id = 1;
+        let guide = imported("Guide", stencilcraft_doc::OperationKind::Guide, 10.0);
+        let mut list = serde_json::to_value(vec![cut, guide]).unwrap();
+        list.as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({ "id": "not a number" }));
+        let loaded: operations::Lenient<operations::Profile> =
+            serde_json::from_value(list).unwrap();
+        assert_eq!(loaded.len(), 2);
+        assert_eq!(loaded.unreadable_len(), 1);
+
+        let exportable = exportable(&loaded);
+        assert_eq!(exportable.len(), 1, "only the importable Cut profile");
+        assert_eq!(exportable[0].name, "Cut");
+        let json = serde_json::to_string(&exportable).unwrap();
+        let back: Vec<operations::Profile> = serde_json::from_str(&json)
+            .expect("what we export is a plain profile list import can read");
+        assert_eq!(back.len(), 1);
+        assert_eq!(back[0].name, "Cut");
     }
 
     #[test]
