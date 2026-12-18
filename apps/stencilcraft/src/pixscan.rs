@@ -102,20 +102,18 @@ impl StencilApp {
 
     /// Corner clicks while picking, and the corners and their outline on the canvas.
     /// Returns true while picking (it owns the clicks).
-    pub fn pixscan_canvas(
+    pub(crate) fn pixscan_canvas(
         &mut self,
         ui: &egui::Ui,
-        response: &egui::Response,
-        painter: &egui::Painter,
+        gesture: &crate::framework::CanvasInput,
+        painter: &craft_ui::primitives::ContentPainterCx<'_>,
     ) -> bool {
         let view = self.view;
         if self.pixscan.picking {
-            if response.hovered() {
+            if gesture.hover.is_some() {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
             }
-            if response.clicked()
-                && let Some(pos) = response.interact_pointer_pos()
-            {
+            if let Some(pos) = gesture.click {
                 let p = view.screen_to_world(pos.to_vec2());
                 if p.x.is_finite() && p.y.is_finite() && self.pixscan.corners.len() < 4 {
                     self.pixscan.corners.push(p);
@@ -132,17 +130,21 @@ impl StencilApp {
             .iter()
             .map(|p| view.world_to_screen(*p))
             .collect();
-        for pair in screen.windows(2) {
-            if let [a, b] = pair {
-                painter.line_segment([*a, *b], egui::Stroke::new(1.5, colour));
+        painter.with_draw(|draw| {
+            use craft_ui::primitives::{DataWidth, PaintShape};
+            let ink = craft_ui::style::DataColor::from(colour);
+            if screen.len() >= 2 {
+                let perimeter = if screen.len() == 4 {
+                    PaintShape::Polygon(screen.clone())
+                } else {
+                    PaintShape::Path(screen.clone())
+                };
+                draw.stroke(&perimeter, DataWidth::points(1.5), ink);
             }
-        }
-        if let (4, Some(first), Some(last)) = (screen.len(), screen.first(), screen.last()) {
-            painter.line_segment([*last, *first], egui::Stroke::new(1.5, colour));
-        }
-        for at in &screen {
-            painter.circle_stroke(*at, 6.0, egui::Stroke::new(2.0, colour));
-        }
+            for at in screen {
+                draw.stroke(&PaintShape::Circle(at, 6.0), DataWidth::points(2.0), ink);
+            }
+        });
         self.pixscan.picking
     }
 

@@ -43,6 +43,15 @@ uses the shared `TabStrip` and `TileGrid` with StencilCraft's machine filters, p
 and cutting settings. Use craft-ui components for new controls and layout. Keep document
 geometry, tool overlays and preview artwork in content painters or the canvas.
 
+Use craft-ui menus and tooltips for canvas actions. Define shortcuts with
+`craft_keymap::Chord` so menu hints and key handling agree. Canvas tools take one
+`framework::CanvasInput` snapshot per pass. It combines the shared pointer frame
+with the canvas response so a click on an overlay cannot start a drawing gesture.
+
+Use `ContentPainterCx::with_draw` for lines, handles, text and textures. The
+renderer can pass batches of document paths and meshes through `data_shapes`
+to avoid rebuilding them one primitive at a time.
+
 The reasoning and what stays in `main.rs` are in
 [`adr/0002-ui-module-structure.md`](adr/0002-ui-module-structure.md).
 

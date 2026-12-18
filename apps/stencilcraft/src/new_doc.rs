@@ -20,7 +20,9 @@ use craft_ui::style::SurfaceKind;
 use craft_ui::tabs::{Tab, TabKind, TabStrip};
 use craft_ui::text::{NumberField, TextField};
 use craft_ui::tile_grid::{CardText, ColumnRule, Tile, TileGrid};
-use eframe::egui::{self, Color32, Rect, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
+#[cfg(test)]
+use eframe::egui;
+use eframe::egui::{Rect, Ui, Vec2, pos2, vec2};
 use serde::{Deserialize, Serialize};
 use stencilcraft_engine::Command;
 use stencilcraft_geom::{inches_to_mm, mm_to_inches};
@@ -961,8 +963,6 @@ impl NewDocState {
         let indices: Vec<_> = (0..cards.len()).collect();
         let source = keyed(&indices, |i| *i);
         let units = self.choice.units;
-        let outline = ui.visuals().weak_text_color();
-        let accent = ui.visuals().selection.stroke.color;
         let shown = TileGrid::<usize>::new(heading)
             .id_salt(("new-document-cards", self.tab))
             .card_columns(3)
@@ -981,14 +981,7 @@ impl NewDocState {
                     .detail(line)
                     .flat_thumbnail()
                     .thumb(ThumbAspect::new(2, 1), move |cx, rect| {
-                        paint_thumb(
-                            &cx.painter,
-                            rect,
-                            card,
-                            rect.height().min(30.0),
-                            outline,
-                            accent,
-                        );
+                        cx.with_draw(|draw| paint_thumb(draw, rect, card));
                     })
             });
         for event in shown.response.events {
@@ -1197,93 +1190,99 @@ pub fn size_line(width_mm: f64, height_mm: f64, units: Units) -> String {
 }
 
 /// The page outline at the card's aspect (longer side `longer` points) plus the kind's mark.
-fn paint_thumb(
-    painter: &egui::Painter,
-    rect: Rect,
-    card: &Card,
-    longer: f32,
-    color: Color32,
-    accent: Color32,
-) {
+fn paint_thumb(draw: &craft_ui::primitives::Draw<'_>, rect: Rect, card: &Card) {
+    use craft_ui::primitives::{Dashes, DataWidth, PaintShape, StrokePlace};
+    let outline = draw.role(|colors| colors.text.muted);
+    let accent = draw.role(|colors| colors.accent.solid);
+    let longer = rect.height().min(30.0);
     let (w, h) = (card.width_mm as f32, card.height_mm as f32);
     let scale = longer / w.max(h).max(f32::EPSILON);
     let size = vec2((w * scale).max(4.0), (h * scale).max(4.0));
     let page = Rect::from_center_size(rect.center(), size);
-    let thin = Stroke::new(1.0, color);
-    painter.rect_stroke(page, 1.0, Stroke::new(1.2, color), StrokeKind::Inside);
+    let thin = DataWidth::points(1.0);
+    let normal = DataWidth::points(1.2);
+    draw.stroke_placed(
+        &PaintShape::Rect(page, 1.into()),
+        StrokePlace::Inside,
+        normal,
+        outline,
+    );
     let lerp = |fx: f32, fy: f32| {
         pos2(
             page.left() + page.width() * fx,
             page.top() + page.height() * fy,
         )
     };
+    let line = |a, b, width, ink: craft_ui::style::StyleColor| {
+        draw.stroke(&PaintShape::Path(vec![a, b]), width, ink)
+    };
     match card.thumb {
         Thumb::Blank => {}
         Thumb::Mat => {
             for f in [0.25, 0.5, 0.75] {
-                painter.line_segment([lerp(f, 0.0), lerp(f, 1.0)], Stroke::new(0.5, color));
-                painter.line_segment([lerp(0.0, f), lerp(1.0, f)], Stroke::new(0.5, color));
+                line(lerp(f, 0.0), lerp(f, 1.0), DataWidth::points(0.5), outline);
+                line(lerp(0.0, f), lerp(1.0, f), DataWidth::points(0.5), outline);
             }
         }
         Thumb::Vinyl => {
-            painter.line_segment([lerp(0.6, 1.0), lerp(1.0, 0.6)], Stroke::new(1.2, accent));
-            painter.line_segment([lerp(0.6, 1.0), lerp(0.75, 0.75)], thin);
-            painter.line_segment([lerp(1.0, 0.6), lerp(0.75, 0.75)], thin);
+            let (a, b) = (lerp(0.6, 1.0), lerp(1.0, 0.6));
+            line(a, b, normal, accent);
+            for end in [a, b] {
+                line(end, lerp(0.75, 0.75), thin, outline);
+            }
         }
         Thumb::Transfer => {
-            painter.arrow(
-                lerp(0.45, 0.5),
-                vec2(-page.width() * 0.3, 0.0),
-                Stroke::new(1.2, accent),
-            );
-            painter.arrow(
-                lerp(0.55, 0.5),
-                vec2(page.width() * 0.3, 0.0),
-                Stroke::new(1.2, accent),
-            );
+            for side in [-1.0, 1.0] {
+                let tip = lerp(0.5 + side * 0.35, 0.5);
+                line(lerp(0.5 + side * 0.05, 0.5), tip, normal, accent);
+                let head = page.width() * 0.075;
+                for dy in [-head, head] {
+                    line(tip, tip + vec2(-side * head, dy), normal, accent);
+                }
+            }
         }
-        Thumb::Card => {
-            let (top, bottom) = (lerp(0.5, 0.0), lerp(0.5, 1.0));
-            painter.extend(egui::Shape::dashed_line(
-                &[top, bottom],
-                Stroke::new(1.0, accent),
-                3.0,
-                2.0,
-            ));
-        }
-        Thumb::Tag => {
-            painter.circle_stroke(
-                lerp(0.5, 0.15),
-                page.width().min(page.height()) * 0.1,
-                Stroke::new(1.2, accent),
-            );
-        }
+        Thumb::Card => draw.dashed(
+            &[lerp(0.5, 0.0), lerp(0.5, 1.0)],
+            Dashes::new(3.0, 2.0),
+            thin,
+            accent,
+        ),
+        Thumb::Tag => draw.stroke(
+            &PaintShape::Circle(lerp(0.5, 0.15), size.x.min(size.y) * 0.1),
+            normal,
+            accent,
+        ),
         Thumb::PrintCut => {
-            let s = page.width().min(page.height()) * 0.15;
-            let mark = lerp(0.1, 0.1);
-            painter.rect_filled(Rect::from_min_size(mark, Vec2::splat(s)), 0.0, accent);
+            let s = size.x.min(size.y) * 0.15;
+            draw.fill(
+                &PaintShape::Rect(
+                    Rect::from_min_size(lerp(0.1, 0.1), Vec2::splat(s)),
+                    Default::default(),
+                ),
+                accent,
+            );
             for (fx, fy, dx, dy) in [(0.9, 0.1, -1.0, 1.0), (0.1, 0.9, 1.0, -1.0)] {
                 let corner = lerp(fx, fy);
-                painter.line_segment(
-                    [corner, corner + vec2(dx * s, 0.0)],
-                    Stroke::new(1.2, accent),
-                );
-                painter.line_segment(
-                    [corner, corner + vec2(0.0, dy * s)],
-                    Stroke::new(1.2, accent),
-                );
+                line(corner, corner + vec2(dx * s, 0.0), normal, accent);
+                line(corner, corner + vec2(0.0, dy * s), normal, accent);
             }
         }
         Thumb::Stencil => {
             let window = Rect::from_min_max(lerp(0.3, 0.35), lerp(0.7, 0.65));
-            painter.rect_stroke(window, 2.0, Stroke::new(1.2, accent), StrokeKind::Inside);
+            draw.stroke_placed(
+                &PaintShape::Rect(window, 2.into()),
+                StrokePlace::Inside,
+                normal,
+                accent,
+            );
         }
         Thumb::Laser => {
             let c = page.center();
-            let r = page.width().min(page.height()) * 0.3;
-            painter.circle_stroke(c, r * 0.6, Stroke::new(1.2, accent));
-            painter.line_segment([c - vec2(r, 0.0), c + vec2(r, 0.0)], thin);
-            painter.line_segment([c - vec2(0.0, r), c + vec2(0.0, r)], thin);
+            let r = size.x.min(size.y) * 0.3;
+            draw.stroke(&PaintShape::Circle(c, r * 0.6), normal, accent);
+            for arm in [vec2(r, 0.0), vec2(0.0, r)] {
+                line(c - arm, c + arm, thin, outline);
+            }
         }
     }
 }

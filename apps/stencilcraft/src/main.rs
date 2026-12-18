@@ -7,11 +7,13 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+use crate::framework::{CMD_ALT, CMD_SHIFT, SHIFT_ALT, take_shortcut};
 use craft_behavior::{IconId, Selection};
 use craft_draw::ui::pen::{
     BezierHit, BezierOverlay, BezierTool, EditPath, EditSubpath, HandlesShown, PathEdit,
     PathSelection, PenDraft,
 };
+use craft_keymap::{Key, Mods};
 #[cfg(not(target_arch = "wasm32"))]
 use craft_settings::{Location, Settings, SettingsStore};
 use craft_theme::{ControlSize, TypeRole, Variant};
@@ -21,7 +23,7 @@ use craft_ui::choice::Checkbox;
 use craft_ui::contract::{Entry, Props as _, Show as _, ShowContainer as _, Trigger};
 use craft_ui::display::{Divider, Shade, Text};
 use craft_ui::layout_components::{Row, Stack};
-use craft_ui::menu::Menu;
+use craft_ui::menu::{Menu, MenuItem};
 use craft_ui::patterns::panels::Inspector;
 use craft_ui::pickers::{ReferencePoint, Select};
 use craft_ui::primitives::IconSpec;
@@ -404,84 +406,53 @@ impl Settings for UserPrefs {
 /// An arrow key pressed alone or with Shift: unit direction `(dx, dy)` in screen axes and whether
 /// Shift was held.
 fn arrow_step(ctx: &egui::Context) -> Option<(f64, f64, bool)> {
-    ctx.input_mut(|input| {
-        for (key, dx, dy) in [
-            (egui::Key::ArrowLeft, -1.0, 0.0),
-            (egui::Key::ArrowRight, 1.0, 0.0),
-            (egui::Key::ArrowUp, 0.0, -1.0),
-            (egui::Key::ArrowDown, 0.0, 1.0),
-        ] {
-            for (mods, shift) in [
-                (egui::Modifiers::SHIFT, true),
-                (egui::Modifiers::NONE, false),
-            ] {
-                if consume_exact(input, mods, key) {
-                    return Some((dx, dy, shift));
-                }
+    for (key, dx, dy) in [
+        (Key::Left, -1.0, 0.0),
+        (Key::Right, 1.0, 0.0),
+        (Key::Up, 0.0, -1.0),
+        (Key::Down, 0.0, 1.0),
+    ] {
+        for (mods, shift) in [(Mods::SHIFT, true), (Mods::NONE, false)] {
+            if take_shortcut(ctx, mods, key) {
+                return Some((dx, dy, shift));
             }
         }
-        None
-    })
+    }
+    None
 }
 
 /// Silhouette's Object › Replicate shortcuts other than Ctrl+Arrow (SS 5.0.556): Shift+Alt+Arrow
 /// mirrors, Ctrl+Shift+F1/F2/F3/F5 rotates 1/2/3/5 copies, Ctrl+Shift/Alt+Right/Down makes a
 /// row/column of three/four, Ctrl+Shift+F fills the page.
-fn replicate_shortcut(input: &mut egui::InputState) -> Option<panels::EditAction> {
+fn replicate_shortcut(ctx: &egui::Context) -> Option<panels::EditAction> {
     use panels::{EditAction as E, ScreenSide as S};
     use stencilcraft_engine::DistributionAxis as D;
-    let shift_alt = egui::Modifiers::SHIFT | egui::Modifiers::ALT;
-    let cmd_shift = egui::Modifiers::COMMAND | egui::Modifiers::SHIFT;
-    let cmd_alt = egui::Modifiers::COMMAND | egui::Modifiers::ALT;
     let table = [
-        (shift_alt, egui::Key::ArrowLeft, E::Mirror(S::Left)),
-        (shift_alt, egui::Key::ArrowRight, E::Mirror(S::Right)),
-        (shift_alt, egui::Key::ArrowUp, E::Mirror(S::Above)),
-        (shift_alt, egui::Key::ArrowDown, E::Mirror(S::Below)),
-        (cmd_shift, egui::Key::F1, E::RotatePreset(1)),
-        (cmd_shift, egui::Key::F2, E::RotatePreset(2)),
-        (cmd_shift, egui::Key::F3, E::RotatePreset(3)),
-        (cmd_shift, egui::Key::F5, E::RotatePreset(5)),
-        (
-            cmd_shift,
-            egui::Key::ArrowRight,
-            E::ArrayOf(D::Horizontal, 3),
-        ),
-        (cmd_alt, egui::Key::ArrowRight, E::ArrayOf(D::Horizontal, 4)),
-        (cmd_shift, egui::Key::ArrowDown, E::ArrayOf(D::Vertical, 3)),
-        (cmd_alt, egui::Key::ArrowDown, E::ArrayOf(D::Vertical, 4)),
-        (cmd_shift, egui::Key::F, E::FillPage),
+        (SHIFT_ALT, Key::Left, E::Mirror(S::Left)),
+        (SHIFT_ALT, Key::Right, E::Mirror(S::Right)),
+        (SHIFT_ALT, Key::Up, E::Mirror(S::Above)),
+        (SHIFT_ALT, Key::Down, E::Mirror(S::Below)),
+        (CMD_SHIFT, Key::F1, E::RotatePreset(1)),
+        (CMD_SHIFT, Key::F2, E::RotatePreset(2)),
+        (CMD_SHIFT, Key::F3, E::RotatePreset(3)),
+        (CMD_SHIFT, Key::F5, E::RotatePreset(5)),
+        (CMD_SHIFT, Key::Right, E::ArrayOf(D::Horizontal, 3)),
+        (CMD_ALT, Key::Right, E::ArrayOf(D::Horizontal, 4)),
+        (CMD_SHIFT, Key::Down, E::ArrayOf(D::Vertical, 3)),
+        (CMD_ALT, Key::Down, E::ArrayOf(D::Vertical, 4)),
+        (CMD_SHIFT, Key::F, E::FillPage),
     ];
     table
         .into_iter()
-        .find(|(mods, key, _)| consume_exact(input, *mods, *key))
+        .find(|(mods, key, _)| take_shortcut(ctx, *mods, *key))
         .map(|(_, _, action)| action)
 }
 
 /// Takes this pass's Escape: from egui's input while one of the app's own widgets has focus,
 /// else the window's Cancel, which the runtime routes Escape to.
 pub(crate) fn take_escape(ctx: &egui::Context) -> bool {
-    let egui_escape =
-        ctx.input_mut(|input| consume_exact(input, egui::Modifiers::NONE, egui::Key::Escape));
+    let egui_escape = take_shortcut(ctx, Mods::NONE, Key::Escape);
     egui_escape || framework::take_window_cancel(ctx)
-}
-
-/// Consume `key` only when it was pressed with exactly `modifiers`. egui's `consume_key`
-/// ignores extra Shift and Alt, so Shift+G would pick the Polygon tool and Cmd+Shift+L would
-/// run Cmd+L; shortcuts here want the combination as written.
-pub(crate) fn consume_exact(
-    input: &mut egui::InputState,
-    modifiers: egui::Modifiers,
-    key: egui::Key,
-) -> bool {
-    let pressed = input.events.iter().any(|event| {
-        matches!(
-            event,
-            egui::Event::Key { key: k, pressed: true, modifiers: m, .. }
-                if *k == key && m.matches_exact(modifiers)
-        )
-    });
-    pressed && input.consume_key(modifiers, key)
 }
 
 /// Modifier keys that shape a drag-drawn box, read at release as in Silhouette Studio.
@@ -718,8 +689,8 @@ pub fn snap_point_in(
     }
 }
 
-impl From<egui::Modifiers> for DragMods {
-    fn from(modifiers: egui::Modifiers) -> Self {
+impl From<Mods> for DragMods {
+    fn from(modifiers: Mods) -> Self {
         Self {
             square: modifiers.shift,
             from_centre: modifiers.alt,
@@ -3126,28 +3097,10 @@ impl StencilApp {
     /// Paste pastes the in-app clipboard, in place when Shift is held. Returns whether a
     /// clipboard event was handled.
     fn handle_clipboard_events(&mut self, ctx: &egui::Context) -> bool {
-        if ctx.text_edit_focused() || self.send_mode {
+        if crate::framework::editing_text(ctx) || self.send_mode {
             return false;
         }
-        let (cut, copy, paste) = ctx.input_mut(|input| {
-            let mut seen = (false, false, false);
-            input.events.retain(|event| match event {
-                egui::Event::Cut => {
-                    seen.0 = true;
-                    false
-                }
-                egui::Event::Copy => {
-                    seen.1 = true;
-                    false
-                }
-                egui::Event::Paste(_) => {
-                    seen.2 = true;
-                    false
-                }
-                _ => true,
-            });
-            seen
-        });
+        let (cut, copy, paste) = framework::clipboard_commands(ctx);
         if (cut || copy) && !self.selected_shapes.is_empty() {
             if let Some(svg) = self.selection_svg() {
                 ctx.copy_text(svg);
@@ -3159,7 +3112,7 @@ impl StencilApp {
             }
         }
         if paste {
-            let mode = if ctx.input(|input| input.modifiers.shift) {
+            let mode = if craft_ui::runtime::pointer::mods(ctx).shift {
                 stencilcraft_engine::document::PasteMode::InPlace
             } else {
                 stencilcraft_engine::document::PasteMode::Offset
@@ -3721,16 +3674,8 @@ impl StencilApp {
         let mut chosen = None;
         let mut item =
             |ui: &mut egui::Ui, label: &'static str, enabled: bool, action: TopMenuAction| {
-                if Button::new(label)
-                    .variant(Variant::GHOST)
-                    .size(ControlSize::Sm)
-                    .id_salt(("shape-ctx", label))
-                    .enabled(enabled)
-                    .show(ui)
-                    .clicked()
-                {
+                if MenuItem::new(label).enabled(enabled).show(ui).ran {
                     chosen = Some(action);
-                    ui.close();
                 }
             };
         item(ui, "Undo", self.engine.can_undo(), TopMenuAction::Undo);
@@ -3777,16 +3722,12 @@ impl StencilApp {
         );
         Divider::horizontal().show(ui);
         let mut edit_points = false;
-        if Button::new("Edit Points")
-            .variant(Variant::GHOST)
-            .size(ControlSize::Sm)
-            .id_salt("shape-ctx-edit-points")
+        if MenuItem::new("Edit Points")
             .enabled(count == 1 && !grouped)
             .show(ui)
-            .clicked()
+            .ran
         {
             edit_points = true;
-            ui.close();
         }
         item(
             ui,
@@ -3795,15 +3736,8 @@ impl StencilApp {
             TopMenuAction::Pathfinder(BooleanOperation::Union),
         );
         let mut offset = false;
-        if Button::new("Offset")
-            .variant(Variant::GHOST)
-            .size(ControlSize::Sm)
-            .id_salt("shape-ctx-offset")
-            .show(ui)
-            .clicked()
-        {
+        if MenuItem::new("Offset").show(ui).ran {
             offset = true;
-            ui.close();
         }
         Divider::horizontal().show(ui);
         item(ui, "Group", count >= 2, TopMenuAction::Group);
@@ -3875,16 +3809,8 @@ impl StencilApp {
             ),
         ];
         for (label, enabled, action) in items {
-            if Button::new(label)
-                .variant(Variant::GHOST)
-                .size(ControlSize::Sm)
-                .id_salt(("point-ctx", label))
-                .enabled(enabled)
-                .show(ui)
-                .clicked()
-            {
+            if MenuItem::new(label).enabled(enabled).show(ui).ran {
                 self.handle_edit_action(action);
-                ui.close();
             }
         }
     }
@@ -4034,14 +3960,12 @@ impl StencilApp {
     /// Enter/Esc end a Polyline/Curve draft and keep it; Backspace, Delete and Cmd+Z take back
     /// its last point. Returns whether a key was used.
     fn handle_click_draft_keys(&mut self, ctx: &egui::Context) -> bool {
-        if self.arc_draft.is_some() && !ctx.text_edit_focused() {
+        if self.arc_draft.is_some() && !crate::framework::editing_text(ctx) {
             // Enter places the arc as swept so far; Esc or Backspace drops it.
-            let (place, back) = ctx.input_mut(|input| {
-                (
-                    consume_exact(input, egui::Modifiers::NONE, egui::Key::Enter),
-                    consume_exact(input, egui::Modifiers::NONE, egui::Key::Backspace),
-                )
-            });
+            let (place, back) = (
+                take_shortcut(ctx, Mods::NONE, Key::Enter),
+                take_shortcut(ctx, Mods::NONE, Key::Backspace),
+            );
             let drop = take_escape(ctx) | back;
             if place {
                 self.commit_arc_draft();
@@ -4052,17 +3976,16 @@ impl StencilApp {
                 return true;
             }
         }
-        if self.click_draft.is_none() || ctx.text_edit_focused() {
+        if self.click_draft.is_none() || crate::framework::editing_text(ctx) {
             return false;
         }
         let escape = take_escape(ctx);
-        let (end, back) = ctx.input_mut(|input| {
-            let end = consume_exact(input, egui::Modifiers::NONE, egui::Key::Enter) | escape;
-            let back = consume_exact(input, egui::Modifiers::NONE, egui::Key::Backspace)
-                | consume_exact(input, egui::Modifiers::NONE, egui::Key::Delete)
-                | consume_exact(input, egui::Modifiers::COMMAND, egui::Key::Z);
-            (end, back)
-        });
+
+        let end = take_shortcut(ctx, Mods::NONE, Key::Enter) | escape;
+        let back = take_shortcut(ctx, Mods::NONE, Key::Backspace)
+            | take_shortcut(ctx, Mods::NONE, Key::Delete)
+            | take_shortcut(ctx, Mods::CMD, Key::Z);
+
         if end {
             self.commit_click_draft();
         } else if back
@@ -4103,7 +4026,11 @@ impl StencilApp {
 
     pub fn handle_keyboard_shortcuts(&mut self, ctx: &egui::Context) {
         stencilcraft_ui_egui::set_length_unit(self.prefs.length_unit);
-        self.snap_suspended = ctx.input(|input| input.modifiers.command);
+        self.snap_suspended = craft_ui::runtime::pointer::mods(ctx).cmd;
+        // Let the top layer handle Escape and navigation before any canvas shortcut.
+        if craft_ui::runtime::overlay::any_open(ctx, craft_ui::runtime::overlay::OpenFilter::Keys) {
+            return;
+        }
         // Typing on the canvas takes every plain key; Cmd shortcuts other than undo still work.
         self.handle_text_session_keys(ctx);
         if self.handle_distort_keys(ctx)
@@ -4116,266 +4043,156 @@ impl StencilApp {
         // Buttons and other controls can retain keyboard focus after a click. Only
         // text edits should consume Delete as text rather than removing shapes.
         // The pen draft and the point overlay read their own Delete keys later this frame.
-        if !ctx.text_edit_focused()
+        if !crate::framework::editing_text(ctx)
             && !self.pen_drawing()
             && !self.editing_points()
-            && ctx.input_mut(|input| {
-                consume_exact(input, egui::Modifiers::NONE, egui::Key::Delete)
-                    || consume_exact(input, egui::Modifiers::NONE, egui::Key::Backspace)
-            })
+            && (take_shortcut(ctx, Mods::NONE, Key::Delete)
+                || take_shortcut(ctx, Mods::NONE, Key::Backspace))
         {
             self.delete_selection();
             return;
         }
         // Only a focused text field keeps the keys: canvas controls (the selection box, a
         // button just clicked) hold keyboard focus too, and must not swallow Cmd+Z and friends.
-        if self.send_mode || ctx.text_edit_focused() {
+        if self.send_mode || crate::framework::editing_text(ctx) {
             return;
         }
         // Shifted shortcuts first (harmless now that keys match exactly).
-        let cmd_shift = egui::Modifiers::COMMAND | egui::Modifiers::SHIFT;
-        let cmd_alt = egui::Modifiers::COMMAND | egui::Modifiers::ALT;
         // Object and Path menu keys (menus.rs), modified variants before their plain twins.
         let edit_keys = [
-            (cmd_alt, egui::Key::Num2, panels::EditAction::UnlockAll),
-            (cmd_alt, egui::Key::Num3, panels::EditAction::ShowAll),
+            (CMD_ALT, Key::Num2, panels::EditAction::UnlockAll),
+            (CMD_ALT, Key::Num3, panels::EditAction::ShowAll),
             (
-                cmd_alt,
-                egui::Key::J,
+                CMD_ALT,
+                Key::J,
                 panels::EditAction::Average(stencilcraft_engine::NodeAxis::Both),
             ),
-            (cmd_shift, egui::Key::E, panels::EditAction::ReleaseCompound),
-            (cmd_shift, egui::Key::J, panels::EditAction::Join),
-            (
-                egui::Modifiers::COMMAND,
-                egui::Key::Num2,
-                panels::EditAction::Lock,
-            ),
-            (
-                egui::Modifiers::COMMAND,
-                egui::Key::Num3,
-                panels::EditAction::Hide,
-            ),
-            (
-                egui::Modifiers::COMMAND,
-                egui::Key::E,
-                panels::EditAction::MakeCompound,
-            ),
-            (
-                egui::Modifiers::COMMAND,
-                egui::Key::J,
-                panels::EditAction::Simplify,
-            ),
+            (CMD_SHIFT, Key::E, panels::EditAction::ReleaseCompound),
+            (CMD_SHIFT, Key::J, panels::EditAction::Join),
+            (Mods::CMD, Key::Num2, panels::EditAction::Lock),
+            (Mods::CMD, Key::Num3, panels::EditAction::Hide),
+            (Mods::CMD, Key::E, panels::EditAction::MakeCompound),
+            (Mods::CMD, Key::J, panels::EditAction::Simplify),
         ];
         // View menu keys (menus.rs), modified variants before their plain twins.
         let view_keys = [
-            (cmd_alt, egui::Key::Num0, TopMenuAction::ZoomSelection),
-            (cmd_alt, egui::Key::Num5, TopMenuAction::ReleaseGuides),
-            (
-                cmd_alt,
-                egui::Key::Semicolon,
-                TopMenuAction::ToggleLockGuides,
-            ),
-            (cmd_alt, egui::Key::Quote, TopMenuAction::ToggleSnapPoint),
-            (cmd_shift, egui::Key::Quote, TopMenuAction::ToggleSnapGrid),
-            (
-                egui::Modifiers::COMMAND,
-                egui::Key::Num5,
-                TopMenuAction::MakeGuides,
-            ),
-            (
-                egui::Modifiers::COMMAND,
-                egui::Key::Semicolon,
-                TopMenuAction::ToggleShowGuides,
-            ),
-            (
-                egui::Modifiers::COMMAND,
-                egui::Key::U,
-                TopMenuAction::ToggleSmartGuides,
-            ),
+            (CMD_ALT, Key::Num0, TopMenuAction::ZoomSelection),
+            (CMD_ALT, Key::Num5, TopMenuAction::ReleaseGuides),
+            (CMD_ALT, Key::Semicolon, TopMenuAction::ToggleLockGuides),
+            (CMD_ALT, Key::Quote, TopMenuAction::ToggleSnapPoint),
+            (CMD_SHIFT, Key::Quote, TopMenuAction::ToggleSnapGrid),
+            (Mods::CMD, Key::Num5, TopMenuAction::MakeGuides),
+            (Mods::CMD, Key::Semicolon, TopMenuAction::ToggleShowGuides),
+            (Mods::CMD, Key::U, TopMenuAction::ToggleSmartGuides),
         ];
         if let Some(action) = view_keys.into_iter().find_map(|(modifiers, key, action)| {
-            ctx.input_mut(|input| consume_exact(input, modifiers, key))
-                .then_some(action)
+            take_shortcut(ctx, modifiers, key).then_some(action)
         }) {
             self.handle_menu_action(action);
         } else if let Some(action) = edit_keys.into_iter().find_map(|(modifiers, key, action)| {
-            ctx.input_mut(|input| consume_exact(input, modifiers, key))
-                .then_some(action)
+            take_shortcut(ctx, modifiers, key).then_some(action)
         }) {
             self.handle_edit_action(action);
-        } else if ctx.input_mut(|input| consume_exact(input, cmd_shift, egui::Key::A)) {
+        } else if take_shortcut(ctx, CMD_SHIFT, Key::A) {
             self.handle_menu_action(TopMenuAction::Deselect);
-        } else if ctx.input_mut(|input| consume_exact(input, cmd_shift, egui::Key::D)) {
+        } else if take_shortcut(ctx, CMD_SHIFT, Key::D) {
             self.handle_menu_action(TopMenuAction::TransformAgain);
-        } else if ctx.input_mut(|input| consume_exact(input, cmd_shift, egui::Key::W)) {
+        } else if take_shortcut(ctx, CMD_SHIFT, Key::W) {
             self.handle_menu_action(TopMenuAction::Pathfinder(BooleanOperation::Union));
-        } else if ctx
-            .input_mut(|input| consume_exact(input, egui::Modifiers::COMMAND, egui::Key::L))
-        {
+        } else if take_shortcut(ctx, Mods::CMD, Key::L) {
             self.handle_menu_action(TopMenuAction::ShowSend);
-        } else if ctx
-            .input_mut(|input| consume_exact(input, egui::Modifiers::COMMAND, egui::Key::A))
-        {
+        } else if take_shortcut(ctx, Mods::CMD, Key::A) {
             self.select_all_shapes();
-        } else if ctx.input_mut(|input| consume_exact(input, egui::Modifiers::NONE, egui::Key::F))
-            || ctx
-                .input_mut(|input| consume_exact(input, egui::Modifiers::COMMAND, egui::Key::Num0))
+        } else if take_shortcut(ctx, Mods::NONE, Key::F) || take_shortcut(ctx, Mods::CMD, Key::Num0)
         {
             self.pending_view_command = Some(CanvasViewCommand::Fit);
-        } else if ctx.input_mut(|input| consume_exact(input, egui::Modifiers::NONE, egui::Key::C)) {
+        } else if take_shortcut(ctx, Mods::NONE, Key::C) {
             self.pending_view_command = Some(CanvasViewCommand::Center);
-        } else if ctx
-            .input_mut(|input| consume_exact(input, egui::Modifiers::COMMAND, egui::Key::Num1))
-        {
+        } else if take_shortcut(ctx, Mods::CMD, Key::Num1) {
             self.view.zoom = 1.0;
-        } else if ctx.input_mut(|input| {
-            consume_exact(
-                input,
-                egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
-                egui::Key::G,
-            )
-        }) {
+        } else if take_shortcut(ctx, CMD_SHIFT, Key::G) {
             self.ungroup_selection();
-        } else if ctx
-            .input_mut(|input| consume_exact(input, egui::Modifiers::COMMAND, egui::Key::G))
-        {
+        } else if take_shortcut(ctx, Mods::CMD, Key::G) {
             self.group_selection();
-        } else if ctx.input_mut(|input| {
-            consume_exact(
-                input,
-                egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
-                egui::Key::CloseBracket,
-            )
-        }) {
+        } else if take_shortcut(ctx, CMD_SHIFT, Key::CloseBracket) {
             self.handle_menu_action(TopMenuAction::Arrange(
                 stencilcraft_engine::document::ArrangeOrder::Front,
             ));
-        } else if ctx.input_mut(|input| {
-            consume_exact(
-                input,
-                egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
-                egui::Key::OpenBracket,
-            )
-        }) {
+        } else if take_shortcut(ctx, CMD_SHIFT, Key::OpenBracket) {
             self.handle_menu_action(TopMenuAction::Arrange(
                 stencilcraft_engine::document::ArrangeOrder::Back,
             ));
         } else if self.arrange_owns_bracket_keys(ctx)
-            && ctx.input_mut(|input| {
-                consume_exact(input, egui::Modifiers::COMMAND, egui::Key::CloseBracket)
-            })
+            && take_shortcut(ctx, Mods::CMD, Key::CloseBracket)
         {
             self.handle_menu_action(TopMenuAction::Arrange(
                 stencilcraft_engine::document::ArrangeOrder::Forward,
             ));
         } else if self.arrange_owns_bracket_keys(ctx)
-            && ctx.input_mut(|input| {
-                consume_exact(input, egui::Modifiers::COMMAND, egui::Key::OpenBracket)
-            })
+            && take_shortcut(ctx, Mods::CMD, Key::OpenBracket)
         {
             self.handle_menu_action(TopMenuAction::Arrange(
                 stencilcraft_engine::document::ArrangeOrder::Backward,
             ));
-        } else if ctx.input_mut(|input| {
-            consume_exact(
-                input,
-                egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
-                egui::Key::V,
-            )
-        }) {
+        } else if take_shortcut(ctx, CMD_SHIFT, Key::V) {
             self.clipboard_paste(stencilcraft_engine::document::PasteMode::InPlace);
-        } else if ctx
-            .input_mut(|input| consume_exact(input, egui::Modifiers::COMMAND, egui::Key::X))
-        {
+        } else if take_shortcut(ctx, Mods::CMD, Key::X) {
             self.clipboard_cut();
-        } else if ctx
-            .input_mut(|input| consume_exact(input, egui::Modifiers::COMMAND, egui::Key::C))
-        {
+        } else if take_shortcut(ctx, Mods::CMD, Key::C) {
             self.clipboard_copy();
-        } else if ctx
-            .input_mut(|input| consume_exact(input, egui::Modifiers::COMMAND, egui::Key::V))
-        {
+        } else if take_shortcut(ctx, Mods::CMD, Key::V) {
             self.clipboard_paste(stencilcraft_engine::document::PasteMode::Offset);
-        } else if ctx
-            .input_mut(|input| consume_exact(input, egui::Modifiers::COMMAND, egui::Key::F))
-        {
+        } else if take_shortcut(ctx, Mods::CMD, Key::F) {
             self.clipboard_paste(stencilcraft_engine::document::PasteMode::InFront);
-        } else if ctx
-            .input_mut(|input| consume_exact(input, egui::Modifiers::COMMAND, egui::Key::B))
-        {
+        } else if take_shortcut(ctx, Mods::CMD, Key::B) {
             self.clipboard_paste(stencilcraft_engine::document::PasteMode::InBack);
-        } else if ctx.input_mut(|input| {
-            consume_exact(input, egui::Modifiers::COMMAND, egui::Key::T)
-                || consume_exact(input, cmd_alt, egui::Key::T)
-        }) {
+        } else if take_shortcut(ctx, Mods::CMD, Key::T) || take_shortcut(ctx, CMD_ALT, Key::T) {
             self.handle_menu_action(TopMenuAction::ShowPanel(WorkspacePanel::TextStyle));
-        } else if ctx
-            .input_mut(|input| consume_exact(input, egui::Modifiers::COMMAND, egui::Key::K))
-        {
+        } else if take_shortcut(ctx, Mods::CMD, Key::K) {
             self.handle_menu_action(TopMenuAction::ShowPanel(WorkspacePanel::Preferences));
-        } else if ctx
-            .input_mut(|input| consume_exact(input, egui::Modifiers::COMMAND, egui::Key::P))
-        {
+        } else if take_shortcut(ctx, Mods::CMD, Key::P) {
             self.handle_menu_action(TopMenuAction::Print);
-        } else if ctx
-            .input_mut(|input| consume_exact(input, egui::Modifiers::COMMAND, egui::Key::W))
-        {
+        } else if take_shortcut(ctx, Mods::CMD, Key::W) {
             self.handle_menu_action(TopMenuAction::CloseDoc);
-        } else if ctx.input_mut(|input| consume_exact(input, cmd_shift, egui::Key::P)) {
+        } else if take_shortcut(ctx, CMD_SHIFT, Key::P) {
             self.handle_menu_action(TopMenuAction::TogglePrintBorder);
-        } else if ctx.input_mut(|input| consume_exact(input, cmd_shift, egui::Key::L)) {
+        } else if take_shortcut(ctx, CMD_SHIFT, Key::L) {
             self.handle_menu_action(TopMenuAction::ToggleCutBorder);
         } else if let Some((dx, dy, shift)) =
             (!self.editing_points()).then(|| arrow_step(ctx)).flatten()
         {
             self.apply_arrow_step(dx, dy, shift);
-        } else if let Some(side) = ctx.input_mut(|input| {
+        } else if let Some(side) = {
             [
-                (egui::Key::ArrowLeft, panels::ScreenSide::Left),
-                (egui::Key::ArrowRight, panels::ScreenSide::Right),
-                (egui::Key::ArrowUp, panels::ScreenSide::Above),
-                (egui::Key::ArrowDown, panels::ScreenSide::Below),
+                (Key::Left, panels::ScreenSide::Left),
+                (Key::Right, panels::ScreenSide::Right),
+                (Key::Up, panels::ScreenSide::Above),
+                (Key::Down, panels::ScreenSide::Below),
             ]
             .into_iter()
-            .find(|(key, _)| consume_exact(input, egui::Modifiers::COMMAND, *key))
+            .find(|(key, _)| take_shortcut(ctx, Mods::CMD, *key))
             .map(|(_, side)| side)
-        }) {
+        } {
             // Silhouette: Ctrl+Arrow duplicates the selection to that side.
             self.handle_edit_action(panels::EditAction::Duplicate(side));
-        } else if let Some(action) = ctx.input_mut(replicate_shortcut) {
+        } else if let Some(action) = replicate_shortcut(ctx) {
             self.handle_edit_action(action);
-        } else if ctx
-            .input_mut(|input| consume_exact(input, egui::Modifiers::COMMAND, egui::Key::D))
-        {
+        } else if take_shortcut(ctx, Mods::CMD, Key::D) {
             self.duplicate_selection();
-        } else if ctx.input_mut(|input| {
-            consume_exact(input, cmd_shift, egui::Key::Z)
-                || consume_exact(input, egui::Modifiers::COMMAND, egui::Key::Y)
-        }) {
+        } else if take_shortcut(ctx, CMD_SHIFT, Key::Z) || take_shortcut(ctx, Mods::CMD, Key::Y) {
             let _ = self.engine.redo();
             self.retain_valid_selection();
-        } else if ctx
-            .input_mut(|input| consume_exact(input, egui::Modifiers::COMMAND, egui::Key::Z))
-        {
+        } else if take_shortcut(ctx, Mods::CMD, Key::Z) {
             if self.pen_drawing() {
                 self.pen_undo_requested = true;
             } else {
                 let _ = self.engine.undo();
                 self.retain_valid_selection();
             }
-        } else if ctx.input_mut(|input| {
-            consume_exact(
-                input,
-                egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
-                egui::Key::R,
-            )
-        }) {
+        } else if take_shortcut(ctx, CMD_SHIFT, Key::R) {
             self.prefs.show_rulers = !self.prefs.show_rulers;
             self.save_prefs();
-        } else if ctx
-            .input_mut(|input| consume_exact(input, egui::Modifiers::COMMAND, egui::Key::Quote))
-        {
+        } else if take_shortcut(ctx, Mods::CMD, Key::Quote) {
             self.prefs.show_grid = !self.prefs.show_grid;
             self.save_prefs();
         } else if !self.pen_drawing() && !self.editing_points() && take_escape(ctx) {
@@ -4383,43 +4200,41 @@ impl StencilApp {
             self.path_selection = PathSelection::default();
             self.pen_draft = None;
             self.shape_drag_start = None;
-        } else if ctx.input_mut(|input| consume_exact(input, egui::Modifiers::NONE, egui::Key::V)) {
+        } else if take_shortcut(ctx, Mods::NONE, Key::V) {
             self.active_tool = ActiveTool::Select;
-        } else if ctx.input_mut(|input| consume_exact(input, egui::Modifiers::NONE, egui::Key::A)) {
+        } else if take_shortcut(ctx, Mods::NONE, Key::A) {
             self.active_tool = ActiveTool::DirectSelect;
-        } else if ctx.input_mut(|input| consume_exact(input, egui::Modifiers::NONE, egui::Key::X)) {
+        } else if take_shortcut(ctx, Mods::NONE, Key::X) {
             self.active_tool = ActiveTool::ConvertPoint;
-        } else if ctx.input_mut(|input| consume_exact(input, egui::Modifiers::NONE, egui::Key::M)) {
+        } else if take_shortcut(ctx, Mods::NONE, Key::M) {
             self.active_tool = ActiveTool::BoxSelect;
-        } else if ctx.input_mut(|input| consume_exact(input, egui::Modifiers::NONE, egui::Key::L)) {
+        } else if take_shortcut(ctx, Mods::NONE, Key::L) {
             self.active_tool = ActiveTool::LassoSelect;
-        } else if ctx.input_mut(|input| consume_exact(input, egui::Modifiers::NONE, egui::Key::P)) {
+        } else if take_shortcut(ctx, Mods::NONE, Key::P) {
             self.active_tool = ActiveTool::Pen;
-        } else if ctx
-            .input_mut(|input| consume_exact(input, egui::Modifiers::NONE, egui::Key::Backslash))
-        {
+        } else if take_shortcut(ctx, Mods::NONE, Key::Backslash) {
             self.active_tool = ActiveTool::Line;
-        } else if ctx.input_mut(|input| consume_exact(input, egui::Modifiers::NONE, egui::Key::N)) {
+        } else if take_shortcut(ctx, Mods::NONE, Key::N) {
             self.active_tool = ActiveTool::Freehand;
-        } else if ctx.input_mut(|input| consume_exact(input, egui::Modifiers::NONE, egui::Key::E)) {
+        } else if take_shortcut(ctx, Mods::NONE, Key::E) {
             self.active_tool = ActiveTool::Eraser;
-        } else if ctx.input_mut(|input| consume_exact(input, egui::Modifiers::NONE, egui::Key::K)) {
+        } else if take_shortcut(ctx, Mods::NONE, Key::K) {
             self.active_tool = ActiveTool::Knife;
-        } else if ctx.input_mut(|input| consume_exact(input, egui::Modifiers::NONE, egui::Key::R)) {
+        } else if take_shortcut(ctx, Mods::NONE, Key::R) {
             self.active_tool = ActiveTool::Rect;
-        } else if ctx.input_mut(|input| consume_exact(input, egui::Modifiers::NONE, egui::Key::U)) {
+        } else if take_shortcut(ctx, Mods::NONE, Key::U) {
             self.active_tool = ActiveTool::RoundedRect;
-        } else if ctx.input_mut(|input| consume_exact(input, egui::Modifiers::NONE, egui::Key::O)) {
+        } else if take_shortcut(ctx, Mods::NONE, Key::O) {
             self.active_tool = ActiveTool::Ellipse;
-        } else if ctx.input_mut(|input| consume_exact(input, egui::Modifiers::NONE, egui::Key::G)) {
+        } else if take_shortcut(ctx, Mods::NONE, Key::G) {
             self.active_tool = ActiveTool::Polygon;
-        } else if ctx.input_mut(|input| consume_exact(input, egui::Modifiers::NONE, egui::Key::S)) {
+        } else if take_shortcut(ctx, Mods::NONE, Key::S) {
             self.active_tool = ActiveTool::Star;
-        } else if ctx.input_mut(|input| consume_exact(input, egui::Modifiers::NONE, egui::Key::T)) {
+        } else if take_shortcut(ctx, Mods::NONE, Key::T) {
             self.active_tool = ActiveTool::Text;
-        } else if ctx.input_mut(|input| consume_exact(input, egui::Modifiers::NONE, egui::Key::H)) {
+        } else if take_shortcut(ctx, Mods::NONE, Key::H) {
             self.active_tool = ActiveTool::Hand;
-        } else if ctx.input_mut(|input| consume_exact(input, egui::Modifiers::NONE, egui::Key::Z)) {
+        } else if take_shortcut(ctx, Mods::NONE, Key::Z) {
             self.active_tool = ActiveTool::Zoom;
         }
     }
@@ -6477,28 +6292,30 @@ impl StencilApp {
             return;
         }
         if let Some(summary) = &self.send.summary {
-            let response = Stack::new()
-                .pad(craft_ui::contract::Pad::Control)
-                .fill_width()
-                .show(ui, |ui, _| {
-                    let _ = Text::new("Cutter result")
-                        .role(TypeRole::BodyStrong)
-                        .show(ui);
+            const RESULT_HEIGHT: f32 = 160.0;
+            craft_ui::contract::Lazy::new("cutter-summary", RESULT_HEIGHT)
+                .reveal(has_new_result)
+                .show(ui, |ui| {
                     Stack::new()
-                        .id_salt("cutter-result")
-                        .room_height(160.0)
+                        .pad(craft_ui::contract::Pad::Control)
                         .fill_width()
-                        .scroll(craft_ui::contract::Scroll::vertical())
                         .show(ui, |ui, _| {
-                            for line in summary {
-                                let _ = Text::new(line.clone()).role(TypeRole::Mono).show(ui);
-                            }
+                            let _ = Text::new("Cutter result")
+                                .role(TypeRole::BodyStrong)
+                                .show(ui);
+                            Stack::new()
+                                .id_salt("cutter-result")
+                                .room_height(RESULT_HEIGHT)
+                                .fill_width()
+                                .scroll(craft_ui::contract::Scroll::vertical())
+                                .show(ui, |ui, _| {
+                                    for line in summary {
+                                        let _ =
+                                            Text::new(line.clone()).role(TypeRole::Mono).show(ui);
+                                    }
+                                });
                         });
-                })
-                .output;
-            if has_new_result {
-                response.scroll_to_me(Some(egui::Align::TOP));
-            }
+                });
         }
         let mut model = self.send.model;
         let models = machine_catalog::entries();
@@ -7051,6 +6868,11 @@ impl StencilApp {
             // The node overlay's points, handles and lines take their own presses: the app's
             // canvas widget below them is an egui widget, which the pin gives every press over
             // it, so it only hovers there (and for as long as a press that began there lasts).
+            let pointer = craft_ui::runtime::pointer::frame(ui.ctx());
+            let origin = framework::press_origin(ui, &pointer);
+            let press_or_hover = origin
+                .filter(|_| !pointer.buttons.is_empty())
+                .or(pointer.pos);
             let over_node_part = matches!(
                 self.active_tool,
                 ActiveTool::DirectSelect | ActiveTool::ConvertPoint
@@ -7064,33 +6886,20 @@ impl StencilApp {
                         Some(EditPath::new(id, subpaths))
                     })
                     .collect();
-                let at = ui.input(|input| {
-                    input
-                        .pointer
-                        .press_origin()
-                        .filter(|_| input.pointer.any_down())
-                        .or(input.pointer.hover_pos())
-                });
-                at.and_then(|at| {
-                    BezierOverlay::hit_test(
-                        &paths,
-                        &self.path_selection,
-                        self.handles_shown,
-                        &canvas_view,
-                        at,
-                        8.0,
-                    )
-                })
-                .is_some()
+                press_or_hover
+                    .and_then(|at| {
+                        BezierOverlay::hit_test(
+                            &paths,
+                            &self.path_selection,
+                            self.handles_shown,
+                            &canvas_view,
+                            at,
+                            8.0,
+                        )
+                    })
+                    .is_some()
             };
             // The same for the selection box's handles and rotate knob, and the guides.
-            let press_or_hover = ui.input(|input| {
-                input
-                    .pointer
-                    .press_origin()
-                    .filter(|_| input.pointer.any_down())
-                    .or(input.pointer.hover_pos())
-            });
             let over_box_part = self.active_tool == ActiveTool::Select
                 && press_or_hover.is_some_and(|at| {
                     stencilcraft_ui_egui::selected_world_bounds(
@@ -7110,6 +6919,8 @@ impl StencilApp {
             self.canvas_hover_only = over_node_part;
             let response = ui.allocate_rect(clip, sense);
             framework::host_canvas(ui.ctx(), response.id);
+            let gesture =
+                framework::CanvasInput::new(&response, pointer, origin, self.canvas_hover_only);
             let preview_updated = self.kerf_preview && self.update_kerf_preview_cache(&doc);
             if preview_updated
                 && let Some(Err(error)) =
@@ -7122,7 +6933,7 @@ impl StencilApp {
                 .layout()
                 .contains(&WorkspacePanel::GcodePreview);
             if gcode_preview_open {
-                let now = ui.input(|input| input.time);
+                let now = gesture.pointer.time;
                 self.refresh_gcode_preview(now);
                 if self.gcode_preview_cache.is_pending() {
                     ui.ctx()
@@ -7139,7 +6950,12 @@ impl StencilApp {
                 &doc
             };
             let view = self.view;
-            let painter = ui.painter_at(clip);
+            let env = craft_ui::runtime::env::Env::of(ui);
+            let painter = craft_ui::primitives::ContentPainterCx::new(
+                ui.painter_at(clip),
+                &env,
+                craft_ui::style::Ink::OnPanel,
+            );
             let (highlighted_shapes, highlight_dimmed) = match self.operation_highlight {
                 Some(Highlight::Operation(op_id)) => doc
                     .operations
@@ -7162,7 +6978,7 @@ impl StencilApp {
                 operation_colours: self.linked_operation_colours(),
                 overlay: self
                     .canvas_selection_start
-                    .zip(ui.ctx().pointer_interact_pos())
+                    .zip(gesture.pointer.pick_pos)
                     .map(|(start, end)| {
                         if self.active_tool == ActiveTool::LassoSelect {
                             let mut points = self.canvas_selection_points.clone();
@@ -7236,7 +7052,12 @@ impl StencilApp {
                     let alpha = (dim * 255.0).round() as u8;
                     let scrim =
                         egui::Color32::from_rgba_unmultiplied(bg.r(), bg.g(), bg.b(), alpha);
-                    painter.rect_filled(clip, 0.0, scrim);
+                    painter.with_draw(|draw| {
+                        draw.data_fill(
+                            &craft_ui::primitives::PaintShape::Rect(clip, Default::default()),
+                            scrim.into(),
+                        )
+                    });
                 }
                 let overlay = self.gcode_preview_overlay(&doc);
                 stencilcraft_ui_egui::paint_gcode_preview(&painter, &view, &overlay);
@@ -7247,9 +7068,9 @@ impl StencilApp {
                 .and_then(|id| self.engine.doc.get_image(id))
             {
                 let shift = match self.image_drag {
-                    Some((id, from)) if id == image.id => ui
-                        .ctx()
-                        .pointer_interact_pos()
+                    Some((id, from)) if id == image.id => gesture
+                        .pointer
+                        .pick_pos
                         .map(|now| self.view.screen_delta_to_world(now - from))
                         .unwrap_or_default(),
                     _ => stencilcraft_geom::Vec2::ZERO,
@@ -7302,11 +7123,11 @@ impl StencilApp {
             }
 
             let mut overlay_claimed = guides_claimed;
-            overlay_claimed |= self.trace_canvas(ui, &response, &painter);
-            overlay_claimed |= self.text_canvas(ui, &response, &painter);
-            overlay_claimed |= self.distort_canvas(ui, &response, &painter);
-            overlay_claimed |= self.pixscan_canvas(ui, &response, &painter);
-            overlay_claimed |= self.erase_colour_canvas(ui, &response, &painter);
+            overlay_claimed |= self.trace_canvas(ui, &gesture, &painter);
+            overlay_claimed |= self.text_canvas(ui, &gesture, &painter);
+            overlay_claimed |= self.distort_canvas(&gesture, &painter);
+            overlay_claimed |= self.pixscan_canvas(ui, &gesture, &painter);
+            overlay_claimed |= self.erase_colour_canvas(ui, &gesture, &painter);
             self.paint_effect_preview(&painter);
 
             // Interactive BezierOverlay for node editing
@@ -7333,7 +7154,7 @@ impl StencilApp {
                 let join_reach = 8.0 / f64::from(view.zoom.max(f32::EPSILON));
                 // Dragged points snap like everything else (grid, guides, other shapes); Ctrl (Cmd)
                 // suspends it.
-                let snap_off = self.snap_suspended || ui.input(|input| input.modifiers.command);
+                let snap_off = self.snap_suspended || gesture.pointer.mods.cmd;
                 let b_resp = BezierOverlay::new(
                     "Paths",
                     Bind::given(edit_paths.clone()),
@@ -7348,8 +7169,8 @@ impl StencilApp {
                 // before the overlay reports one: a press that began on a point, handle or line
                 // is the overlay's for as long as it lasts (it used to start a marquee there and
                 // clear the selection).
-                let press_on_part = ui
-                    .input(|input| input.pointer.press_origin())
+                let press_on_part = gesture
+                    .origin
                     .and_then(|at| {
                         BezierOverlay::hit_test(
                             &edit_paths,
@@ -7476,9 +7297,9 @@ impl StencilApp {
                 }
                 // Silhouette: in point editing a click on a line where no point is adds one there.
                 if self.active_tool == ActiveTool::DirectSelect
-                    && response.clicked()
-                    && !ui.input(|input| input.modifiers.shift)
-                    && let Some(pointer) = response.interact_pointer_pos()
+                    && gesture.click.is_some()
+                    && !gesture.pointer.mods.shift
+                    && let Some(pointer) = gesture.at
                     && let Some(BezierHit::Segment {
                         path: pid,
                         segment,
@@ -7517,7 +7338,8 @@ impl StencilApp {
                         _ => self.path_selection.clone(),
                     };
                 }
-                response.context_menu(|ui| self.point_context_menu(ui));
+                Menu::context("Point actions", &response)
+                    .show(ui, |ui, _| self.point_context_menu(ui));
                 if let Some(delete) = b_resp.delete {
                     self.remove_path_points(delete.path, &delete.anchors);
                 }
@@ -7635,7 +7457,7 @@ impl StencilApp {
             // overlays above (guides, node editor, selection box) to pan or nudge the selection.
             if !self.editing_points()
                 && !self.send_mode
-                && !ui.ctx().text_edit_focused()
+                && !crate::framework::editing_text(ui.ctx())
                 && let Some((dir, mods)) =
                     canvas_space(&body.env).and_then(|space| space.take_nudge(ui.ctx()))
                 && !mods.cmd
@@ -7645,13 +7467,18 @@ impl StencilApp {
                 self.apply_arrow_step(f64::from(dir.x), f64::from(dir.y), mods.shift);
                 ui.ctx().request_repaint();
             }
-            Some((response, overlay_claimed))
+            Some((response, gesture, overlay_claimed))
         });
         self.ruler_origin = origin;
-        let Some(Some((response, overlay_claimed))) = shown.inner else {
+        let Some(Some((response, gesture, overlay_claimed))) = shown.inner else {
             return;
         };
-        let painter = ui.painter_at(clip);
+        let env = craft_ui::runtime::env::Env::of(ui);
+        let painter = craft_ui::primitives::ContentPainterCx::new(
+            ui.painter_at(clip),
+            &env,
+            craft_ui::style::Ink::OnPanel,
+        );
 
         // Polyline and Curve: click to place points (Silhouette Studio's tools). Switching to
         // another tool keeps what was placed, like the pen.
@@ -7663,16 +7490,13 @@ impl StencilApp {
             self.commit_click_draft();
         }
         if let Some(kind) = self.active_tool.click_kind() {
-            let constrain = ui.input(|input| input.modifiers.shift);
+            let constrain = gesture.pointer.mods.shift;
             // A click within 8 px of a point is on it, as for shape hit tests.
             let snap = 8.0 / f64::from(view.zoom.max(f32::EPSILON));
-            if !overlay_claimed
-                && response.clicked()
-                && let Some(pointer) = response.interact_pointer_pos()
-            {
+            if !overlay_claimed && let Some(pointer) = gesture.click {
                 let at = self.view.screen_to_world(pointer.to_vec2());
                 // The first click of a double-click placed the point; the second ends the line.
-                let finish = response.double_clicked()
+                let finish = gesture.double_click.is_some()
                     || self
                         .click_draft
                         .get_or_insert_with(|| click_draw::ClickDraft::new(kind))
@@ -7683,8 +7507,8 @@ impl StencilApp {
                 }
             }
             if let Some(draft) = &self.click_draft {
-                let cursor = response
-                    .hover_pos()
+                let cursor = gesture
+                    .hover
                     .map(|pointer| self.view.screen_to_world(pointer.to_vec2()));
                 stencilcraft_ui_egui::paint_preview_paths(
                     &painter,
@@ -7701,10 +7525,10 @@ impl StencilApp {
         if self.active_tool != ActiveTool::Arc {
             self.arc_draft = None;
         } else {
-            let snap = ui.input(|input| input.modifiers.shift);
+            let snap = gesture.pointer.mods.shift;
             let preview_colour = stencilcraft_ui_egui::Palette::for_theme(self.theme).kerf_line;
             if let Some(mut draft) = self.arc_draft {
-                if let Some(pointer) = response.hover_pos() {
+                if let Some(pointer) = gesture.hover {
                     draft.track(self.view.screen_to_world(pointer.to_vec2()), snap);
                     pointer_readout(
                         ui,
@@ -7725,23 +7549,20 @@ impl StencilApp {
                 paths.extend(draft.path());
                 stencilcraft_ui_egui::paint_preview_paths(&painter, &view, &paths, preview_colour);
                 ui.ctx().request_repaint();
-                if !overlay_claimed && response.clicked() {
+                if !overlay_claimed && gesture.click.is_some() {
                     self.commit_arc_draft();
                 }
             } else if !overlay_claimed {
-                if response.drag_started()
-                    && let Some(press) = ui
-                        .input(|input| input.pointer.press_origin())
-                        .or(response.interact_pointer_pos())
+                if gesture.started
+                    && let Some(press) = gesture.origin.or(gesture.at)
                 {
                     let world_pt =
                         self.snap_world_point(self.view.screen_to_world(press.to_vec2()));
                     self.shape_drag_start = Some(world_pt);
                     self.shape_drag_current = Some(world_pt);
                 }
-                if response.dragged()
-                    && let (Some(start), Some(pointer)) =
-                        (self.shape_drag_start, response.interact_pointer_pos())
+                if gesture.dragging
+                    && let (Some(start), Some(pointer)) = (self.shape_drag_start, gesture.at)
                 {
                     let world_pt =
                         self.snap_world_point(self.view.screen_to_world(pointer.to_vec2()));
@@ -7761,7 +7582,7 @@ impl StencilApp {
                         &[("R", panels::len((world_pt - start).hypot()))],
                     );
                 }
-                if response.drag_stopped()
+                if gesture.stopped
                     && let (Some(centre), Some(start)) =
                         (self.shape_drag_start.take(), self.shape_drag_current.take())
                 {
@@ -7777,18 +7598,16 @@ impl StencilApp {
             ActiveTool::Freehand | ActiveTool::SmoothFreehand
         ) {
             let px_mm = 1.0 / f64::from(view.zoom.max(f32::EPSILON));
-            if !overlay_claimed && response.drag_started() {
+            if !overlay_claimed && gesture.started {
                 // Start at the press, not where the drag threshold was crossed.
                 let mut stroke = freehand::Stroke::default();
-                if let Some(press) = ui.input(|input| input.pointer.press_origin()) {
+                if let Some(press) = gesture.origin {
                     stroke.push(self.view.screen_to_world(press.to_vec2()), 0.0);
                 }
                 self.freehand_stroke = Some(stroke);
             }
-            if let (Some(stroke), Some(pointer)) = (
-                self.freehand_stroke.as_mut(),
-                response.interact_pointer_pos(),
-            ) && response.dragged()
+            if let (Some(stroke), Some(pointer)) = (self.freehand_stroke.as_mut(), gesture.at)
+                && gesture.dragging
             {
                 stroke.push(self.view.screen_to_world(pointer.to_vec2()), px_mm);
             }
@@ -7800,11 +7619,11 @@ impl StencilApp {
                     stencilcraft_ui_egui::Palette::for_theme(self.theme).kerf_line,
                 );
             }
-            if response.drag_stopped()
+            if gesture.stopped
                 && let Some(mut stroke) = self.freehand_stroke.take()
             {
                 // End where the button came up, so a loop can meet its start.
-                if let Some(pointer) = ui.input(|input| input.pointer.latest_pos()) {
+                if let Some(pointer) = craft_ui::runtime::pointer::frame(ui.ctx()).pos {
                     stroke.push(self.view.screen_to_world(pointer.to_vec2()), 0.0);
                 }
                 let smooth = self.active_tool == ActiveTool::SmoothFreehand;
@@ -7821,10 +7640,9 @@ impl StencilApp {
         // Zoom: a click zooms in around the pointer, Alt+click zooms out.
         if self.active_tool == ActiveTool::Zoom
             && !overlay_claimed
-            && response.clicked()
-            && let Some(pointer) = response.interact_pointer_pos()
+            && let Some(pointer) = gesture.click
         {
-            let factor = if ui.input(|input| input.modifiers.alt) {
+            let factor = if gesture.pointer.mods.alt {
                 1.0 / 1.5
             } else {
                 1.5
@@ -7837,21 +7655,21 @@ impl StencilApp {
 
         // Measure: drag a line; its length and angle stay shown until the next one.
         if self.active_tool == ActiveTool::Measure && !overlay_claimed {
-            self.measure_canvas(ui, &response, &painter);
+            self.measure_canvas(&gesture, &painter);
         }
 
         // Knife: drag the cut line across the selection (Shift snaps to 45°).
         if self.active_tool == ActiveTool::Knife && !overlay_claimed {
-            let mods = DragMods::from(ui.input(|input| input.modifiers));
-            if response.drag_started()
-                && let Some(press) = ui.input(|input| input.pointer.press_origin())
+            let mods = DragMods::from(gesture.pointer.mods);
+            if gesture.started
+                && let Some(press) = gesture.origin
             {
                 let world_pt = self.snap_world_point(self.view.screen_to_world(press.to_vec2()));
                 self.shape_drag_start = Some(world_pt);
                 self.shape_drag_current = Some(world_pt);
             }
-            if response.dragged()
-                && let Some(pointer) = response.interact_pointer_pos()
+            if gesture.dragging
+                && let Some(pointer) = gesture.at
             {
                 let world_pt = self.snap_world_point(self.view.screen_to_world(pointer.to_vec2()));
                 self.shape_drag_current = Some(world_pt);
@@ -7867,11 +7685,11 @@ impl StencilApp {
                     &[cut],
                     stencilcraft_ui_egui::Palette::for_theme(self.theme).kerf_line,
                 );
-                if let Some(pointer) = response.interact_pointer_pos() {
+                if let Some(pointer) = gesture.at {
                     pointer_readout(ui, pointer, &[("L", panels::len((end - start).hypot()))]);
                 }
             }
-            if response.drag_stopped()
+            if gesture.stopped
                 && let (Some(start), Some(current)) =
                     (self.shape_drag_start.take(), self.shape_drag_current.take())
             {
@@ -7886,17 +7704,15 @@ impl StencilApp {
         // Eraser: the stroke follows the pointer; the brush is shown under it.
         if self.active_tool == ActiveTool::Eraser {
             let px_mm = 1.0 / f64::from(view.zoom.max(f32::EPSILON));
-            if !overlay_claimed && response.drag_started() {
+            if !overlay_claimed && gesture.started {
                 let mut stroke = freehand::Stroke::default();
-                if let Some(press) = ui.input(|input| input.pointer.press_origin()) {
+                if let Some(press) = gesture.origin {
                     stroke.push(self.view.screen_to_world(press.to_vec2()), 0.0);
                 }
                 self.freehand_stroke = Some(stroke);
             }
-            if let (Some(stroke), Some(pointer)) = (
-                self.freehand_stroke.as_mut(),
-                response.interact_pointer_pos(),
-            ) && response.dragged()
+            if let (Some(stroke), Some(pointer)) = (self.freehand_stroke.as_mut(), gesture.at)
+                && gesture.dragging
             {
                 stroke.push(self.view.screen_to_world(pointer.to_vec2()), px_mm);
             }
@@ -7917,7 +7733,7 @@ impl StencilApp {
                     size,
                     brush,
                 ));
-            } else if let Some(pointer) = response.hover_pos() {
+            } else if let Some(pointer) = gesture.hover {
                 let at = self.view.screen_to_world(pointer.to_vec2());
                 preview.push(stencilcraft_engine::cut_tools::brush_region(
                     &[at],
@@ -7932,10 +7748,10 @@ impl StencilApp {
                 &preview,
                 stencilcraft_ui_egui::Palette::for_theme(self.theme).kerf_line,
             );
-            if response.drag_stopped()
+            if gesture.stopped
                 && let Some(mut stroke) = self.freehand_stroke.take()
             {
-                if let Some(pointer) = ui.input(|input| input.pointer.latest_pos()) {
+                if let Some(pointer) = craft_ui::runtime::pointer::frame(ui.ctx()).pos {
                     stroke.push(self.view.screen_to_world(pointer.to_vec2()), px_mm);
                 }
                 self.erase_stroke(&stroke.points);
@@ -7948,18 +7764,16 @@ impl StencilApp {
 
         // Live shape creation via drag
         if self.active_tool.is_shape_creator() && !overlay_claimed {
-            if response.drag_started()
-                && let Some(press) = ui
-                    .input(|input| input.pointer.press_origin())
-                    .or(response.interact_pointer_pos())
+            if gesture.started
+                && let Some(press) = gesture.origin.or(gesture.at)
             {
                 let world_pt = self.snap_world_point(self.view.screen_to_world(press.to_vec2()));
                 self.shape_drag_start = Some(world_pt);
                 self.shape_drag_current = Some(world_pt);
             }
-            let mods = DragMods::from(ui.input(|input| input.modifiers));
-            if response.dragged()
-                && let Some(pointer) = response.interact_pointer_pos()
+            let mods = DragMods::from(gesture.pointer.mods);
+            if gesture.dragging
+                && let Some(pointer) = gesture.at
             {
                 let world_pt = self.snap_world_point(self.view.screen_to_world(pointer.to_vec2()));
                 self.shape_drag_current = Some(world_pt);
@@ -8014,7 +7828,7 @@ impl StencilApp {
                     );
                 }
             }
-            if response.drag_stopped()
+            if gesture.stopped
                 && let (Some(start), Some(end)) =
                     (self.shape_drag_start.take(), self.shape_drag_current.take())
             {
@@ -8023,18 +7837,15 @@ impl StencilApp {
             }
         }
 
-        let (space_down, middle_down, primary_down, pointer_delta) = ui.ctx().input(|input| {
-            (
-                input.key_down(egui::Key::Space),
-                input.pointer.middle_down(),
-                input.pointer.primary_down(),
-                input.pointer.delta(),
-            )
-        });
+        let pointer = &gesture.pointer;
+        let space_down = craft_ui::runtime::keys::held(ui.ctx()).contains(&Key::Space);
+        let primary_down = pointer.buttons.contains(craft_behavior::Buttons::PRIMARY);
+        let middle_down = pointer.buttons.contains(craft_behavior::Buttons::MIDDLE);
+        let pointer_delta = pointer.delta;
         let pan_requested = middle_down
             || (space_down && primary_down)
             || (self.active_tool == ActiveTool::Hand && primary_down);
-        if pan_requested && response.hovered() {
+        if pan_requested && gesture.hover.is_some() {
             self.canvas_panning = true;
             self.canvas_drag_shape = None;
         } else if !pan_requested {
@@ -8059,11 +7870,11 @@ impl StencilApp {
                     | ActiveTool::Zoom
             )
         {
-            if response.drag_started()
-                && let Some(pointer) = response.interact_pointer_pos()
+            if gesture.started
+                && let Some(pointer) = gesture.at
             {
                 let hit = stencilcraft_ui_egui::hit_test_shape(&doc, &view, pointer, 8.0);
-                self.canvas_selection_additive = ui.ctx().input(|input| input.modifiers.shift);
+                self.canvas_selection_additive = gesture.pointer.mods.shift;
                 let lasso = self.active_tool == ActiveTool::LassoSelect;
                 self.canvas_selection_base = if self.canvas_selection_additive {
                     self.selected_shapes.clone()
@@ -8090,9 +7901,7 @@ impl StencilApp {
                         self.canvas_drag_shape = Some(id);
                     }
                 } else if !self.canvas_selection_additive
-                    && let press = ui
-                        .input(|input| input.pointer.press_origin())
-                        .unwrap_or(pointer)
+                    && let press = gesture.origin.unwrap_or(pointer)
                     && let Some(image) = stencilcraft_ui_egui::hit_test_image(&doc, &view, press)
                 {
                     // A press on a placed image (and no shape) drags the image. The drag starts
@@ -8108,11 +7917,9 @@ impl StencilApp {
                     }
                 }
                 self.last_drag_delta = egui::Vec2::ZERO;
-            } else if response.clicked()
-                && let Some(pointer) = response.interact_pointer_pos()
-            {
+            } else if let Some(pointer) = gesture.click {
                 let hit = stencilcraft_ui_egui::hit_test_shape(&doc, &view, pointer, 8.0);
-                if ui.ctx().input(|input| input.modifiers.shift) {
+                if gesture.pointer.mods.shift {
                     let mut ids = self.selected_shapes.clone();
                     if let Some(id) = hit {
                         // Toggle the shape's whole group, which is selected as one object.
@@ -8138,21 +7945,7 @@ impl StencilApp {
             // empty canvas to leave.
             // Over the selection box's or the overlay's parts the canvas widget only hovers, so a
             // double click there is read from the input (the parts take drags, not double clicks).
-            let double_click_at = if response.double_clicked() {
-                response.interact_pointer_pos()
-            } else if self.canvas_hover_only {
-                ui.input(|input| {
-                    input
-                        .pointer
-                        .button_double_clicked(egui::PointerButton::Primary)
-                        .then(|| input.pointer.interact_pos())
-                        .flatten()
-                })
-                .filter(|at| clip.contains(*at))
-            } else {
-                None
-            };
-            if let Some(pointer) = double_click_at {
+            if let Some(pointer) = gesture.double_click {
                 let hit = stencilcraft_ui_egui::hit_test_shape(&doc, &view, pointer, 8.0);
                 let text_hit = hit.filter(|id| {
                     self.engine
@@ -8183,7 +7976,7 @@ impl StencilApp {
                 }
             }
 
-            if response.drag_started() {
+            if gesture.started {
                 self.drag_steps = 0;
                 self.drag_origin = self.canvas_drag_shape.and_then(|_| {
                     stencilcraft_ui_egui::selected_world_bounds(
@@ -8193,7 +7986,7 @@ impl StencilApp {
                 });
                 self.snap_lines.clear();
             }
-            if response.dragged() && !self.canvas_panning {
+            if gesture.dragging && !self.canvas_panning {
                 if let Some(id) = self.canvas_drag_shape {
                     let total = response.total_drag_delta().unwrap_or_default();
                     self.drag_selection_to(id, total);
@@ -8206,7 +7999,7 @@ impl StencilApp {
                         &self.engine.doc,
                         &self.selected_shapes,
                     )
-                    && let Some(pointer) = response.interact_pointer_pos()
+                    && let Some(pointer) = gesture.at
                 {
                     pointer_readout(
                         ui,
@@ -8220,9 +8013,9 @@ impl StencilApp {
                     );
                 }
             }
-            if response.dragged()
+            if gesture.dragging
                 && let Some(start) = self.canvas_selection_start
-                && let Some(end) = response.interact_pointer_pos()
+                && let Some(end) = gesture.at
             {
                 // Preferences › Tools › When Drag Selecting.
                 let drag_mode = if self.prefs.drag_select_inside {
@@ -8261,19 +8054,19 @@ impl StencilApp {
             // Silhouette's right-click menu: a right-click on a shape selects it (and its group)
             // first, then the menu acts on the selection.
             if response.secondary_clicked()
-                && let Some(pointer) = response.interact_pointer_pos()
+                && let Some(pointer) = gesture.at
                 && let Some(id) = stencilcraft_ui_egui::hit_test_shape(&doc, &view, pointer, 8.0)
                 && !self.selected_shapes.contains(&id)
             {
                 self.set_selection([id]);
             }
-            response.context_menu(|ui| self.shape_context_menu(ui));
-            if response.drag_stopped() {
+            Menu::context("Shape actions", &response).show(ui, |ui, _| self.shape_context_menu(ui));
+            if gesture.stopped {
                 if self.canvas_drag_shape.is_some() {
                     self.fold_drag_into_one_step();
                 }
                 if let Some((id, from)) = self.image_drag.take()
-                    && let Some(to) = response.interact_pointer_pos()
+                    && let Some(to) = gesture.at
                 {
                     self.move_image(id, self.view.screen_delta_to_world(to - from));
                 }
@@ -8286,30 +8079,23 @@ impl StencilApp {
                 self.snap_lines.clear();
             }
         }
-        if response.drag_stopped() {
+        if gesture.stopped {
             self.snap_lines.clear();
         }
         if self.prefs.smart_guides && !self.snap_lines.is_empty() {
             // The smart guide colour of the canvas controls: the theme's `data.magenta`.
-            let env = craft_ui::runtime::env::Env::of(ui);
-            let style = craft_ui::style::StyleCx::of_env(ui.ctx(), &env);
+            let style = painter.style_cx();
             let color = style.color(style.tokens.color.data.magenta).egui();
             stencilcraft_ui_egui::paint_snap_lines(&painter, &self.view, &self.snap_lines, color);
         }
 
         // Zoom: scroll wheel around the pointer, only over the visible canvas (the panels
         // beside it scroll their own content).
-        let over_canvas = response.hovered()
-            && ui
-                .ctx()
-                .pointer_hover_pos()
-                .is_some_and(|p| clip.contains(p));
-        if over_canvas {
-            let scroll = ui.ctx().input(|input| input.smooth_scroll_delta.y);
-            if scroll != 0.0 {
-                let pointer = response.hover_pos().unwrap_or(clip.center());
-                self.view.zoom_at((scroll / 400.0).exp(), pointer);
-            }
+        if gesture.hover.is_some()
+            && let Some(at) = pointer.pos.filter(|at| clip.contains(*at))
+            && pointer.scroll.y != 0.0
+        {
+            self.view.zoom_at((pointer.scroll.y / 400.0).exp(), at);
         }
     }
 
@@ -11315,6 +11101,30 @@ mod tests {
     }
 
     #[test]
+    fn shortcut_consumption_preserves_other_chords_and_releases() {
+        let ctx = egui::Context::default();
+        let plain = key(egui::Key::G, egui::Modifiers::NONE);
+        let shifted = key(egui::Key::G, egui::Modifiers::SHIFT);
+        let mut release = plain.clone();
+        if let egui::Event::Key { pressed, .. } = &mut release {
+            *pressed = false;
+        }
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                events: vec![plain, shifted, release.clone()],
+                ..Default::default()
+            },
+            |_| {
+                assert!(take_shortcut(&ctx, Mods::NONE, Key::G));
+                assert!(!take_shortcut(&ctx, Mods::NONE, Key::G));
+                assert!(take_shortcut(&ctx, Mods::SHIFT, Key::G));
+                assert!(ctx.input(|input| input.events.contains(&release)));
+            },
+        );
+        output.textures_delta.clear();
+    }
+
+    #[test]
     fn shared_kerf_slider_and_inspector_field_edit_the_document() {
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
@@ -12725,20 +12535,22 @@ mod tests {
 
     #[test]
     fn native_tool_group_click_selects_and_right_click_or_hold_opens() {
-        for (button, hold) in [
-            (egui::PointerButton::Primary, false),
-            (egui::PointerButton::Secondary, false),
-            (egui::PointerButton::Primary, true),
+        for (columns, button, hold) in [
+            (1, egui::PointerButton::Primary, false),
+            (2, egui::PointerButton::Primary, false),
+            (1, egui::PointerButton::Secondary, false),
+            (1, egui::PointerButton::Primary, true),
         ] {
             let ctx = egui::Context::default();
             ctx.enable_accesskit();
             crate::framework::install_headless(&ctx).unwrap();
             let mut app = StencilApp::new(None);
+            app.prefs.rail_columns = columns;
             let rail: fn(&mut StencilApp, &mut egui::Ui) = |app, ui| {
                 app.handle_keyboard_shortcuts(ui.ctx());
                 let _ = tool_rail::show(
                     ui,
-                    1,
+                    usize::from(app.prefs.rail_columns),
                     &app.rail_slots,
                     &app.active_tool,
                     &mut app.rail_last_used,

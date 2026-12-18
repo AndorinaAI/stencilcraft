@@ -35,24 +35,22 @@ impl StencilApp {
         )
     }
 
-    pub fn measure_canvas(
+    pub(crate) fn measure_canvas(
         &mut self,
-        ui: &egui::Ui,
-        response: &egui::Response,
-        painter: &egui::Painter,
+        gesture: &crate::framework::CanvasInput,
+        painter: &craft_ui::primitives::ContentPainterCx<'_>,
     ) {
-        if response.drag_started()
-            && let Some(press) = ui.input(|input| input.pointer.press_origin())
+        if gesture.started
+            && let Some(press) = gesture.origin
         {
             let p = self.snap_world_point(self.view.screen_to_world(press.to_vec2()));
             self.measure_line = Some((p, p));
         }
-        if response.dragged()
-            && let (Some(pointer), Some((from, _))) =
-                (response.interact_pointer_pos(), self.measure_line)
+        if gesture.dragging
+            && let (Some(pointer), Some((from, _))) = (gesture.at, self.measure_line)
         {
             let to = self.snap_world_point(self.view.screen_to_world(pointer.to_vec2()));
-            let to = crate::line_end(from, to, crate::DragMods::from(ui.input(|i| i.modifiers)));
+            let to = crate::line_end(from, to, crate::DragMods::from(gesture.pointer.mods));
             self.measure_line = Some((from, to));
         }
         let Some((from, to)) = self.measure_line else {
@@ -66,21 +64,34 @@ impl StencilApp {
             self.view.world_to_screen(from),
             self.view.world_to_screen(to),
         );
-        painter.line_segment([a, b], egui::Stroke::new(1.5, colour));
-        for end in [a, b] {
-            painter.circle_stroke(end, 3.0, egui::Stroke::new(1.5, colour));
-        }
+        painter.with_draw(|draw| {
+            use craft_ui::primitives::{DataWidth, PaintShape};
+            let width = DataWidth::points(1.5);
+            let ink = craft_ui::style::DataColor::from(colour);
+            draw.stroke(&PaintShape::Path(vec![a, b]), width, ink);
+            for end in [a, b] {
+                draw.stroke(&PaintShape::Circle(end, 3.0), width, ink);
+            }
+        });
         if let Some(m) = self.measure(from, to) {
             let text = Self::measure_text(&m);
-            if response.drag_stopped() {
+            if gesture.stopped {
                 self.status = format!("measured {text}");
             }
             let at = a.lerp(b, 0.5) + egui::vec2(8.0, -18.0);
-            let font = egui::FontId::proportional(12.0);
-            let galley = painter.layout_no_wrap(text, font, colour);
-            let rect = egui::Rect::from_min_size(at, galley.size()).expand(3.0);
-            painter.rect_filled(rect, 3.0, ui.visuals().extreme_bg_color);
-            painter.galley(at, galley, colour);
+            painter.with_draw(|draw| {
+                let run = craft_ui::primitives::TextRun::new(text)
+                    .role(craft_theme::TypeRole::Caption)
+                    .data_color(colour.into());
+                let layout = draw.layout(&run, f32::INFINITY);
+                let rect = egui::Rect::from_min_size(at, layout.size()).expand(3.0);
+                draw.surface(
+                    rect,
+                    craft_ui::style::SurfaceKind::Sunken,
+                    craft_ui::style::Corners::All,
+                );
+                draw.galley(at, &layout);
+            });
         }
     }
 }

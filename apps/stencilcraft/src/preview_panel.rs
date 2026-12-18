@@ -157,7 +157,7 @@ fn status_text(status: &PreviewStatus) -> String {
 
 impl StencilApp {
     pub fn gcode_preview_panel(&mut self, ui: &mut egui::Ui) {
-        let now = ui.input(|input| input.time);
+        let now = craft_ui::runtime::pointer::frame(ui.ctx()).time;
         self.refresh_gcode_preview(now);
         if self.gcode_preview_cache.is_pending() {
             ui.ctx()

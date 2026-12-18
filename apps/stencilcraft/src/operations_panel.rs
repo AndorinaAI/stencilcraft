@@ -257,7 +257,7 @@ impl StencilApp {
         target: u64,
     ) {
         // Shift (or the platform copy key) adds without removing from the source.
-        let shift = ui.input(|i| i.modifiers.shift);
+        let shift = craft_ui::runtime::pointer::mods(ui.ctx()).shift;
         let copy = matches!(op, craft_behavior::DropOperation::Copy) || shift;
         let members: Vec<(u64, u64)> = match drag.grabbed {
             Some(grabbed) if shift => vec![grabbed],
@@ -352,9 +352,16 @@ impl StencilApp {
     /// then (`arrange_owns_bracket_keys`).
     fn move_selected_operation(&mut self, ui: &egui::Ui) {
         if let Some(OpKey::Op(id)) = self.op_selection.lead {
-            let up = ui.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::OpenBracket));
-            let down =
-                ui.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::CloseBracket));
+            let up = crate::framework::take_shortcut(
+                ui.ctx(),
+                craft_keymap::Mods::CTRL,
+                craft_keymap::Key::OpenBracket,
+            );
+            let down = crate::framework::take_shortcut(
+                ui.ctx(),
+                craft_keymap::Mods::CTRL,
+                craft_keymap::Key::CloseBracket,
+            );
             let Some(index) = self.operation_index(id) else {
                 return;
             };
@@ -526,8 +533,12 @@ impl StencilApp {
             self.operation_context_menu(ui, index, &out.response, list.hits);
         }
         // F2 renames the selected operation, as the Rename menu item does.
-        let f2 = ui.memory(|memory| memory.focused().is_none())
-            && ui.input(|input| input.key_pressed(egui::Key::F2));
+        let f2 = !craft_ui::runtime::focus::has_any(ui.ctx())
+            && crate::framework::take_shortcut(
+                ui.ctx(),
+                craft_keymap::Mods::NONE,
+                craft_keymap::Key::F2,
+            );
         if f2 && let Some(OpKey::Op(id)) = selection.items.first().copied() {
             *list.hits.rename_f2.borrow_mut() = Some((id, out.response.clone()));
         }
@@ -827,9 +838,9 @@ fn new_operation_footer(ui: &mut egui::Ui, bulk: &mut Option<BulkKind>, add_to_c
         if IconButton::new(IconId::new("link_layers"))
             .label("Add selected to current operation")
             .size(ControlSize::Sm)
+            .tooltip("Add the selected shapes to the current operation")
             .show(ui)
             .response
-            .on_hover_text("Add the selected shapes to the current operation")
             .clicked()
         {
             *add_to_current = true;
