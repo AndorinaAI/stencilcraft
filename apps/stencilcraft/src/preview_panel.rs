@@ -160,8 +160,7 @@ impl StencilApp {
         let now = craft_ui::runtime::pointer::frame(ui.ctx()).time;
         self.refresh_gcode_preview(now);
         if self.gcode_preview_cache.is_pending() {
-            ui.ctx()
-                .request_repaint_after(std::time::Duration::from_millis(150));
+            craft_ui::runtime::frame::request_repaint_after(ui.ctx(), 0.150);
         }
         let mut dim = f64::from(self.prefs.gcode_preview_dim);
         let label = i18n::t("Canvas dim");

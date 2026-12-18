@@ -2473,8 +2473,8 @@ impl StencilApp {
             }
         }
         if let Some(port) = self.control_port {
-            let ctx = cc.egui_ctx.clone();
-            self.control_jobs = control::serve(port, move || ctx.request_repaint());
+            let wake = framework::root_wake(&cc.egui_ctx);
+            self.control_jobs = control::serve(port, move || wake.wake());
             if self.control_jobs.is_some() {
                 control_access::install(&cc.egui_ctx);
             }
@@ -3103,7 +3103,8 @@ impl StencilApp {
         let (cut, copy, paste) = framework::clipboard_commands(ctx);
         if (cut || copy) && !self.selected_shapes.is_empty() {
             if let Some(svg) = self.selection_svg() {
-                ctx.copy_text(svg);
+                use craft_ui::runtime::commands::{ClipItem, ClipboardHandle};
+                ClipboardHandle::of(ctx).put(&[ClipItem::Text(svg.into())]);
             }
             if cut {
                 self.clipboard_cut();
@@ -4030,7 +4031,8 @@ impl StencilApp {
     /// operation selected in the Operations list, and that reorder wins; arrange also
     /// leaves the chord alone when no shape is selected, so nothing swallows it.
     fn arrange_owns_bracket_keys(&self, ctx: &egui::Context) -> bool {
-        let operation_wins = !ctx.os().is_mac() && self.operation_reorder_selected();
+        let operation_wins = craft_keymap::egui::platform(ctx) != craft_keymap::Platform::Mac
+            && self.operation_reorder_selected();
         !operation_wins && !self.selected_shapes.is_empty()
     }
 
@@ -5765,7 +5767,6 @@ impl StencilApp {
             && Button::new("Add to operation")
                 .size(ControlSize::Sm)
                 .show(ui)
-                .response
                 .clicked()
         {
             self.assign_dialog = true;
@@ -6079,10 +6080,10 @@ impl StencilApp {
     fn start_hardware(
         &mut self,
         command: stencilcraft_engine::HardwareCommand,
-        ctx: egui::Context,
+        wake: craft_host::Wake,
     ) {
         let doc = self.engine.doc.clone();
-        self.start_hardware_on(doc, command, ctx);
+        self.start_hardware_on(doc, command, wake);
     }
 
     /// Run cut jobs one after another in the background (a by-colour send has one per row).
@@ -6092,7 +6093,7 @@ impl StencilApp {
             stencilcraft_doc::Document,
             stencilcraft_engine::HardwareCommand,
         )>,
-        ctx: egui::Context,
+        wake: craft_host::Wake,
     ) {
         if self.send.busy || jobs.is_empty() {
             return;
@@ -6136,7 +6137,7 @@ impl StencilApp {
                 if let Ok(mut slot) = result.lock() {
                     *slot = Some(outcome);
                 }
-                ctx.request_repaint();
+                wake.wake();
             });
         if let Err(error) = spawned {
             self.send.busy = false;
@@ -6149,7 +6150,7 @@ impl StencilApp {
         &mut self,
         doc: stencilcraft_doc::Document,
         command: stencilcraft_engine::HardwareCommand,
-        ctx: egui::Context,
+        wake: craft_host::Wake,
     ) {
         if self.send.busy {
             return;
@@ -6171,7 +6172,7 @@ impl StencilApp {
                 if let Ok(mut slot) = result.lock() {
                     *slot = Some(outcome);
                 }
-                ctx.request_repaint();
+                wake.wake();
             });
         if let Err(error) = spawned {
             self.send.busy = false;
@@ -6420,7 +6421,7 @@ impl StencilApp {
                 .show(ui)
                 .clicked()
             {
-                self.start_hardware(command, ui.ctx().clone());
+                self.start_hardware(command, crate::framework::root_wake(ui.ctx()));
             }
             let devices: Vec<Entry<String>> = self
                 .send
@@ -6457,7 +6458,7 @@ impl StencilApp {
                 let command = stencilcraft_engine::HardwareCommand::Status {
                     location: self.send.device.clone(),
                 };
-                self.start_hardware(command, ui.ctx().clone());
+                self.start_hardware(command, crate::framework::root_wake(ui.ctx()));
             }
             if let Some((_, model, _)) = self.send.devices.iter().find(|d| d.0 == self.send.device)
                 && let Some(model) = machine_catalog::caps(model)
@@ -6697,7 +6698,7 @@ impl StencilApp {
                     .clicked()
                 {
                     let jobs = self.send_jobs(send);
-                    self.start_hardware_jobs(jobs, ui.ctx().clone());
+                    self.start_hardware_jobs(jobs, crate::framework::root_wake(ui.ctx()));
                 }
             }
         }
@@ -6948,8 +6949,7 @@ impl StencilApp {
                 let now = gesture.pointer.time;
                 self.refresh_gcode_preview(now);
                 if self.gcode_preview_cache.is_pending() {
-                    ui.ctx()
-                        .request_repaint_after(std::time::Duration::from_millis(150));
+                    craft_ui::runtime::frame::request_repaint_after(ui.ctx(), 0.150);
                 }
             }
             self.sync_image_textures(ui.ctx());
@@ -7119,7 +7119,7 @@ impl StencilApp {
                     .show_at(ui, clip);
             if let Some(scrolled) = bars.view.value() {
                 self.view.from_canvas_view(scrolled);
-                ui.ctx().request_repaint();
+                craft_ui::runtime::frame::request_repaint(ui.ctx());
             }
             let mut guides_claimed = bars.over;
 
@@ -7475,7 +7475,7 @@ impl StencilApp {
                 && !mods.alt
             {
                 self.apply_arrow_step(f64::from(dir.x), f64::from(dir.y), mods.shift);
-                ui.ctx().request_repaint();
+                craft_ui::runtime::frame::request_repaint(ui.ctx());
             }
             Some((response, gesture, overlay_claimed))
         });
@@ -7526,7 +7526,7 @@ impl StencilApp {
                     &[draft.preview(cursor, constrain)],
                     stencilcraft_ui_egui::Palette::for_theme(self.theme).kerf_line,
                 );
-                ui.ctx().request_repaint();
+                craft_ui::runtime::frame::request_repaint(ui.ctx());
             }
         }
 
@@ -7558,7 +7558,7 @@ impl StencilApp {
                 let mut paths = vec![guides];
                 paths.extend(draft.path());
                 stencilcraft_ui_egui::paint_preview_paths(&painter, &view, &paths, preview_colour);
-                ui.ctx().request_repaint();
+                craft_ui::runtime::frame::request_repaint(ui.ctx());
                 if !overlay_claimed && gesture.click.is_some() {
                     self.commit_arc_draft();
                 }
@@ -7597,7 +7597,7 @@ impl StencilApp {
                         (self.shape_drag_start.take(), self.shape_drag_current.take())
                 {
                     self.arc_draft = arc_draw::ArcDraft::new(centre, start);
-                    ui.ctx().request_repaint();
+                    craft_ui::runtime::frame::request_repaint(ui.ctx());
                 }
             }
         }
@@ -7641,7 +7641,7 @@ impl StencilApp {
                 if self.prefs.select_after_freehand {
                     self.active_tool = ActiveTool::Select;
                 }
-                ui.ctx().request_repaint();
+                craft_ui::runtime::frame::request_repaint(ui.ctx());
             }
         } else if self.active_tool != ActiveTool::Eraser {
             self.freehand_stroke = None;
@@ -7707,7 +7707,7 @@ impl StencilApp {
                 if self.prefs.select_after_knife {
                     self.active_tool = ActiveTool::Select;
                 }
-                ui.ctx().request_repaint();
+                craft_ui::runtime::frame::request_repaint(ui.ctx());
             }
         }
 
@@ -7750,7 +7750,7 @@ impl StencilApp {
                     size,
                     brush,
                 ));
-                ui.ctx().request_repaint();
+                craft_ui::runtime::frame::request_repaint(ui.ctx());
             }
             stencilcraft_ui_egui::paint_preview_paths(
                 &painter,
@@ -7768,7 +7768,7 @@ impl StencilApp {
                 if self.prefs.select_after_eraser {
                     self.active_tool = ActiveTool::Select;
                 }
-                ui.ctx().request_repaint();
+                craft_ui::runtime::frame::request_repaint(ui.ctx());
             }
         }
 
@@ -7843,7 +7843,7 @@ impl StencilApp {
                     (self.shape_drag_start.take(), self.shape_drag_current.take())
             {
                 self.commit_dragged_shape(start, end, mods);
-                ui.ctx().request_repaint();
+                craft_ui::runtime::frame::request_repaint(ui.ctx());
             }
         }
 
@@ -7866,7 +7866,11 @@ impl StencilApp {
             if pointer_delta != egui::Vec2::ZERO {
                 self.view.pan_mm -= pointer_delta / self.view.zoom;
             }
-            ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+            craft_ui::runtime::cursor::request(
+                ui.ctx(),
+                craft_behavior::CursorIcon::Grabbing.into(),
+                craft_behavior::CursorPriority::Drag,
+            );
         } else if !overlay_claimed
             && !self.active_tool.is_shape_creator()
             && self.active_tool.click_kind().is_none()
@@ -8439,7 +8443,7 @@ fn request_screenshot(ctx: &egui::Context, path: String, job: control::Job) {
         let _ = job.reply.send(reply.to_string());
     });
     ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(callback));
-    ctx.request_repaint();
+    craft_ui::runtime::frame::request_repaint(ctx);
 }
 
 impl StencilApp {
@@ -8593,7 +8597,7 @@ impl eframe::App for StencilApp {
             menu.sync(self, ui.ctx());
             self.native_menu = Some(menu);
         }
-        ui.ctx().request_repaint();
+        craft_ui::runtime::frame::request_repaint(ui.ctx());
     }
 }
 
@@ -9257,6 +9261,21 @@ mod tests {
         assert!((end.x - start.x).abs() < 0.01 && (end.y - start.y).abs() < 0.01);
     }
 
+    fn shortcut_control(ui: &mut egui::Ui, text: Option<&mut String>) -> egui::Id {
+        use craft_ui::contract::{Bind, Show as _};
+        if let Some(text) = text {
+            craft_ui::text::TextField::new("Name", Bind::bound(text))
+                .show(ui)
+                .response
+                .id
+        } else {
+            craft_ui::buttons::Button::new("Control")
+                .show(ui)
+                .response
+                .id
+        }
+    }
+
     #[test]
     fn canvas_view_shortcuts_are_ignored_while_text_input_is_wanted() {
         let ctx = egui::Context::default();
@@ -9264,7 +9283,9 @@ mod tests {
         let mut app = StencilApp::new(None);
         let mut text = String::new();
         let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-            ui.text_edit_singleline(&mut text).request_focus();
+            use craft_ui::runtime::focus::{self, FocusTarget};
+            let id = shortcut_control(ui, Some(&mut text));
+            focus::request(ui.ctx(), FocusTarget::Id(id));
         });
         output.textures_delta.clear();
         let mut output = ctx.run_ui(
@@ -9279,8 +9300,8 @@ mod tests {
                 ..Default::default()
             },
             |ui| {
-                let response = ui.text_edit_singleline(&mut text);
-                assert!(response.has_focus());
+                let id = shortcut_control(ui, Some(&mut text));
+                assert!(craft_ui::runtime::focus::is_focused(ui.ctx(), id));
                 app.handle_keyboard_shortcuts(ui.ctx());
             },
         );
@@ -10957,11 +10978,9 @@ mod tests {
             app.set_selection([1]);
             let mut text = String::from("abc");
             let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-                if text_focus {
-                    ui.text_edit_singleline(&mut text).request_focus();
-                } else {
-                    ui.button("Control").request_focus();
-                }
+                use craft_ui::runtime::focus::{self, FocusTarget};
+                let id = shortcut_control(ui, text_focus.then_some(&mut text));
+                focus::request(ui.ctx(), FocusTarget::Id(id));
             });
             output.textures_delta.clear();
             let mut output = ctx.run_ui(
@@ -10977,11 +10996,8 @@ mod tests {
                 },
                 |ui| {
                     app.handle_keyboard_shortcuts(ui.ctx());
-                    if text_focus {
-                        ui.text_edit_singleline(&mut text);
-                    } else {
-                        let _ = ui.button("Control");
-                    }
+                    let id = shortcut_control(ui, text_focus.then_some(&mut text));
+                    assert!(craft_ui::runtime::focus::is_focused(ui.ctx(), id));
                 },
             );
             output.textures_delta.clear();

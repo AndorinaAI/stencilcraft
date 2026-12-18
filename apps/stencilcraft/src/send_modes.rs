@@ -384,7 +384,7 @@ impl StencilApp {
                 if self.cutter_chosen() {
                     let jobs = self.for_all_cutters(self.queue_jobs());
                     self.send.queue.clear();
-                    self.start_hardware_jobs(jobs, ui.ctx().clone());
+                    self.start_hardware_jobs(jobs, crate::framework::root_wake(ui.ctx()));
                 } else {
                     self.status = "choose a cutter in the Send tab first".to_string();
                 }

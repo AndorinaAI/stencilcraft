@@ -3,6 +3,8 @@ use crate::bulk::{BulkKind, SimilarBy};
 use crate::operations;
 use crate::rows::{GeoKey, Highlight};
 use crate::ui_e2e;
+use craft_ui::contract::{Scroll, ShowContainer as _};
+use craft_ui::layout_components::{Row, Stack};
 use eframe::egui;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
@@ -30,17 +32,18 @@ pub(crate) fn boot() -> App {
         })
         .build_ui_state(
             |ui, app: &mut StencilApp| {
-                egui::ScrollArea::vertical().show(ui, |ui| {
-                    // The split panels each fill the space they are given, so the
-                    // harness caps Geometry to keep Operations reachable below it.
-                    ui.allocate_ui_with_layout(
-                        egui::vec2(ui.available_width(), 360.0),
-                        egui::Layout::top_down(egui::Align::Min),
-                        |ui| app.geometry_panel(ui),
-                    );
-                    app.operations_panel(ui);
-                    app.operation_overlays(ui);
-                });
+                Stack::new()
+                    .fill()
+                    .scroll(Scroll::vertical())
+                    .show(ui, |ui, _| {
+                        // The split panels each fill the space they are given, so the
+                        // harness caps Geometry to keep Operations reachable below it.
+                        Stack::new()
+                            .room_height(360.0)
+                            .show(ui, |ui, _| app.geometry_panel(ui));
+                        app.operations_panel(ui);
+                        app.operation_overlays(ui);
+                    });
             },
             app,
         );
@@ -60,7 +63,10 @@ pub(crate) fn boot_inspector() -> App {
         })
         .build_ui_state(
             |ui, app: &mut StencilApp| {
-                egui::ScrollArea::vertical().show(ui, |ui| app.inspector_panel(ui));
+                Stack::new()
+                    .fill()
+                    .scroll(Scroll::vertical())
+                    .show(ui, |ui, _| app.inspector_panel(ui));
             },
             app,
         );
@@ -81,15 +87,21 @@ pub(crate) fn boot_workspace() -> App {
         })
         .build_ui_state(
             |ui, app: &mut StencilApp| {
-                ui.horizontal_top(|ui| {
-                    ui.allocate_ui(egui::vec2(360.0, ui.available_height()), |ui| {
-                        ui.allocate_ui(egui::vec2(360.0, 360.0), |ui| {
-                            egui::ScrollArea::vertical().show(ui, |ui| app.geometry_panel(ui));
-                        });
-                        egui::ScrollArea::vertical().show(ui, |ui| app.operations_panel(ui));
+                Row::new().fill().show(ui, |ui, _| {
+                    Stack::new().fill().show(ui, |ui, _| {
+                        Stack::new()
+                            .room_height(360.0)
+                            .scroll(Scroll::vertical())
+                            .show(ui, |ui, _| app.geometry_panel(ui));
+                        Stack::new()
+                            .fill()
+                            .scroll(Scroll::vertical())
+                            .show(ui, |ui, _| app.operations_panel(ui));
                     });
-                    ui.separator();
-                    egui::ScrollArea::vertical().show(ui, |ui| app.inspector_panel(ui));
+                    Stack::new()
+                        .fill()
+                        .scroll(Scroll::vertical())
+                        .show(ui, |ui, _| app.inspector_panel(ui));
                 });
                 app.operation_overlays(ui);
             },
@@ -111,7 +123,10 @@ pub(crate) fn boot_profiles() -> App {
         })
         .build_ui_state(
             |ui, app: &mut StencilApp| {
-                egui::ScrollArea::vertical().show(ui, |ui| app.profiles_panel(ui));
+                Stack::new()
+                    .fill()
+                    .scroll(Scroll::vertical())
+                    .show(ui, |ui, _| app.profiles_panel(ui));
                 app.operation_overlays(ui);
             },
             app,
@@ -133,15 +148,16 @@ pub(crate) fn boot_ops_profiles() -> App {
         })
         .build_ui_state(
             |ui, app: &mut StencilApp| {
-                egui::ScrollArea::vertical().show(ui, |ui| {
-                    ui.allocate_ui_with_layout(
-                        egui::vec2(ui.available_width(), 600.0),
-                        egui::Layout::top_down(egui::Align::Min),
-                        |ui| app.operations_panel(ui),
-                    );
-                    app.profiles_panel(ui);
-                    app.operation_overlays(ui);
-                });
+                Stack::new()
+                    .fill()
+                    .scroll(Scroll::vertical())
+                    .show(ui, |ui, _| {
+                        Stack::new()
+                            .room_height(600.0)
+                            .show(ui, |ui, _| app.operations_panel(ui));
+                        app.profiles_panel(ui);
+                        app.operation_overlays(ui);
+                    });
             },
             app,
         );
@@ -817,6 +833,25 @@ fn boot_starter() -> egui_kittest::Harness<'static, StencilApp> {
         .build_eframe(|_cc| StencilApp::new(Some(path)));
     h.run_steps(8);
     h
+}
+
+#[test]
+fn text_tool_requests_a_text_cursor_only_over_the_canvas() {
+    let mut h = boot_starter();
+    h.state_mut().active_tool = crate::ActiveTool::Text;
+    h.event(egui::Event::PointerMoved(egui::pos2(450.0, 350.0)));
+    h.run_steps(3);
+    assert_eq!(
+        h.output().platform_output.cursor_icon,
+        egui::CursorIcon::Text
+    );
+
+    h.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0)));
+    h.run_steps(3);
+    assert_ne!(
+        h.output().platform_output.cursor_icon,
+        egui::CursorIcon::Text
+    );
 }
 
 #[test]

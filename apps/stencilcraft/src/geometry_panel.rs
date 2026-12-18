@@ -233,7 +233,6 @@ impl StencilApp {
                             .label("Ungroup selected")
                             .enabled(!selected_keys.is_empty())
                             .show(ui)
-                            .response
                             .clicked()
                         {
                             pass.ungroup = true;
@@ -242,7 +241,6 @@ impl StencilApp {
                             .label("Group selection")
                             .enabled(!selected_keys.is_empty())
                             .show(ui)
-                            .response
                             .clicked()
                         {
                             pass.make_group = true;
@@ -250,7 +248,6 @@ impl StencilApp {
                         if IconButton::new(IconId::new("plus"))
                             .label("Add shape")
                             .show(ui)
-                            .response
                             .clicked()
                         {
                             pass.assign = true;
@@ -354,7 +351,7 @@ impl StencilApp {
                     .size(ControlSize::Sm)
                     .tint(tint),
                 move |out| {
-                    if out.response.clicked() {
+                    if out.clicked() {
                         *hit.borrow_mut() = Some((id, TagTarget::Operation(op_id), out.response));
                     }
                 },
@@ -367,7 +364,7 @@ impl StencilApp {
                     .label(format!("More operations for {label}"))
                     .size(ControlSize::Sm),
                 move |out| {
-                    if out.response.clicked() {
+                    if out.clicked() {
                         *hit.borrow_mut() = Some((id, TagTarget::Overflow, out.response));
                     }
                 },
