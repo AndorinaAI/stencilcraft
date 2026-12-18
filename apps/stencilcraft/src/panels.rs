@@ -25,6 +25,17 @@ use stencilcraft_kerf::JoinStyle;
 
 use crate::{AlignCommand, StencilApp, align_command};
 
+/// A read-only data colour, without a focusable colour picker.
+pub(crate) fn colour_sample(ui: &mut egui::Ui, colour: egui::Color32) {
+    let face = craft_ui::choice::SwatchFace::new(craft_theme::Srgba::from(colour));
+    craft_ui::display::Picture::painter(
+        stencilcraft_raster::hex([colour.r(), colour.g(), colour.b()]),
+        craft_ui::list::ThumbAspect::SQUARE,
+        move |cx, rect| face.paint(cx, rect),
+    )
+    .show(ui);
+}
+
 /// A side as the user sees it on the canvas. The canvas draws document y downwards while the
 /// engine's sides are y-up (`above` = larger y), so screen Above is the engine's `below`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

@@ -1,4 +1,9 @@
 //! Contributor profiles from this application's bundled suite snapshot.
+use craft_theme::TypeRole;
+use craft_ui::buttons::Link;
+use craft_ui::contract::{Scroll, Show as _, ShowContainer as _};
+use craft_ui::display::Text;
+use craft_ui::layout_components::Stack;
 use eframe::egui;
 use serde::Deserialize;
 use std::sync::LazyLock;
@@ -18,23 +23,23 @@ static SNAPSHOT: LazyLock<Result<Snapshot, serde_json::Error>> =
 
 pub(crate) fn show(ui: &mut egui::Ui, unavailable: &str) {
     let Ok(snapshot) = &*SNAPSHOT else {
-        ui.label(unavailable);
+        Text::new(unavailable.to_owned()).show(ui);
         return;
     };
-    egui::ScrollArea::vertical()
-        .max_height(ui.spacing().interact_size.y * 8.0)
-        .show(ui, |ui| {
+    Stack::new()
+        .scroll(Scroll::vertical())
+        .room_height(ui.spacing().interact_size.y * 8.0)
+        .show(ui, |ui, _| {
             for account in &snapshot.contributors {
-                ui.hyperlink_to(
-                    format!("@{}", account.login),
-                    format!("https://github.com/{}", account.login),
-                );
+                Link::new(format!("@{}", account.login))
+                    .url(format!("https://github.com/{}", account.login))
+                    .show(ui);
             }
         });
 }
 
 pub(crate) fn about(parent: &mut egui::Ui, open: &mut bool) {
-    use craft_ui::contract::{Bind, Props as _, ShowContainer as _};
+    use craft_ui::contract::{Bind, Props as _};
     use craft_ui::dialog::Dialog;
     use craft_ui::sections::{DialogRole, FooterButton};
     if !*open {
@@ -48,9 +53,11 @@ pub(crate) fn about(parent: &mut egui::Ui, open: &mut bool) {
             DialogRole::Cancel,
         )])
         .show(parent, |ui, _| {
-            ui.heading("StencilCraft");
-            ui.label(crate::build_flavor::VERSION);
-            ui.heading(crate::i18n::t("Contributors"));
+            Text::new("StencilCraft").role(TypeRole::Title).show(ui);
+            Text::new(crate::build_flavor::VERSION).show(ui);
+            Text::new(crate::i18n::t("Contributors"))
+                .role(TypeRole::Heading)
+                .show(ui);
             show(ui, &crate::i18n::t("Contributor credits unavailable"));
         });
     if shown.output.closed.is_some() || shown.output.picked.is_some() {

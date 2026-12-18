@@ -2,9 +2,10 @@
 //! whose labels match the Operations row, and the overlay paths the canvas paints.
 
 use craft_theme::TypeRole;
-use craft_ui::contract::{Show as _, ShowContainer as _};
+use craft_ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
 use craft_ui::display::Text;
 use craft_ui::layout_components::Row;
+use craft_ui::value_drag::Slider;
 use eframe::egui;
 use stencilcraft_doc::{Document, Operation};
 use stencilcraft_gcode::preview::{Preview, PreviewStatus};
@@ -162,13 +163,18 @@ impl StencilApp {
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_millis(150));
         }
-        let mut dim = self.prefs.gcode_preview_dim;
-        let response = ui.add(egui::Slider::new(&mut dim, 0.0..=0.7).text(i18n::t("Canvas dim")));
-        if response.changed() {
-            self.prefs.gcode_preview_dim = dim;
-        }
-        if response.drag_stopped() || (response.changed() && !response.dragged()) {
-            self.save_prefs();
+        let mut dim = f64::from(self.prefs.gcode_preview_dim);
+        let label = i18n::t("Canvas dim");
+        Text::new(label.clone()).role(TypeRole::Label).show(ui);
+        let edit = Slider::new(Bind::given(dim), 0.0..=0.7)
+            .label(label)
+            .step(0.01)
+            .show(ui);
+        if crate::apply_edit(&mut dim, &mut self.preview_dim_before, &edit.events) {
+            self.prefs.gcode_preview_dim = dim as f32;
+            if self.preview_dim_before.is_none() {
+                self.save_prefs();
+            }
         }
         match self.gcode_preview_cache.state() {
             GcodePreviewState::Pending => {
@@ -255,8 +261,7 @@ impl StencilApp {
 
 fn draw_legend_row(ui: &mut egui::Ui, row: &GcodeLegendRow) {
     Row::new().show(ui, |ui, _| {
-        let (rect, _) = ui.allocate_exact_size(egui::vec2(12.0, 12.0), egui::Sense::hover());
-        ui.painter().rect_filled(rect, 2.0, row.colour);
+        crate::panels::colour_sample(ui, row.colour);
         let _ = Text::new(format!("{} · {}", row.name, row.label))
             .role(TypeRole::Label)
             .show(ui);

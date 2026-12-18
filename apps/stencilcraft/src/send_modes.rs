@@ -229,40 +229,42 @@ impl StencilApp {
         if !matches!(self.send.order.as_str(), "roller" | "speed" | "none") {
             self.send.order = "roller".to_string();
         }
-        ui.scope(|ui| {
-            Row::new().show(ui, |ui, _| {
-                let _ = Text::new("Cut order").role(TypeRole::Label).show(ui);
-                let _ = Select::new(
-                    "Cut order",
-                    Bind::bound(&mut self.send.order),
-                    &order_entries,
-                )
-                .id_salt("send-order")
-                .show(ui);
+        craft_ui::layout_components::Stack::new()
+            .fill_width()
+            .show(ui, |ui, _| {
+                Row::new().show(ui, |ui, _| {
+                    let _ = Text::new("Cut order").role(TypeRole::Label).show(ui);
+                    let _ = Select::new(
+                        "Cut order",
+                        Bind::bound(&mut self.send.order),
+                        &order_entries,
+                    )
+                    .id_salt("send-order")
+                    .show(ui);
+                });
+                let _ = Checkbox::new(Bind::bound(&mut self.send.interior_first))
+                    .label("Cut inner contours first")
+                    .id_salt("send-interior-first")
+                    .show(ui);
+                Row::new().show(ui, |ui, _| {
+                    let _ = Text::new("Overcut").role(TypeRole::Label).show(ui);
+                    crate::panels::length_drag(
+                        ui,
+                        "send-overcut",
+                        "Overcut",
+                        &mut self.send.overcut_mm,
+                        0.0..=10.0,
+                    );
+                });
+                let _ = Checkbox::new(Bind::bound(&mut self.send.weld))
+                    .label("Weld overlapping shapes when cutting")
+                    .id_salt("send-weld")
+                    .show(ui);
+                let _ = Checkbox::new(Bind::bound(&mut self.send.track_enhancing))
+                    .label("Track enhancing")
+                    .id_salt("send-track-enhancing")
+                    .show(ui);
             });
-            let _ = Checkbox::new(Bind::bound(&mut self.send.interior_first))
-                .label("Cut inner contours first")
-                .id_salt("send-interior-first")
-                .show(ui);
-            Row::new().show(ui, |ui, _| {
-                let _ = Text::new("Overcut").role(TypeRole::Label).show(ui);
-                crate::panels::length_drag(
-                    ui,
-                    "send-overcut",
-                    "Overcut",
-                    &mut self.send.overcut_mm,
-                    0.0..=10.0,
-                );
-            });
-            let _ = Checkbox::new(Bind::bound(&mut self.send.weld))
-                .label("Weld overlapping shapes when cutting")
-                .id_salt("send-weld")
-                .show(ui);
-            let _ = Checkbox::new(Bind::bound(&mut self.send.track_enhancing))
-                .label("Track enhancing")
-                .id_salt("send-track-enhancing")
-                .show(ui);
-        });
     }
 
     /// Add the design as it is now to the queue, `times` copies in a row.

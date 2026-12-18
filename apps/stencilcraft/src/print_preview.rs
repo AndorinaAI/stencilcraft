@@ -76,6 +76,8 @@ impl StencilApp {
         let mut open = true;
         let shown = Dialog::new("Print Preview")
             .id_salt("print-preview")
+            .resizable(true)
+            .overlay(|overlay| overlay.size(egui::vec2(580.0, 680.0)))
             .opened(Bind::bound(&mut open))
             .buttons([
                 FooterButton::new("Print", DialogRole::Accept),
@@ -83,35 +85,42 @@ impl StencilApp {
             ])
             .show(ui, |ui, _| {
                 let size = texture.size_vec2();
-                let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
-                let painter = ui.painter_at(rect);
-                painter.rect_filled(rect, 0.0, egui::Color32::WHITE);
-                painter.image(
-                    texture.id(),
-                    rect,
-                    egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-                    egui::Color32::WHITE,
-                );
-                // The marks, in page millimetres scaled to the picture.
-                if let Some(rects) = &marks {
-                    let (sx, sy) = (
-                        rect.width() / page_mm.0 as f32,
-                        rect.height() / page_mm.1 as f32,
-                    );
-                    for [x, y, w, h] in rects {
-                        let mark = egui::Rect::from_min_size(
-                            rect.min + egui::vec2(*x as f32 * sx, *y as f32 * sy),
-                            egui::vec2(*w as f32 * sx, *h as f32 * sy),
+                craft_ui::display::Picture::painter(
+                    crate::i18n::t("Print Preview"),
+                    craft_ui::list::ThumbAspect::from_ratio(size.x / size.y),
+                    |cx, rect| {
+                        let painter = &cx.painter;
+                        painter.rect_filled(rect, 0.0, egui::Color32::WHITE);
+                        painter.image(
+                            texture.id(),
+                            rect,
+                            egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                            egui::Color32::WHITE,
                         );
-                        painter.rect_filled(mark, 0.0, egui::Color32::BLACK);
-                    }
-                }
-                painter.rect_stroke(
-                    rect,
-                    0.0,
-                    egui::Stroke::new(1.0, egui::Color32::GRAY),
-                    egui::StrokeKind::Outside,
-                );
+                        // The marks, in page millimetres scaled to the picture.
+                        if let Some(rects) = &marks {
+                            let (sx, sy) = (
+                                rect.width() / page_mm.0 as f32,
+                                rect.height() / page_mm.1 as f32,
+                            );
+                            for [x, y, w, h] in rects {
+                                let mark = egui::Rect::from_min_size(
+                                    rect.min + egui::vec2(*x as f32 * sx, *y as f32 * sy),
+                                    egui::vec2(*w as f32 * sx, *h as f32 * sy),
+                                );
+                                painter.rect_filled(mark, 0.0, egui::Color32::BLACK);
+                            }
+                        }
+                        painter.rect_stroke(
+                            rect,
+                            0.0,
+                            egui::Stroke::new(1.0, egui::Color32::GRAY),
+                            egui::StrokeKind::Inside,
+                        );
+                    },
+                )
+                .extent(craft_ui::display::PictureSize::FitCentred)
+                .show(ui);
                 let _ = craft_ui::display::Text::new(format!(
                     "{} dpi · print at 100 % (no fit to page)",
                     self.prefs.print_dpi

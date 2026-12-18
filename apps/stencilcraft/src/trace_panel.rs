@@ -779,16 +779,8 @@ impl StencilApp {
                         });
                         for (i, (colour, traced)) in draft.palette.iter_mut().enumerate() {
                             Row::new().show(ui, |ui, _| {
-                                let (rect, _) = ui.allocate_exact_size(
-                                    egui::vec2(16.0, 16.0),
-                                    egui::Sense::hover(),
-                                );
                                 let [r, g, b] = *colour;
-                                ui.painter().rect_filled(
-                                    rect,
-                                    2.0,
-                                    egui::Color32::from_rgb(r, g, b),
-                                );
+                                crate::panels::colour_sample(ui, egui::Color32::from_rgb(r, g, b));
                                 let label =
                                     format!("{} {}", i + 1, stencilcraft_raster::hex(*colour));
                                 let _ = Checkbox::new(Bind::bound(traced))

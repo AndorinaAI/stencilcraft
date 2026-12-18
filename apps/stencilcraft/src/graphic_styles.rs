@@ -130,9 +130,7 @@ impl StencilApp {
                             .or(s.line_color.as_deref())
                             .and_then(stencilcraft_ui_egui::parse_hex_colour)
                         {
-                            let (rect, _) = ui
-                                .allocate_exact_size(egui::vec2(14.0, 14.0), egui::Sense::hover());
-                            ui.painter().rect_filled(rect, 2.0, c);
+                            crate::panels::colour_sample(ui, c);
                         }
                         let _ = Text::new(format!(
                             "{} ({})",
