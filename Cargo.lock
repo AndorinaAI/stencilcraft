@@ -1686,7 +1686,6 @@ dependencies = [
 [[package]]
 name = "craft-stencilcraft-document"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=351401b89f3a58c33535abc50f73f15c8c8181d6#351401b89f3a58c33535abc50f73f15c8c8181d6"
 dependencies = [
  "craft-atomic",
  "craft-stencilcraft-format",
@@ -6454,6 +6453,8 @@ dependencies = [
  "stencilcraft-dispatch",
  "stencilcraft-doc",
  "stencilcraft-geom",
+ "stencilcraft-raster",
+ "stencilcraft-scan",
  "thiserror 2.0.21",
 ]
 

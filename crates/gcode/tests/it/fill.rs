@@ -1,0 +1,74 @@
+//! Sweep fill end to end through the Phase 3 dispatch.
+
+use super::{doc_with_layers, op};
+use stencilcraft_doc::{OperationKind, Strategy, SweepSettings};
+use stencilcraft_gcode::{GcodeSettings, export_report};
+
+fn square(doc: &mut stencilcraft_doc::Document) -> Result<u64, Box<dyn std::error::Error>> {
+    let mut path = kurbo::BezPath::new();
+    path.move_to((0.0, 0.0));
+    path.line_to((10.0, 0.0));
+    path.line_to((10.0, 10.0));
+    path.line_to((0.0, 10.0));
+    path.close_path();
+    Ok(doc.push_shape(0, path)?.id)
+}
+
+fn fill_op(members: Vec<u64>) -> stencilcraft_doc::Operation {
+    let mut engrave = op(1, "engrave", OperationKind::Engrave, members);
+    engrave.settings.power = 50.0;
+    engrave.settings.speed_mm_per_min = 1000.0;
+    engrave.settings.strategy = Some(Strategy::Fill);
+    engrave.settings.fill = Some(SweepSettings {
+        line_interval_mm: 2.0,
+        angle_deg: 0.0,
+        bidirectional: true,
+        overscan_mm: 1.0,
+        cross_hatch: false,
+        flatten_tolerance_mm: 0.01,
+    });
+    engrave
+}
+
+#[test]
+fn engrave_with_fill_sweeps_the_region() -> Result<(), Box<dyn std::error::Error>> {
+    let mut doc = doc_with_layers();
+    let shape = square(&mut doc)?;
+    doc.operations.push(fill_op(vec![shape]));
+
+    let report = export_report(&doc, &GcodeSettings::default())?;
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+    let feeds = report.text.matches("\nG1 ").count();
+    assert!(
+        feeds > 3,
+        "the region is swept in several lines:\n{}",
+        report.text
+    );
+    assert!(
+        report.text.contains(" S500 "),
+        "the operation power reaches every stroke"
+    );
+    assert!(
+        report.text.contains(" S0 F"),
+        "overscan runs at feed with the laser off"
+    );
+    Ok(())
+}
+
+#[test]
+fn engrave_without_fill_keeps_the_phase_3_outline() -> Result<(), Box<dyn std::error::Error>> {
+    let mut doc = doc_with_layers();
+    let shape = square(&mut doc)?;
+    doc.operations
+        .push(op(1, "engrave", OperationKind::Engrave, vec![shape]));
+
+    let report = export_report(&doc, &GcodeSettings::default())?;
+    assert!(report.warnings.is_empty());
+    assert_eq!(
+        report.text.matches("\nG1 ").count(),
+        4,
+        "the legacy trace still runs:\n{}",
+        report.text
+    );
+    Ok(())
+}

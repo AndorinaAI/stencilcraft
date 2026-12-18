@@ -4,8 +4,10 @@ use kurbo::{BezPath, Point};
 use stencilcraft_doc::{Document, Operation, OperationKind, OperationSettings};
 use stencilcraft_gcode::{GcodeSettings, LaserMode, MAX_PASSES, export, export_report};
 
+mod fill;
 mod hostile;
 mod preview;
+mod raster;
 mod roundtrip;
 
 fn doc_with_layers() -> Document {

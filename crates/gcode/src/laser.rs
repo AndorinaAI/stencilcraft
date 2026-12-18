@@ -16,6 +16,10 @@ use crate::{GcodeError, GcodeSettings, MAX_PASSES, MAX_POWER, Writer};
 pub struct Block<'a> {
     pub operation: &'a Operation,
     pub contour: Vec<Contour>,
+    /// The member shapes' cut paths, for strategies that consume regions rather than outlines.
+    pub paths: Vec<kurbo::BezPath>,
+    /// The member images, in membership order, for the Raster strategy.
+    pub images: Vec<&'a stencilcraft_doc::RasterImage>,
 }
 
 /// One flattened path of a member shape: its points and whether it closes on itself.
@@ -26,15 +30,20 @@ pub struct Contour {
 
 impl<'a> Block<'a> {
     /// Flatten an operation's member shapes into contours, skipping hidden or missing shapes.
-    pub fn from_operation(operation: &'a Operation, doc: &stencilcraft_doc::Document) -> Self {
+    pub fn from_operation(operation: &'a Operation, doc: &'a stencilcraft_doc::Document) -> Self {
         let mut contour = Vec::new();
+        let mut paths = Vec::new();
+        let mut images = Vec::new();
         for id in &operation.members {
+            if let Some(image) = doc.get_image(*id) {
+                images.push(image);
+                continue;
+            }
             let Some(shape) = doc.get_shape(*id).filter(|shape| !shape.hidden) else {
                 continue;
             };
-            for polyline in
-                path_to_polylines(&shape.cut_path(), stencilcraft_geom::DEFAULT_FLATTEN_STEPS)
-            {
+            let path = shape.cut_path().into_owned();
+            for polyline in path_to_polylines(&path, stencilcraft_geom::DEFAULT_FLATTEN_STEPS) {
                 contour.push(Contour {
                     points: polyline
                         .points
@@ -44,8 +53,14 @@ impl<'a> Block<'a> {
                     closed: polyline.closed,
                 });
             }
+            paths.push(path);
         }
-        Self { operation, contour }
+        Self {
+            operation,
+            contour,
+            paths,
+            images,
+        }
     }
 }
 
@@ -148,7 +163,8 @@ impl<'a, 'w> ToolDriver<Process, Strategy, Block<'a>, Sink<'w>> for Laser {
     fn strategy(&self, strategy: Strategy) -> Option<&dyn StrategyEmit<Block<'a>, Sink<'w>>> {
         match strategy {
             Strategy::Line => Some(&Line),
-            Strategy::Fill => Some(&Fill),
+            Strategy::Fill => Some(&crate::sweep_out::Fill),
+            Strategy::Raster => Some(&crate::raster_out::Raster),
             Strategy::KissCut => Some(&KissCut),
             Strategy::DieCut => Some(&DieCut),
             _ => None,
@@ -157,7 +173,7 @@ impl<'a, 'w> ToolDriver<Process, Strategy, Block<'a>, Sink<'w>> for Laser {
 }
 
 /// Write every contour of the block at the sink's power.
-fn trace<'a, 'w>(block: &Block<'a>, sink: &mut Sink<'w>) -> Result<(), DispatchError> {
+pub(crate) fn trace<'a, 'w>(block: &Block<'a>, sink: &mut Sink<'w>) -> Result<(), DispatchError> {
     let power = sink.power;
     for contour in &block.contour {
         sink.writer
@@ -181,6 +197,7 @@ macro_rules! trace_strategy {
     };
 }
 
-// Line (Cut), Fill (Engrave; Phase 6 replaces its body with the sweep), and the three
-// laser-contour strategies all trace the outline today, so their bytes are unchanged.
-trace_strategy!(Line, Fill, KissCut, DieCut);
+// Outline strategies trace exactly as the exporter on main does; Perforate is reported and
+// skipped there, so it is not traced. Fill and Raster have their own bodies in sweep_out and
+// raster_out.
+trace_strategy!(Line, KissCut, DieCut);

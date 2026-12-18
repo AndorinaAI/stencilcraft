@@ -3,6 +3,8 @@
 
 pub mod laser;
 pub mod preview;
+mod raster_out;
+mod sweep_out;
 
 pub use stencilcraft_dispatch::SkipReason;
 use stencilcraft_dispatch::{Outcome, Registry};
@@ -11,7 +13,7 @@ use stencilcraft_doc::{Document, OperationKind, Process, Strategy};
 use laser::Sink;
 
 pub use craft_gcode::{
-    Error as WriterError, LaserMode, MAX_PASSES, MAX_POWER, Settings, Writer, check_power,
+    Error as WriterError, LaserMode, MAX_PASSES, MAX_POWER, ScanMove, Settings, Writer, check_power,
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -132,7 +134,12 @@ pub fn export_report(doc: &Document, settings: &GcodeSettings) -> Result<GcodeRe
                 warnings: &mut warnings,
                 power: settings.power,
             };
-            registry.run(op.kind.process(), op.kind.strategy(), &block, &mut sink)
+            registry.run(
+                op.kind.process(),
+                op.effective_strategy(),
+                &block,
+                &mut sink,
+            )
         };
         match outcome {
             Ok(Outcome::Emitted) => {}
