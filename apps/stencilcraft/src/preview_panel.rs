@@ -166,11 +166,24 @@ impl StencilApp {
         let mut dim = f64::from(self.prefs.gcode_preview_dim);
         let label = i18n::t("Canvas dim");
         Text::new(label.clone()).role(TypeRole::Label).show(ui);
-        let edit = Slider::new(Bind::given(dim), 0.0..=0.7)
-            .label(label)
-            .step(0.01)
-            .show(ui);
-        if crate::apply_edit(&mut dim, &mut self.preview_dim_before, &edit.events) {
+        let mut changed = false;
+        Row::new().wrap(true).show(ui, |ui, _| {
+            let edit = Slider::new(Bind::given(dim), 0.0..=0.7)
+                .label(label.clone())
+                .step(0.01)
+                .show(ui);
+            changed |= crate::apply_edit(&mut dim, &mut self.preview_dim_before, &edit.events);
+            changed |= crate::panels::number_enabled(
+                ui,
+                "preview-dim-value",
+                &label,
+                &mut dim,
+                0.0..=0.7,
+                "{n}",
+                true,
+            );
+        });
+        if changed {
             self.prefs.gcode_preview_dim = dim as f32;
             if self.preview_dim_before.is_none() {
                 self.save_prefs();
@@ -349,6 +362,28 @@ mod tests {
                 },
             ],
         }
+    }
+
+    #[test]
+    fn canvas_dim_accepts_a_precise_value_alongside_the_slider() {
+        use egui::accesskit::Role;
+        use egui_kittest::{Harness, kittest::Queryable as _};
+        let mut h = Harness::builder()
+            .with_size([320.0, 450.0])
+            .with_context_setup(|ctx| crate::framework::install_headless(ctx).unwrap())
+            .build_ui_state(|ui, app| app.gcode_preview_panel(ui), StencilApp::new(None));
+        h.run_steps(6);
+        h.get_by_role_and_label(Role::SpinButton, "Canvas dim")
+            .set_value_accesskit(0.42);
+        h.run_steps(4);
+        assert_eq!(h.state().prefs.gcode_preview_dim, 0.42);
+        let slider = h.get_by_role_and_label(Role::Slider, "Canvas dim");
+        assert!(
+            !slider.rect().intersects(
+                h.get_by_role_and_label(Role::SpinButton, "Canvas dim")
+                    .rect()
+            )
+        );
     }
 
     #[test]
