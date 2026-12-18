@@ -3784,6 +3784,16 @@ impl StencilApp {
     fn point_context_menu(&mut self, ui: &mut egui::Ui) {
         let has_point = !self.path_selection.anchors.is_empty();
         let has_line = has_point || self.path_selection.segment.is_some();
+        // With every row disabled the canvas keeps focus. Route its Escape
+        // to the open menu before it can clear the document selection.
+        use craft_ui::runtime::{focus, overlay};
+        if !has_line
+            && let Some(menu) = focus::running_menu(ui.ctx())
+            && overlay::top(ui.ctx()) == Some(menu)
+            && take_escape(ui.ctx())
+        {
+            overlay::request_close(ui.ctx(), menu, overlay::CloseReason::Escape);
+        }
         let items: [(&str, bool, panels::EditAction); 6] = [
             ("Delete Point", has_point, panels::EditAction::DeleteNodes),
             ("Break Path", has_point, panels::EditAction::Break),
@@ -6862,6 +6872,11 @@ impl StencilApp {
         if self.prefs.show_rulers {
             canvas = canvas.with_rulers(Some(Rulers::new("Rulers", Bind::bound(&mut origin))));
         }
+        // The node overlay and the canvas share a single context menu for this pass.
+        let point_tool = matches!(
+            self.active_tool,
+            ActiveTool::DirectSelect | ActiveTool::ConvertPoint
+        );
         let shown = canvas.show_at(ui, full_rect, |ui, body| {
             // The measuring run has no tool pass: the app's canvas runs once, in the real run.
             let pass = tool_pass(&body.env)?;
@@ -6873,10 +6888,7 @@ impl StencilApp {
             let press_or_hover = origin
                 .filter(|_| !pointer.buttons.is_empty())
                 .or(pointer.pos);
-            let over_node_part = matches!(
-                self.active_tool,
-                ActiveTool::DirectSelect | ActiveTool::ConvertPoint
-            ) && {
+            let over_node_part = point_tool && {
                 let paths: Vec<EditPath> = self
                     .selected_shapes
                     .iter()
@@ -7131,10 +7143,7 @@ impl StencilApp {
             self.paint_effect_preview(&painter);
 
             // Interactive BezierOverlay for node editing
-            if matches!(
-                self.active_tool,
-                ActiveTool::DirectSelect | ActiveTool::ConvertPoint
-            ) {
+            if point_tool {
                 let b_tool = if self.active_tool == ActiveTool::ConvertPoint {
                     BezierTool::Convert
                 } else {
@@ -7339,6 +7348,7 @@ impl StencilApp {
                     };
                 }
                 Menu::context("Point actions", &response)
+                    .opened_by(&b_resp.edit.response, Trigger::Context)
                     .show(ui, |ui, _| self.point_context_menu(ui));
                 if let Some(delete) = b_resp.delete {
                     self.remove_path_points(delete.path, &delete.anchors);
@@ -8051,16 +8061,20 @@ impl StencilApp {
                 );
                 self.set_selection(ids);
             }
-            // Silhouette's right-click menu: a right-click on a shape selects it (and its group)
-            // first, then the menu acts on the selection.
-            if response.secondary_clicked()
-                && let Some(pointer) = gesture.at
-                && let Some(id) = stencilcraft_ui_egui::hit_test_shape(&doc, &view, pointer, 8.0)
-                && !self.selected_shapes.contains(&id)
-            {
-                self.set_selection([id]);
+            if !point_tool {
+                // Silhouette's right-click menu: a right-click on a shape selects it (and its group)
+                // first, then the menu acts on the selection.
+                if response.secondary_clicked()
+                    && let Some(pointer) = gesture.at
+                    && let Some(id) =
+                        stencilcraft_ui_egui::hit_test_shape(&doc, &view, pointer, 8.0)
+                    && !self.selected_shapes.contains(&id)
+                {
+                    self.set_selection([id]);
+                }
+                Menu::context("Shape actions", &response)
+                    .show(ui, |ui, _| self.shape_context_menu(ui));
             }
-            Menu::context("Shape actions", &response).show(ui, |ui, _| self.shape_context_menu(ui));
             if gesture.stopped {
                 if self.canvas_drag_shape.is_some() {
                     self.fold_drag_into_one_step();

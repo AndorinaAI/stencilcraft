@@ -903,10 +903,43 @@ fn canvas_context_menus_follow_the_tool_and_close_after_activation_or_escape() {
     h.run_steps(4);
     let delete = h.get_by_role_and_label(Role::MenuItem, "Delete Point");
     assert!(delete.accesskit_node().is_disabled());
+    assert!(
+        h.query_by_role_and_label(Role::MenuItem, "Paste in Back")
+            .is_none(),
+        "the shape menu would cover the point menu"
+    );
     h.key_press(egui::Key::Escape);
     h.run_steps(10);
     assert!(
         h.query_by_role_and_label(Role::MenuItem, "Delete Point")
             .is_none()
+    );
+}
+
+#[test]
+fn right_clicking_a_corner_can_delete_the_point() {
+    use egui::accesskit::Role;
+    let mut h = boot_starter();
+    h.state_mut().select_exact([1]);
+    h.state_mut().active_tool = crate::ActiveTool::DirectSelect;
+    h.run_steps(5);
+    // A menu item in the accessibility tree can still be hidden under another popup.
+    // Activate the visible item with a pointer and check the resulting geometry.
+    let corner = h
+        .state()
+        .view
+        .world_to_screen(stencilcraft_geom::Point::new(10., 10.));
+    secondary_click(&mut h, corner);
+    h.run_steps(4);
+    let delete = h.get_by_role_and_label(Role::MenuItem, "Delete Point");
+    assert!(!delete.accesskit_node().is_disabled());
+    delete.click();
+    h.run_steps(5);
+    let path = &h.state().engine.doc.get_shape(1).unwrap().path;
+    assert_eq!(
+        stencilcraft_ui_egui::bezpath_to_edit_subpaths(path)[0]
+            .knots
+            .len(),
+        3
     );
 }

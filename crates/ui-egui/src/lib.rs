@@ -637,18 +637,15 @@ fn valid_view_extent(width_mm: f64, height_mm: f64, viewport: egui::Rect) -> boo
 /// the document is zoomed. Their anchors stay in screen coordinates.
 fn canvas_caption(
     painter: &ContentPainterCx<'_>,
-    at: egui::Pos2,
-    anchor: egui::Align2,
     text: &str,
     colour: egui::Color32,
-) {
+) -> craft_ui::primitives::TextLayout {
     painter.with_draw(|draw| {
         let run = craft_ui::primitives::TextRun::new(text)
             .role(craft_theme::TypeRole::Caption)
             .data_color(colour.into());
-        let layout = draw.layout(&run, f32::INFINITY);
-        draw.galley(anchor.anchor_size(at, layout.size()).min, &layout);
-    });
+        draw.layout(&run, f32::INFINITY)
+    })
 }
 
 /// Paint the cutting mat: surface, inch grid, one-inch ruler ticks on the
@@ -717,24 +714,21 @@ fn paint_mat(
     let label_at = view.world_to_screen(stencilcraft_geom::Point::new(0.0, h));
     let toward = rect.center() - label_at;
     let inset = egui::vec2(4.0_f32.copysign(toward.x), 4.0_f32.copysign(toward.y));
-    canvas_caption(
-        painter,
-        label_at + inset,
-        egui::Align2([
-            if toward.x >= 0.0 {
-                egui::Align::Min
-            } else {
-                egui::Align::Max
-            },
-            if toward.y >= 0.0 {
-                egui::Align::Min
-            } else {
-                egui::Align::Max
-            },
-        ]),
-        &backdrop.label,
-        palette.text,
-    );
+    let layout = canvas_caption(painter, &backdrop.label, palette.text);
+    let anchor = egui::Align2([
+        if toward.x >= 0.0 {
+            egui::Align::Min
+        } else {
+            egui::Align::Max
+        },
+        if toward.y >= 0.0 {
+            egui::Align::Min
+        } else {
+            egui::Align::Max
+        },
+    ]);
+    let pos = anchor.anchor_size(label_at + inset, layout.size()).min;
+    painter.with_draw(|draw| draw.galley(pos, &layout));
 }
 
 /// The mat's rim around its cutting area; the top rim is deeper.
@@ -1191,7 +1185,7 @@ pub fn paint_document(
             )
         });
         if options.show_dimensions {
-            paint_dimensions(painter, bounds.expand(3.0), union, palette);
+            paint_dimensions(painter, clip, bounds.expand(3.0), union, palette);
         }
     }
 }
@@ -1204,17 +1198,32 @@ fn dimension(mm: f64) -> String {
     unit.format(mm, extra)
 }
 
-/// Silhouette's dimension callouts: the selection's width below it and its height to its left,
-/// each with a measuring line.
+/// Prefer the width below and height to the left. Move the measuring line
+/// with its label when the ruler or the edge of the canvas is in the way.
 fn paint_dimensions(
     painter: &ContentPainterCx<'_>,
+    clip: egui::Rect,
     bounds: egui::Rect,
     world: kurbo::Rect,
     palette: Palette,
 ) {
+    if !clip.intersects(bounds) {
+        return;
+    }
     let stroke = egui::Stroke::new(1.0, palette.selection);
     let gap = 10.0;
-    let y = bounds.max.y + gap;
+    let padding = 3.0;
+    let width = canvas_caption(painter, &dimension(world.width()), palette.selection);
+    let height = canvas_caption(painter, &dimension(world.height()), palette.selection);
+    let above = bounds.bottom() + gap + padding + width.size().y > clip.bottom()
+        && bounds.top() - clip.top() > clip.bottom() - bounds.bottom();
+    let right = bounds.left() - gap - padding - height.size().x < clip.left()
+        && clip.right() - bounds.right() > bounds.left() - clip.left();
+    let y = if above {
+        bounds.top() - gap
+    } else {
+        bounds.bottom() + gap
+    };
     painter.data_shapes([egui::Shape::line_segment(
         [egui::pos2(bounds.min.x, y), egui::pos2(bounds.max.x, y)],
         stroke,
@@ -1225,14 +1234,11 @@ fn paint_dimensions(
             stroke,
         )]);
     }
-    canvas_caption(
-        painter,
-        egui::pos2(bounds.center().x, y + 3.0),
-        egui::Align2::CENTER_TOP,
-        &dimension(world.width()),
-        palette.selection,
-    );
-    let x = bounds.min.x - gap;
+    let x = if right {
+        bounds.right() + gap
+    } else {
+        bounds.left() - gap
+    };
     painter.data_shapes([egui::Shape::line_segment(
         [egui::pos2(x, bounds.min.y), egui::pos2(x, bounds.max.y)],
         stroke,
@@ -1243,12 +1249,30 @@ fn paint_dimensions(
             stroke,
         )]);
     }
-    canvas_caption(
-        painter,
-        egui::pos2(x - 3.0, bounds.center().y),
-        egui::Align2::RIGHT_CENTER,
-        &dimension(world.height()),
-        palette.selection,
+    // A selection can fill the viewport. Keep both captions readable even
+    // when neither side has room, without pinning offscreen selections.
+    let visible = bounds.intersect(clip);
+    let place = |pos: egui::Pos2, layout: &craft_ui::primitives::TextLayout| {
+        let pos = pos.min(clip.max - layout.size()).max(clip.min);
+        painter.with_draw(|draw| draw.galley(pos, layout));
+    };
+    let width_y = if above {
+        y - padding - width.size().y
+    } else {
+        y + padding
+    };
+    let height_x = if right {
+        x + padding
+    } else {
+        x - padding - height.size().x
+    };
+    place(
+        egui::pos2(visible.center().x - width.size().x / 2., width_y),
+        &width,
+    );
+    place(
+        egui::pos2(height_x, visible.center().y - height.size().y / 2.),
+        &height,
     );
 }
 
@@ -2953,6 +2977,55 @@ mod tests {
             panic!("a point gets a square marker: {:?}", shapes[1]);
         };
         assert_eq!(marker.rect.center(), egui::pos2(20.0, 20.0));
+    }
+
+    #[test]
+    fn dimension_labels_fit_inside_the_canvas_beside_rulers() {
+        let mut doc = stencilcraft_doc::Document::default();
+        let mut path = kurbo::BezPath::new();
+        path.move_to((90., 140.));
+        path.line_to((140., 200.));
+        doc.push_shape(0, path).unwrap();
+        let clip = egui::Rect::from_min_max(egui::pos2(56., 110.), egui::pos2(704., 218.));
+        let shapes = painted(|p| {
+            paint_document(
+                p,
+                clip,
+                &doc,
+                &View {
+                    zoom: 1.,
+                    ..View::default()
+                },
+                CanvasLayers {
+                    backdrop: None,
+                    image_textures: &Default::default(),
+                },
+                CanvasOptions {
+                    show_dimensions: true,
+                    show_selection_bounds: true,
+                    ..Default::default()
+                },
+                &SelectionState {
+                    selected_shapes: vec![doc.shapes[0].id],
+                    ..Default::default()
+                },
+            )
+        });
+        for value in [50., 60.] {
+            let label = super::dimension(value);
+            let text = shapes
+                .iter()
+                .find_map(|shape| match shape {
+                    egui::Shape::Text(t) if t.galley.text() == label => Some(t),
+                    _ => None,
+                })
+                .expect("dimension label");
+            assert!(
+                clip.contains_rect(egui::Rect::from_min_size(text.pos, text.galley.size())),
+                "{label} at {:?}",
+                text.pos
+            );
+        }
     }
 
     #[test]
