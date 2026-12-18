@@ -1406,16 +1406,16 @@ mod tests {
     fn extraction_stops_at_the_saved_profile_cap_and_reports_the_rest() {
         let mut definitions = Lenient::default();
         let mut profiles = Lenient::default();
-        for n in 0..MAX_SAVED_PROFILES {
+        for n in 0..DEFAULT_PROFILE_LIMIT {
             profiles.push(profile(n as u64 + 1, &format!("P{n}"), OperationKind::Cut));
         }
         let ops = [
             operation(1, "New A", OperationKind::Engrave, 30.0),
             operation(2, "New B", OperationKind::Engrave, 31.0),
         ];
-        let report = extract_profiles(&mut profiles, &mut definitions, &ops);
+        let report = extract_profiles(&mut profiles, &mut definitions, &ops, DEFAULT_PROFILE_LIMIT);
         assert_eq!(report.added, 0);
-        assert_eq!(profiles.len(), MAX_SAVED_PROFILES);
+        assert_eq!(profiles.len(), DEFAULT_PROFILE_LIMIT);
         assert!(
             definitions.is_empty(),
             "no definition is created for a profile that does not fit"
@@ -1818,6 +1818,7 @@ mod tests {
             &mut profiles,
             DefinitionChoice::Pair(Process::Laser, Strategy::Raster),
             "#000000",
+            DEFAULT_PROFILE_LIMIT,
         )
         .expect("raster profile");
         let profile = &profiles[index];
@@ -1847,7 +1848,12 @@ mod tests {
         };
         let mut definitions: Lenient<Definition> = Lenient::default();
         let mut profiles: Lenient<Profile> = Lenient::default();
-        let first = extract_profiles(&mut profiles, &mut definitions, std::slice::from_ref(&op));
+        let first = extract_profiles(
+            &mut profiles,
+            &mut definitions,
+            std::slice::from_ref(&op),
+            DEFAULT_PROFILE_LIMIT,
+        );
         assert_eq!(first.added, 1);
         assert_eq!(definitions[0].strategy, Strategy::Raster);
         assert_eq!(
@@ -1855,7 +1861,12 @@ mod tests {
             Some(Strategy::Raster),
             "raster must not be extracted as fill"
         );
-        let second = extract_profiles(&mut profiles, &mut definitions, &[op]);
+        let second = extract_profiles(
+            &mut profiles,
+            &mut definitions,
+            &[op],
+            DEFAULT_PROFILE_LIMIT,
+        );
         assert_eq!(second.added, 0, "repeated extraction adds nothing");
     }
 }

@@ -79,7 +79,9 @@ impl Sink<'_> {
     /// Called before each stroke: counts it, or fails the export when it was stopped.
     pub(crate) fn stroke(&self) -> Result<(), DispatchError> {
         match self.watch {
-            Some(watch) => watch.stroke().map_err(|e| DispatchError::Failed(e.to_string())),
+            Some(watch) => watch
+                .stroke()
+                .map_err(|e| DispatchError::Failed(e.to_string())),
             None => Ok(()),
         }
     }
