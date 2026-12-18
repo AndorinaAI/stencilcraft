@@ -37,6 +37,12 @@ complete every-panel visual audit. Filenames and user-defined preset names are k
 
 The desktop app is `apps/stencilcraft/src`. `main.rs` keeps the shell (`StencilApp`, dock,
 canvas, menus); the Geometry, Operations and Profiles features live in their own modules.
+From the first frame, `StencilApp::editor_shell` uses `craft_ui::shell::AppShell` to place the
+title, options, status and tool rail around `DockArea`. Home uses `StartScreen`. New Document
+uses the shared `TabStrip` and `TileGrid` with StencilCraft's machine filters, preset data
+and cutting settings. Use craft-ui components for new controls and layout. Keep document
+geometry, tool overlays and preview artwork in content painters or the canvas.
+
 The reasoning and what stays in `main.rs` are in
 [`adr/0002-ui-module-structure.md`](adr/0002-ui-module-structure.md).
 

@@ -225,34 +225,37 @@ impl StencilApp {
 
         Panel::new("Geometry")
             .footer(|ui, _| {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if IconButton::new(IconId::new("plus"))
-                        .label("Add shape")
-                        .show(ui)
-                        .response
-                        .clicked()
-                    {
-                        pass.assign = true;
-                    }
-                    if IconButton::new(IconId::new("plus"))
-                        .label("Group selection")
-                        .enabled(!selected_keys.is_empty())
-                        .show(ui)
-                        .response
-                        .clicked()
-                    {
-                        pass.make_group = true;
-                    }
-                    if IconButton::new(IconId::new("trash"))
-                        .label("Ungroup selected")
-                        .enabled(!selected_keys.is_empty())
-                        .show(ui)
-                        .response
-                        .clicked()
-                    {
-                        pass.ungroup = true;
-                    }
-                });
+                craft_ui::layout_components::Row::new()
+                    .fill_width()
+                    .align(craft_ui::layout::RowAlign::End)
+                    .show(ui, |ui, _| {
+                        if IconButton::new(IconId::new("trash"))
+                            .label("Ungroup selected")
+                            .enabled(!selected_keys.is_empty())
+                            .show(ui)
+                            .response
+                            .clicked()
+                        {
+                            pass.ungroup = true;
+                        }
+                        if IconButton::new(IconId::new("plus"))
+                            .label("Group selection")
+                            .enabled(!selected_keys.is_empty())
+                            .show(ui)
+                            .response
+                            .clicked()
+                        {
+                            pass.make_group = true;
+                        }
+                        if IconButton::new(IconId::new("plus"))
+                            .label("Add shape")
+                            .show(ui)
+                            .response
+                            .clicked()
+                        {
+                            pass.assign = true;
+                        }
+                    });
             })
             .show(ui, |ui, _| {
                 let _ = Section::fixed("Geometry")

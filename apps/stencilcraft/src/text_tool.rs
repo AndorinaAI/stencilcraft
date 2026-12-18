@@ -10,6 +10,7 @@ use craft_theme::TypeRole;
 use craft_ui::choice::{Checkbox, Segmented};
 use craft_ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _};
 use craft_ui::display::Text;
+use craft_ui::layout_components::Row;
 use craft_ui::pickers::Select;
 use craft_ui::sections::{Panel, Section};
 use craft_ui::text::TextField;
@@ -743,7 +744,7 @@ impl StencilApp {
                     .show(ui);
                 if !recent.is_empty() {
                     let _ = Text::new("Recently used").role(TypeRole::Label).show(ui);
-                    ui.horizontal_wrapped(|ui| {
+                    Row::new().wrap(true).show(ui, |ui, _| {
                         for name in &recent {
                             if button(ui, name, true) {
                                 family = name.clone();
@@ -760,7 +761,7 @@ impl StencilApp {
                 }
                 if styles.len() > 1 {
                     // Silhouette's B and I: the family's bold or italic face, when it has one.
-                    ui.horizontal(|ui| {
+                    Row::new().show(ui, |ui, _| {
                         let (bold, italic) = style_traits(&font_style);
                         let to_bold = styled_face(&styles, !bold, italic);
                         if button(ui, if bold { "B ✓" } else { "B" }, to_bold.is_some())

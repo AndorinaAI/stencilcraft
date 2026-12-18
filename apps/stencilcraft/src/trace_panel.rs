@@ -7,6 +7,7 @@ use craft_theme::{ControlSize, Variant};
 use craft_ui::buttons::Button;
 use craft_ui::choice::{Checkbox, Segmented};
 use craft_ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _};
+use craft_ui::layout_components::Row;
 use craft_ui::sections::{Panel, Section};
 use craft_ui::value_drag::Slider;
 use eframe::egui;
@@ -650,7 +651,7 @@ impl StencilApp {
         let _ = Panel::new("Trace")
             .id_salt("stencilcraft-trace-panel")
             .show(ui, |ui, _| {
-                ui.horizontal(|ui| {
+                Row::new().show(ui, |ui, _| {
                     select_area = Button::new("Select Trace Area")
                         .variant(if has_area {
                             Variant::SECONDARY
@@ -714,7 +715,7 @@ impl StencilApp {
                                 has_area,
                             );
                         });
-                        ui.horizontal(|ui| {
+                        Row::new().show(ui, |ui, _| {
                             let _ = Checkbox::new(Bind::bound(&mut draft.high_pass_on))
                                 .label("High Pass")
                                 .enabled(has_area)
@@ -729,7 +730,7 @@ impl StencilApp {
                                 has_area,
                             );
                         });
-                        ui.horizontal(|ui| {
+                        Row::new().show(ui, |ui, _| {
                             let _ = Checkbox::new(Bind::bound(&mut draft.low_pass_on))
                                 .label("Low Pass")
                                 .enabled(has_area)
@@ -748,7 +749,7 @@ impl StencilApp {
                 if let Some(error) = &error {
                     hint(ui, error);
                 }
-                ui.horizontal_wrapped(|ui| {
+                Row::new().wrap(true).show(ui, |ui, _| {
                     for (label, mode) in [
                         ("Trace", TraceMode::AllEdges),
                         ("Trace Outer Edge", TraceMode::OuterEdge),
@@ -762,7 +763,7 @@ impl StencilApp {
                 let _ = Section::new("Trace by Colour")
                     .id_salt("trace-colours")
                     .show(ui, |ui, _| {
-                        ui.horizontal(|ui| {
+                        Row::new().show(ui, |ui, _| {
                             labelled(ui, "Colours", |ui| {
                                 number_enabled(
                                     ui,
@@ -777,17 +778,9 @@ impl StencilApp {
                             find_colours = button(ui, "Find Colours", has_image);
                         });
                         for (i, (colour, traced)) in draft.palette.iter_mut().enumerate() {
-                            ui.horizontal(|ui| {
-                                let (rect, _) = ui.allocate_exact_size(
-                                    egui::vec2(16.0, 16.0),
-                                    egui::Sense::hover(),
-                                );
+                            Row::new().show(ui, |ui, _| {
                                 let [r, g, b] = *colour;
-                                ui.painter().rect_filled(
-                                    rect,
-                                    2.0,
-                                    egui::Color32::from_rgb(r, g, b),
-                                );
+                                crate::panels::colour_sample(ui, egui::Color32::from_rgb(r, g, b));
                                 let label =
                                     format!("{} {}", i + 1, stencilcraft_raster::hex(*colour));
                                 let _ = Checkbox::new(Bind::bound(traced))

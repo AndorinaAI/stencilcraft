@@ -360,7 +360,7 @@ impl StencilApp {
                     // The name on its own line, so a narrow dock never clips the buttons.
                     for (id, label) in &recovered {
                         let _ = Text::new(label.clone()).show(ui);
-                        ui.horizontal(|ui| {
+                        Row::new().show(ui, |ui, _| {
                             if button(ui, "Open", true) {
                                 open_recovered = Some(id.clone());
                             }
@@ -385,7 +385,7 @@ impl StencilApp {
                 if !favourites.is_empty() {
                     hint(ui, "Favourites");
                     for item in &favourites {
-                        ui.horizontal(|ui| {
+                        Row::new().show(ui, |ui, _| {
                             let _ = Text::new(item_title(item)).show(ui);
                             if button(ui, "Open", !item.damaged) {
                                 open_item = Some(item.path.clone());
@@ -439,7 +439,7 @@ impl StencilApp {
                     hint(ui, "No designs here yet: save one below.");
                 }
                 for item in &items {
-                    ui.horizontal(|ui| {
+                    Row::new().show(ui, |ui, _| {
                         let _ = Text::new(item_title(item)).show(ui);
                         if button(ui, "Open", !item.damaged) {
                             open_item = Some(item.path.clone());
@@ -470,7 +470,7 @@ impl StencilApp {
                     Divider::horizontal().show(ui);
                     hint(ui, &format!("Recycle Bin ({})", bin.len()));
                     for entry in &bin {
-                        ui.horizontal(|ui| {
+                        Row::new().show(ui, |ui, _| {
                             let _ = Text::new(entry.original.clone()).show(ui);
                             if button(ui, "Restore", true) {
                                 action = Some(LibraryAction::Restore(entry.name.clone()));

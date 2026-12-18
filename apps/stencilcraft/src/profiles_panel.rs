@@ -31,52 +31,56 @@ impl StencilApp {
 
         Panel::new("Profiles")
             .footer(|ui, _| {
-                // Right to left, as the former panel footer: Extract sits at the edge.
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if IconButton::new(IconId::new("eyedropper"))
-                        .label("Extract profiles")
-                        .size(ControlSize::Sm)
-                        .show(ui)
-                        .response
-                        .on_hover_text("Add a profile for each operation whose settings it lacks")
-                        .clicked()
-                    {
-                        extract = true;
-                    }
-                    let new_profile = IconButton::new(IconId::new("plus"))
-                        .label("New profile")
-                        .size(ControlSize::Sm)
-                        .show(ui)
-                        .response
-                        .on_hover_text("Create a profile from a tool and strategy");
-                    if new_profile.clicked() {
-                        toggle_new_profile = true;
-                    }
-                    new_profile_anchor = Some(new_profile);
-                    #[cfg(not(target_arch = "wasm32"))]
-                    {
-                        if IconButton::new(IconId::new("folder_open"))
-                            .label("Import profiles")
+                craft_ui::layout_components::Row::new()
+                    .fill_width()
+                    .align(craft_ui::layout::RowAlign::End)
+                    .show(ui, |ui, _| {
+                        #[cfg(not(target_arch = "wasm32"))]
+                        {
+                            if IconButton::new(IconId::new("open"))
+                                .label("Export profiles")
+                                .size(ControlSize::Sm)
+                                .show(ui)
+                                .response
+                                .on_hover_text("Save the profile library to a JSON file")
+                                .clicked()
+                            {
+                                export = true;
+                            }
+                            if IconButton::new(IconId::new("folder_open"))
+                                .label("Import profiles")
+                                .size(ControlSize::Sm)
+                                .show(ui)
+                                .response
+                                .on_hover_text("Load profiles from a JSON file")
+                                .clicked()
+                            {
+                                import = true;
+                            }
+                        }
+                        let new_profile = IconButton::new(IconId::new("plus"))
+                            .label("New profile")
                             .size(ControlSize::Sm)
                             .show(ui)
                             .response
-                            .on_hover_text("Load profiles from a JSON file")
-                            .clicked()
-                        {
-                            import = true;
+                            .on_hover_text("Create a profile from a tool and strategy");
+                        if new_profile.clicked() {
+                            toggle_new_profile = true;
                         }
-                        if IconButton::new(IconId::new("open"))
-                            .label("Export profiles")
+                        new_profile_anchor = Some(new_profile);
+                        if IconButton::new(IconId::new("eyedropper"))
+                            .label("Extract profiles")
                             .size(ControlSize::Sm)
                             .show(ui)
                             .response
-                            .on_hover_text("Save the profile library to a JSON file")
+                            .on_hover_text(
+                                "Add a profile for each operation whose settings it lacks",
+                            )
                             .clicked()
                         {
-                            export = true;
+                            extract = true;
                         }
-                    }
-                });
+                    });
             })
             .show(ui, |ui, _| {
                 let _ = Section::fixed("Profiles")
@@ -91,70 +95,68 @@ impl StencilApp {
                             );
                             let color = operations::profile_color(profile);
                             let summary = profile_row_summary(profile, &self.prefs.definitions);
-                            ui.horizontal(|ui| {
-                                let linked_label = if count == 0 {
-                                    format!("No operations linked to Profile {name}")
-                                } else {
-                                    format!("{count} linked to Profile {name}")
-                                };
-                                // A mark, not a button: a dimly lit link while some operation
-                                // uses the profile, and nothing (the room is kept) when none does.
-                                ui.scope(|ui| {
-                                    if count == 0 {
-                                        ui.set_opacity(0.0);
-                                    }
-                                    let _ = craft_ui::display::Icon::new(IconSpec::svg(
-                                        IconId::new("link"),
-                                    ))
-                                    .label(linked_label)
-                                    .enabled(false)
-                                    .show(ui);
-                                });
-                                let swatch = Swatch::new(
-                                    format!("Profile colour {name}"),
-                                    Srgba::from(color),
-                                )
-                                .show(ui);
-                                if swatch.clicked {
-                                    recolor_click = Some((index, swatch.response));
-                                }
-                                // Visible text is the bare name; the accessible name starts
-                                // with it and names the control's role after.
-                                if Button::new(format!("{name} profile"))
-                                    .painted(name.clone())
-                                    .variant(Variant::GHOST)
-                                    .size(ControlSize::Sm)
-                                    .room_for("Engrave")
-                                    .show(ui)
-                                    .response
-                                    .on_hover_text(format!(
-                                        "Apply the {name} profile to the selected operations"
-                                    ))
-                                    .clicked()
-                                {
-                                    link = Some(index);
-                                }
-                                // The cog keeps the right edge; the description takes the
-                                // room left and is cut to one line, as in the former panel.
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| {
-                                        let cog = IconButton::new(IconId::new("settings"))
-                                            .label(format!("Profile settings {name}"))
-                                            .size(ControlSize::Sm)
-                                            .show(ui)
-                                            .response
-                                            .on_hover_text("Edit this profile's parameters");
-                                        if cog.clicked() {
-                                            edit = Some((index, cog));
+                            craft_ui::layout_components::Row::new()
+                                .id_salt(("profile", index))
+                                .fill_width()
+                                .show(ui, |ui, _| {
+                                    let linked_label = if count == 0 {
+                                        format!("No operations linked to Profile {name}")
+                                    } else {
+                                        format!("{count} linked to Profile {name}")
+                                    };
+                                    // A mark, not a button: a dimly lit link while some operation
+                                    // uses the profile, and nothing (the room is kept) when none does.
+                                    ui.scope(|ui| {
+                                        if count == 0 {
+                                            ui.set_opacity(0.0);
                                         }
-                                        Text::new(summary)
-                                            .shade(Shade::Muted)
-                                            .elide(craft_ui::display::Elide::End)
-                                            .show(ui);
-                                    },
-                                );
-                            });
+                                        let _ = craft_ui::display::Icon::new(IconSpec::svg(
+                                            IconId::new("link"),
+                                        ))
+                                        .label(linked_label)
+                                        .enabled(false)
+                                        .show(ui);
+                                    });
+                                    let swatch = Swatch::new(
+                                        format!("Profile colour {name}"),
+                                        Srgba::from(color),
+                                    )
+                                    .show(ui);
+                                    if swatch.clicked {
+                                        recolor_click = Some((index, swatch.response));
+                                    }
+                                    // Visible text is the bare name; the accessible name starts
+                                    // with it and names the control's role after.
+                                    if Button::new(format!("{name} profile"))
+                                        .painted(name.clone())
+                                        .variant(Variant::GHOST)
+                                        .size(ControlSize::Sm)
+                                        .room_for("Engrave")
+                                        .show(ui)
+                                        .response
+                                        .on_hover_text(format!(
+                                            "Apply the {name} profile to the selected operations"
+                                        ))
+                                        .clicked()
+                                    {
+                                        link = Some(index);
+                                    }
+                                    // Only the summary flexes, leaving the settings button at the trailing edge.
+                                    Text::new(summary.clone())
+                                        .sizing(craft_ui::contract::Sizing::FillWidth)
+                                        .shade(Shade::Muted)
+                                        .elide(craft_ui::display::Elide::End)
+                                        .show(ui);
+                                    let cog = IconButton::new(IconId::new("settings"))
+                                        .label(format!("Profile settings {name}"))
+                                        .size(ControlSize::Sm)
+                                        .show(ui)
+                                        .response
+                                        .on_hover_text("Edit this profile's parameters");
+                                    if cog.clicked() {
+                                        edit = Some((index, cog));
+                                    }
+                                });
                         }
                     });
             });

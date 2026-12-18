@@ -4,6 +4,7 @@
 
 use craft_ui::contract::{Props as _, Show as _, ShowContainer as _};
 use craft_ui::display::Text;
+use craft_ui::layout_components::Row;
 use craft_ui::sections::Panel;
 use eframe::egui;
 use stencilcraft_doc::CutStyle;
@@ -189,7 +190,7 @@ impl StencilApp {
             .show(ui, |ui, _| {
                 for (i, s) in SIZINGS.iter().enumerate() {
                     // The button first: a long name wraps instead of squeezing it.
-                    ui.horizontal(|ui| {
+                    Row::new().show(ui, |ui, _| {
                         if button(ui, "Add", true) {
                             picked = Some(i);
                         }

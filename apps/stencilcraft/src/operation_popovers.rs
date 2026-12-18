@@ -5,6 +5,7 @@ use craft_theme::{ControlSize, Srgba};
 use craft_ui::buttons::Button;
 use craft_ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _, Trigger};
 use craft_ui::display::Text;
+use craft_ui::layout_components::Row;
 use craft_ui::menu::{Menu, MenuItem};
 use craft_ui::pickers::Select;
 use craft_ui::text::{NumberField, TextField};
@@ -71,7 +72,7 @@ pub(crate) fn colour_picker_body(
     }
 
     let mut clear = false;
-    ui.horizontal(|ui| {
+    Row::new().show(ui, |ui, _| {
         if clearable
             && Button::new("Clear colour")
                 .size(ControlSize::Sm)
@@ -217,7 +218,7 @@ impl StencilApp {
                 if field.response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                     commit = true;
                 }
-                ui.horizontal(|ui| {
+                Row::new().show(ui, |ui, _| {
                     if Button::new("Rename")
                         .size(ControlSize::Sm)
                         .show(ui)
@@ -301,10 +302,12 @@ impl StencilApp {
                         *value = v / per;
                     }
                 };
-                ui.horizontal(|ui| number(ui, "Power", &mut settings.power, 0.0..=100.0, "{n}%"));
+                Row::new().show(ui, |ui, _| {
+                    number(ui, "Power", &mut settings.power, 0.0..=100.0, "{n}%")
+                });
                 let _ =
                     Text::new("For G-code, 0% power and 1 pass use the export defaults.").show(ui);
-                ui.horizontal(|ui| {
+                Row::new().show(ui, |ui, _| {
                     number(
                         ui,
                         "Speed",
@@ -313,7 +316,7 @@ impl StencilApp {
                         "{n} mm/min",
                     )
                 });
-                ui.horizontal(|ui| {
+                Row::new().show(ui, |ui, _| {
                     let _ = Text::new("Passes").show(ui);
                     let mut passes = settings.passes as f64;
                     let edit = NumberField::new("Passes", Bind::given(Some(passes)))
@@ -325,7 +328,7 @@ impl StencilApp {
                         settings.passes = passes.round().max(1.0) as u32;
                     }
                 });
-                ui.horizontal(|ui| {
+                Row::new().show(ui, |ui, _| {
                     number(
                         ui,
                         "Focus",
@@ -334,7 +337,9 @@ impl StencilApp {
                         "{n} mm",
                     )
                 });
-                ui.horizontal(|ui| number(ui, "Kerf", &mut settings.kerf_mm, 0.0..=10.0, "{n} mm"));
+                Row::new().show(ui, |ui, _| {
+                    number(ui, "Kerf", &mut settings.kerf_mm, 0.0..=10.0, "{n} mm")
+                });
                 if Button::new("Close")
                     .size(ControlSize::Sm)
                     .show(ui)

@@ -20,6 +20,7 @@ use craft_ui::buttons::{Button, IconButton, ToggleButton};
 use craft_ui::choice::Checkbox;
 use craft_ui::contract::{Entry, Props as _, Show as _, ShowContainer as _, Trigger};
 use craft_ui::display::{Divider, Shade, Text};
+use craft_ui::layout_components::{Row, Stack};
 use craft_ui::menu::Menu;
 use craft_ui::patterns::panels::Inspector;
 use craft_ui::pickers::{ReferencePoint, Select};
@@ -1793,6 +1794,7 @@ pub struct StencilApp {
     pub kerf_draft: Option<f64>,
     pub pressure_before: Option<f64>,
     pub speed_before: Option<f64>,
+    pub preview_dim_before: Option<f64>,
     pub zoom_before: Option<f64>,
     /// A ruler guide being dragged on the canvas: its key and where it is now.
     pub guide_preview: Option<stencilcraft_ui_egui::GuidePreview>,
@@ -2229,6 +2231,7 @@ impl StencilApp {
             kerf_draft: None,
             pressure_before: None,
             speed_before: None,
+            preview_dim_before: None,
             zoom_before: None,
             guide_preview: None,
             drag_origin: None,
@@ -5391,7 +5394,7 @@ impl StencilApp {
         }
     }
 
-    pub fn top_panel(&mut self, parent: &mut egui::Ui) {
+    pub fn top_panel(&mut self, ui: &mut egui::Ui) {
         let doc_name = self
             .open_path
             .as_deref()
@@ -5424,60 +5427,55 @@ impl StencilApp {
             }
         };
 
-        egui::Panel::top("top-chrome")
-            .frame(egui::Frame::NONE)
-            .show_separator_line(false)
-            .show(parent, |ui| {
-                let resp = TitleBar::new()
-                    .id_salt("stencilcraft-title-bar")
-                    .show_titled(
-                        ui,
-                        Title::new(title_text),
-                        |ui, _| {
-                            #[cfg(not(target_arch = "wasm32"))]
-                            if IconButton::new(IconId::new("home"))
-                                .label(i18n::t("Home"))
-                                .show(ui)
-                                .clicked()
-                            {
-                                chosen_action = Some(TopMenuAction::ToggleHome);
-                            }
-                            if self.native_menu.is_none() {
-                                chosen_action = chosen_action.or(menus::show_bar(ui, &menus));
-                            }
-                        },
-                        |ui, _| {
-                            if IconButton::new(theme_icon.clone())
-                                .label(i18n::t("Switch Theme"))
-                                .show(ui)
-                                .clicked()
-                            {
-                                switch_theme_clicked = true;
-                            }
-                            Divider::vertical().show(ui);
-                            if IconButton::new(IconId::new("undo"))
-                                .label(i18n::t("Undo"))
-                                .enabled(can_undo)
-                                .show(ui)
-                                .clicked()
-                            {
-                                undo_clicked = true;
-                            }
-                            if IconButton::new(IconId::new("redo"))
-                                .label(i18n::t("Redo"))
-                                .enabled(can_redo)
-                                .show(ui)
-                                .clicked()
-                            {
-                                redo_clicked = true;
-                            }
-                        },
-                    );
+        let resp = TitleBar::new()
+            .id_salt("stencilcraft-title-bar")
+            .show_titled(
+                ui,
+                Title::new(title_text),
+                |ui, _| {
+                    #[cfg(not(target_arch = "wasm32"))]
+                    if IconButton::new(IconId::new("home"))
+                        .label(i18n::t("Home"))
+                        .show(ui)
+                        .clicked()
+                    {
+                        chosen_action = Some(TopMenuAction::ToggleHome);
+                    }
+                    if self.native_menu.is_none() {
+                        chosen_action = chosen_action.or(menus::show_bar(ui, &menus));
+                    }
+                },
+                |ui, _| {
+                    if IconButton::new(theme_icon.clone())
+                        .label(i18n::t("Switch Theme"))
+                        .show(ui)
+                        .clicked()
+                    {
+                        switch_theme_clicked = true;
+                    }
+                    Divider::vertical().show(ui);
+                    if IconButton::new(IconId::new("undo"))
+                        .label(i18n::t("Undo"))
+                        .enabled(can_undo)
+                        .show(ui)
+                        .clicked()
+                    {
+                        undo_clicked = true;
+                    }
+                    if IconButton::new(IconId::new("redo"))
+                        .label(i18n::t("Redo"))
+                        .enabled(can_redo)
+                        .show(ui)
+                        .clicked()
+                    {
+                        redo_clicked = true;
+                    }
+                },
+            );
 
-                if resp.close_requested {
-                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
-                }
-            });
+        if resp.close_requested {
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+        }
 
         if undo_clicked {
             let _ = self.engine.undo();
@@ -5496,7 +5494,7 @@ impl StencilApp {
         }
     }
 
-    pub fn options_bar(&mut self, parent: &mut egui::Ui) {
+    pub fn options_bar(&mut self, ui: &mut egui::Ui) {
         let active_tool = self.active_tool;
         let count = self.selected_shapes.len();
         let selected_shape_id = self.selected_shape;
@@ -5530,252 +5528,230 @@ impl StencilApp {
             self.panels.corner_radius_mm,
         );
 
-        egui::Panel::top("options-bar")
-            .frame(egui::Frame::NONE)
-            .show_separator_line(false)
-            .show(parent, |ui| {
-                // The old bar's leading, body and trailing cells, in reading order in the bar's body.
-                let _ = Bar::new("Tool options", BarKind::Options)
-                    .id_salt("stencilcraft-options")
-                    // Make stays at the bar's far end, where the selection's own controls never move it.
-                    .trailing(|ui, _| {
-                        let noun = if object_count == 1 {
-                            "object"
-                        } else {
-                            "objects"
+        // The old bar's leading, body and trailing cells, in reading order in the bar's body.
+        let _ = Bar::new("Tool options", BarKind::Options)
+            .id_salt("stencilcraft-options")
+            // Make stays at the bar's far end, where the selection's own controls never move it.
+            .trailing(|ui, _| {
+                let noun = if object_count == 1 {
+                    "object"
+                } else {
+                    "objects"
+                };
+                let _ = Text::new(format!("{object_count} {noun}")).show(ui);
+                #[cfg(not(target_arch = "wasm32"))]
+                let (mode_label, variant) = if send_mode {
+                    ("← Design", Variant::SECONDARY)
+                } else {
+                    ("Make →", Variant::PRIMARY)
+                };
+                #[cfg(not(target_arch = "wasm32"))]
+                if Button::new(mode_label)
+                    .id_salt("opt-send-mode")
+                    .variant(variant)
+                    .size(ControlSize::Sm)
+                    .show(ui)
+                    .clicked()
+                {
+                    send_mode = !send_mode;
+                }
+            })
+            .show(ui, |ui, _| {
+                {
+                    let _ = BarTool::new(active_tool.icon(), active_tool.label()).show(ui);
+                }
+                {
+                    // The drawing tool's own settings come first, as in Silhouette Studio,
+                    // whether or not the shape just drawn is selected.
+                    let field = |ui: &mut egui::Ui,
+                                 id: &str,
+                                 label: &str,
+                                 value: &mut f64,
+                                 range: std::ops::RangeInclusive<f64>,
+                                 unit: &str| {
+                        let _ = Text::new(label.to_owned()).show(ui);
+                        let (shown, range, unit, per) = panels::in_display(*value, range, unit);
+                        let edit = NumberField::new(label.to_owned(), Bind::given(Some(shown)))
+                            .id_salt(id.to_owned())
+                            .range(range)
+                            .max_decimals(3)
+                            .unit(panels::unit_text(unit))
+                            .show(ui);
+                        if let Some(v) = live_number(&edit.events) {
+                            *value = v / per;
+                        }
+                    };
+                    let (sides, points, inner, corner) = &mut shape_options;
+                    let shown = match active_tool {
+                        ActiveTool::Polygon => {
+                            field(ui, "opt-sides", "Sides", sides, 3.0..=64.0, "{n}");
+                            true
+                        }
+                        ActiveTool::Star => {
+                            field(ui, "opt-points", "Points", points, 3.0..=64.0, "{n}");
+                            field(ui, "opt-inner", "Inner", inner, 5.0..=95.0, "{n} %");
+                            true
+                        }
+                        ActiveTool::RoundedRect => {
+                            field(ui, "opt-corner", "Corner", corner, 0.0..=500.0, "{n} mm");
+                            true
+                        }
+                        ActiveTool::Knife => {
+                            let _ = ToggleButton::new("Solid", Bind::bound(&mut knife_solid))
+                                .id_salt("opt-knife-solid")
+                                .size(ControlSize::Sm)
+                                .show(ui);
+                            field(
+                                ui,
+                                "opt-knife-gap",
+                                "Gap",
+                                &mut knife_gap,
+                                0.0..=100.0,
+                                "{n} mm",
+                            );
+                            true
+                        }
+                        ActiveTool::Eraser => {
+                            let _ = ToggleButton::new("Solid", Bind::bound(&mut eraser_solid))
+                                .id_salt("opt-eraser-solid")
+                                .size(ControlSize::Sm)
+                                .show(ui);
+                            let _ = ToggleButton::new("Round", Bind::bound(&mut eraser_round))
+                                .id_salt("opt-eraser-round")
+                                .size(ControlSize::Sm)
+                                .show(ui);
+                            field(
+                                ui,
+                                "opt-eraser-size",
+                                "Size",
+                                &mut eraser_size,
+                                0.1..=500.0,
+                                "{n} mm",
+                            );
+                            true
+                        }
+                        _ => false,
+                    };
+                    if shown {
+                        Divider::vertical().show(ui);
+                    }
+                    if count == 0 {
+                        let _ = Text::new("No selection").show(ui);
+                        Divider::vertical().show(ui);
+                        let mut kerf_val = kerf_val_init;
+                        let _ = Text::new("Kerf:").show(ui);
+                        let (shown, range, unit, per) =
+                            panels::in_display(kerf_val, 0.0..=2.0, "{n} mm");
+                        let edit = NumberField::new("Kerf", Bind::given(Some(shown)))
+                            .id_salt("opt-kerf")
+                            .range(range)
+                            .max_decimals(4)
+                            .unit(panels::unit_text(unit))
+                            .show(ui);
+                        if let Some(val) = live_number(&edit.events) {
+                            kerf_val = val / per;
+                            new_kerf = Some(kerf_val);
+                        }
+                        let _ = ToggleButton::new("Preview Kerf", Bind::bound(&mut preview_kerf))
+                            .id_salt("opt-preview-kerf")
+                            .size(ControlSize::Sm)
+                            .show(ui);
+                    } else {
+                        let title = match (count, selected_shape_id) {
+                            (1, Some(id)) => format!("Shape #{id}"),
+                            _ => format!("{count} shapes"),
                         };
-                        let _ = Text::new(format!("{object_count} {noun}")).show(ui);
-                        #[cfg(not(target_arch = "wasm32"))]
-                        let (mode_label, variant) = if send_mode {
-                            ("← Design", Variant::SECONDARY)
-                        } else {
-                            ("Make →", Variant::PRIMARY)
-                        };
-                        #[cfg(not(target_arch = "wasm32"))]
-                        if Button::new(mode_label)
-                            .id_salt("opt-send-mode")
-                            .variant(variant)
+                        let _ = Text::new(title).show(ui);
+                        // A generic "select similar" pill: pick what to match on.
+                        let pill = Button::new("Select similar")
+                            .id_salt("opt-select-similar")
+                            .size(ControlSize::Sm)
+                            .show(ui)
+                            .response;
+                        let modes = [
+                            Entry::new(SimilarBy::Stroke, "Same stroke"),
+                            Entry::new(SimilarBy::Fill, "Same fill"),
+                            Entry::new(SimilarBy::Both, "Same stroke and fill"),
+                        ];
+                        if let Some(by) = Menu::new("Select similar")
+                            .opened_by(&pill, Trigger::Press)
+                            .pick(ui, &modes)
+                            .picked
+                        {
+                            similar = Some(by);
+                        }
+                        if let Some(b) = selection_bounds {
+                            Divider::vertical().show(ui);
+                            let mut picked = Some(pivot);
+                            let _ =
+                                ReferencePoint::new("Reference point", Bind::bound(&mut picked))
+                                    .id_salt("opt-ref-point")
+                                    .compact()
+                                    .show(ui);
+                            if let Some(anchor) = picked {
+                                pivot = anchor;
+                            }
+                            let (u, v) = pivot.uv();
+                            let shown = [b[0] + u * b[2], b[1] + v * b[3], b[2], b[3]];
+                            for (i, name) in ["X", "Y", "W", "H"].into_iter().enumerate() {
+                                if i == 3 {
+                                    let _ = craft_ui::text::link_toggle(
+                                        "Keep ratio",
+                                        Bind::bound(&mut link_aspect),
+                                    )
+                                    .id_salt("opt-aspect-link")
+                                    .size(ControlSize::Sm)
+                                    .show(ui);
+                                }
+                                let _ = Text::new(format!("{name}:")).show(ui);
+                                let min = if i < 2 { -10_000.0 } else { 0.01 };
+                                let (value, range, unit, per) =
+                                    panels::in_display(shown[i], min..=10_000.0, "{n} mm");
+                                let edit = NumberField::new(name, Bind::given(Some(value)))
+                                    .id_salt(("opt-bound", selected_shape_id, i))
+                                    .range(range)
+                                    .max_decimals(3)
+                                    .unit(panels::unit_text(unit))
+                                    .show(ui);
+                                if let Some(value) = committed_number(&edit.events) {
+                                    bound_edit = Some((b, i, value / per));
+                                }
+                            }
+                        }
+                    }
+                    if count >= 2 {
+                        Divider::vertical().show(ui);
+                        if Button::new("Unite")
+                            .id_salt("opt-unite")
                             .size(ControlSize::Sm)
                             .show(ui)
                             .clicked()
                         {
-                            send_mode = !send_mode;
+                            do_unite = true;
                         }
-                    })
-                    .show(ui, |ui, _| {
+                        if Button::new("Minus Front")
+                            .id_salt("opt-minus-front")
+                            .size(ControlSize::Sm)
+                            .show(ui)
+                            .clicked()
                         {
-                            let _ = BarTool::new(active_tool.icon(), active_tool.label()).show(ui);
+                            do_minus = true;
                         }
-                        {
-                            // The drawing tool's own settings come first, as in Silhouette Studio,
-                            // whether or not the shape just drawn is selected.
-                            let field = |ui: &mut egui::Ui,
-                                         id: &str,
-                                         label: &str,
-                                         value: &mut f64,
-                                         range: std::ops::RangeInclusive<f64>,
-                                         unit: &str| {
-                                let _ = Text::new(label.to_owned()).show(ui);
-                                let (shown, range, unit, per) =
-                                    panels::in_display(*value, range, unit);
-                                let edit =
-                                    NumberField::new(label.to_owned(), Bind::given(Some(shown)))
-                                        .id_salt(id.to_owned())
-                                        .range(range)
-                                        .max_decimals(3)
-                                        .unit(panels::unit_text(unit))
-                                        .show(ui);
-                                if let Some(v) = live_number(&edit.events) {
-                                    *value = v / per;
-                                }
-                            };
-                            let (sides, points, inner, corner) = &mut shape_options;
-                            let shown = match active_tool {
-                                ActiveTool::Polygon => {
-                                    field(ui, "opt-sides", "Sides", sides, 3.0..=64.0, "{n}");
-                                    true
-                                }
-                                ActiveTool::Star => {
-                                    field(ui, "opt-points", "Points", points, 3.0..=64.0, "{n}");
-                                    field(ui, "opt-inner", "Inner", inner, 5.0..=95.0, "{n} %");
-                                    true
-                                }
-                                ActiveTool::RoundedRect => {
-                                    field(
-                                        ui,
-                                        "opt-corner",
-                                        "Corner",
-                                        corner,
-                                        0.0..=500.0,
-                                        "{n} mm",
-                                    );
-                                    true
-                                }
-                                ActiveTool::Knife => {
-                                    let _ =
-                                        ToggleButton::new("Solid", Bind::bound(&mut knife_solid))
-                                            .id_salt("opt-knife-solid")
-                                            .size(ControlSize::Sm)
-                                            .show(ui);
-                                    field(
-                                        ui,
-                                        "opt-knife-gap",
-                                        "Gap",
-                                        &mut knife_gap,
-                                        0.0..=100.0,
-                                        "{n} mm",
-                                    );
-                                    true
-                                }
-                                ActiveTool::Eraser => {
-                                    let _ =
-                                        ToggleButton::new("Solid", Bind::bound(&mut eraser_solid))
-                                            .id_salt("opt-eraser-solid")
-                                            .size(ControlSize::Sm)
-                                            .show(ui);
-                                    let _ =
-                                        ToggleButton::new("Round", Bind::bound(&mut eraser_round))
-                                            .id_salt("opt-eraser-round")
-                                            .size(ControlSize::Sm)
-                                            .show(ui);
-                                    field(
-                                        ui,
-                                        "opt-eraser-size",
-                                        "Size",
-                                        &mut eraser_size,
-                                        0.1..=500.0,
-                                        "{n} mm",
-                                    );
-                                    true
-                                }
-                                _ => false,
-                            };
-                            if shown {
-                                Divider::vertical().show(ui);
-                            }
-                            if count == 0 {
-                                let _ = Text::new("No selection").show(ui);
-                                Divider::vertical().show(ui);
-                                let mut kerf_val = kerf_val_init;
-                                let _ = Text::new("Kerf:").show(ui);
-                                let (shown, range, unit, per) =
-                                    panels::in_display(kerf_val, 0.0..=2.0, "{n} mm");
-                                let edit = NumberField::new("Kerf", Bind::given(Some(shown)))
-                                    .id_salt("opt-kerf")
-                                    .range(range)
-                                    .max_decimals(4)
-                                    .unit(panels::unit_text(unit))
-                                    .show(ui);
-                                if let Some(val) = live_number(&edit.events) {
-                                    kerf_val = val / per;
-                                    new_kerf = Some(kerf_val);
-                                }
-                                let _ = ToggleButton::new(
-                                    "Preview Kerf",
-                                    Bind::bound(&mut preview_kerf),
-                                )
-                                .id_salt("opt-preview-kerf")
-                                .size(ControlSize::Sm)
-                                .show(ui);
-                            } else {
-                                let title = match (count, selected_shape_id) {
-                                    (1, Some(id)) => format!("Shape #{id}"),
-                                    _ => format!("{count} shapes"),
-                                };
-                                let _ = Text::new(title).show(ui);
-                                // A generic "select similar" pill: pick what to match on.
-                                let pill = Button::new("Select similar")
-                                    .id_salt("opt-select-similar")
-                                    .size(ControlSize::Sm)
-                                    .show(ui)
-                                    .response;
-                                let modes = [
-                                    Entry::new(SimilarBy::Stroke, "Same stroke"),
-                                    Entry::new(SimilarBy::Fill, "Same fill"),
-                                    Entry::new(SimilarBy::Both, "Same stroke and fill"),
-                                ];
-                                if let Some(by) = Menu::new("Select similar")
-                                    .opened_by(&pill, Trigger::Press)
-                                    .pick(ui, &modes)
-                                    .picked
-                                {
-                                    similar = Some(by);
-                                }
-                                if let Some(b) = selection_bounds {
-                                    Divider::vertical().show(ui);
-                                    let mut picked = Some(pivot);
-                                    let _ = ReferencePoint::new(
-                                        "Reference point",
-                                        Bind::bound(&mut picked),
-                                    )
-                                    .id_salt("opt-ref-point")
-                                    .compact()
-                                    .show(ui);
-                                    if let Some(anchor) = picked {
-                                        pivot = anchor;
-                                    }
-                                    let (u, v) = pivot.uv();
-                                    let shown = [b[0] + u * b[2], b[1] + v * b[3], b[2], b[3]];
-                                    for (i, name) in ["X", "Y", "W", "H"].into_iter().enumerate() {
-                                        if i == 3 {
-                                            let _ = craft_ui::text::link_toggle(
-                                                "Keep ratio",
-                                                Bind::bound(&mut link_aspect),
-                                            )
-                                            .id_salt("opt-aspect-link")
-                                            .size(ControlSize::Sm)
-                                            .show(ui);
-                                        }
-                                        let _ = Text::new(format!("{name}:")).show(ui);
-                                        let min = if i < 2 { -10_000.0 } else { 0.01 };
-                                        let (value, range, unit, per) =
-                                            panels::in_display(shown[i], min..=10_000.0, "{n} mm");
-                                        let edit = NumberField::new(name, Bind::given(Some(value)))
-                                            .id_salt(("opt-bound", selected_shape_id, i))
-                                            .range(range)
-                                            .max_decimals(3)
-                                            .unit(panels::unit_text(unit))
-                                            .show(ui);
-                                        if let Some(value) = committed_number(&edit.events) {
-                                            bound_edit = Some((b, i, value / per));
-                                        }
-                                    }
-                                }
-                            }
-                            if count >= 2 {
-                                Divider::vertical().show(ui);
-                                if Button::new("Unite")
-                                    .id_salt("opt-unite")
-                                    .size(ControlSize::Sm)
-                                    .show(ui)
-                                    .clicked()
-                                {
-                                    do_unite = true;
-                                }
-                                if Button::new("Minus Front")
-                                    .id_salt("opt-minus-front")
-                                    .size(ControlSize::Sm)
-                                    .show(ui)
-                                    .clicked()
-                                {
-                                    do_minus = true;
-                                }
-                            }
-                        }
-                        {
-                            Divider::vertical().show(ui);
-                            let _ = ToggleButton::new("Rulers", Bind::bound(&mut show_rulers))
-                                .id_salt("opt-rulers")
-                                .icon(IconId::new("ruler"))
-                                .size(ControlSize::Sm)
-                                .show(ui);
-                            let _ = ToggleButton::new("Grid", Bind::bound(&mut show_grid))
-                                .id_salt("opt-grid")
-                                .icon(IconId::new("grid"))
-                                .size(ControlSize::Sm)
-                                .show(ui);
-                        }
-                    });
+                    }
+                }
+                {
+                    Divider::vertical().show(ui);
+                    let _ = ToggleButton::new("Rulers", Bind::bound(&mut show_rulers))
+                        .id_salt("opt-rulers")
+                        .icon(IconId::new("ruler"))
+                        .size(ControlSize::Sm)
+                        .show(ui);
+                    let _ = ToggleButton::new("Grid", Bind::bound(&mut show_grid))
+                        .id_salt("opt-grid")
+                        .icon(IconId::new("grid"))
+                        .size(ControlSize::Sm)
+                        .show(ui);
+                }
             });
 
         self.panels.pivot = pivot;
@@ -5834,7 +5810,7 @@ impl StencilApp {
                 let _ = Section::fixed("Select")
                     .id_salt("tools-select")
                     .show(ui, |ui, _| {
-                        ui.horizontal_wrapped(|ui| {
+                        Row::new().wrap(true).show(ui, |ui, _| {
                             let _ = ToggleButton::new("Lasso select", Bind::bound(&mut lasso))
                                 .id_salt("tools-lasso")
                                 .icon(IconId::new("lasso"))
@@ -5861,7 +5837,7 @@ impl StencilApp {
                 let _ = Section::fixed("Add")
                     .id_salt("tools-add")
                     .show(ui, |ui, _| {
-                        ui.horizontal_wrapped(|ui| {
+                        Row::new().wrap(true).show(ui, |ui, _| {
                             for (label, icon, tool) in [
                                 ("Rectangle", "rectangle", ToolsAction::Rectangle),
                                 ("Image", "image", ToolsAction::Image),
@@ -5933,51 +5909,28 @@ impl StencilApp {
             inspector = inspector.kind(kind);
         }
         let _ = inspector.show(ui, |ui, _| {
-            if !self.send_mode {
-                // Inspector's native Panel already scrolls. Keep the same regular body inset
-                // without nesting an egui scroll area and frame inside it.
-                craft_ui::layout_components::Stack::new()
-                    .pad(craft_ui::contract::Pad::Regular)
-                    .fill_width()
-                    .show(ui, |ui, _| self.inspector(ui));
-                return;
-            }
-            // Leave the independent Send pane layout unchanged.
-            // `Inspector` uses `Pad::None` for its body while its header uses `Pad::Regular`.
-            // Inset the scrolled body with the same `space.pad.regular` token so text and
-            // sections never sit flush against the panel edge.
-            let pad = {
-                let env = craft_ui::runtime::env::Env::of(ui);
-                let style = craft_ui::style::StyleCx::of_env(ui.ctx(), &env);
-                style.tokens.space.pad.regular.round() as i8
-            };
-            // The Send settings are long; they scroll when the dock is short.
-            egui::ScrollArea::vertical()
-                .id_salt("stencilcraft-inspector-scroll")
-                .auto_shrink([false, true])
-                .show(ui, |ui| {
-                    egui::Frame::NONE
-                        .inner_margin(egui::Margin::symmetric(pad, pad))
-                        .show(ui, |ui| {
-                            if self.send_mode {
-                                let _ = Text::new(
-                                    "Review your material and machine settings before cutting.",
-                                )
+            // Inspector owns the scroll region for both Properties and Send.
+            Stack::new()
+                .pad(craft_ui::contract::Pad::Regular)
+                .fill_width()
+                .show(ui, |ui, _| {
+                    if self.send_mode {
+                        let _ =
+                            Text::new("Review your material and machine settings before cutting.")
                                 .role(TypeRole::Caption)
                                 .shade(Shade::Muted)
                                 .show(ui);
-                                self.send_tab(ui);
-                                if Button::new("← Back to canvas")
-                                    .id_salt("send-back")
-                                    .show(ui)
-                                    .clicked()
-                                {
-                                    self.send_mode = false;
-                                }
-                            } else {
-                                self.inspector(ui);
-                            }
-                        });
+                        self.send_tab(ui);
+                        if Button::new("← Back to canvas")
+                            .id_salt("send-back")
+                            .show(ui)
+                            .clicked()
+                        {
+                            self.send_mode = false;
+                        }
+                    } else {
+                        self.inspector(ui);
+                    }
                 });
         });
     }
@@ -6023,7 +5976,7 @@ impl StencilApp {
                         let names = ["X", "Y", "W", "H"];
                         let shown = values;
                         for (a, b) in [(0, 1), (2, 3)] {
-                            ui.horizontal(|ui| {
+                            Row::new().show(ui, |ui, _| {
                                 for index in [a, b] {
                                     let _ = Text::new(names[index]).role(TypeRole::Label).show(ui);
                                     let min = if index < 2 { -10_000.0 } else { 0.01 };
@@ -6043,7 +5996,7 @@ impl StencilApp {
                                 }
                             });
                         }
-                        ui.horizontal_wrapped(|ui| {
+                        Row::new().wrap(true).show(ui, |ui, _| {
                             for (label, op) in [
                                 ("−15°", ShapeAction::Rotate(-15.0)),
                                 ("+15°", ShapeAction::Rotate(15.0)),
@@ -6098,7 +6051,7 @@ impl StencilApp {
             let _ = Section::new("Pathfinder")
                 .id_salt("inspector-pathfinder")
                 .show(ui, |ui, _| {
-                    ui.horizontal_wrapped(|ui| {
+                    Row::new().wrap(true).show(ui, |ui, _| {
                         for (label, op) in [
                             ("Unite", BooleanOperation::Union),
                             ("Minus Front", BooleanOperation::Difference),
@@ -6151,7 +6104,7 @@ impl StencilApp {
                 }
                 None => {}
             }
-            ui.horizontal(|ui| {
+            Row::new().show(ui, |ui, _| {
                 if Button::new("−15°")
                     .id_salt("inspector-rotate-ccw")
                     .show(ui)
@@ -6524,21 +6477,25 @@ impl StencilApp {
             return;
         }
         if let Some(summary) = &self.send.summary {
-            let response = ui
-                .group(|ui| {
+            let response = Stack::new()
+                .pad(craft_ui::contract::Pad::Control)
+                .fill_width()
+                .show(ui, |ui, _| {
                     let _ = Text::new("Cutter result")
                         .role(TypeRole::BodyStrong)
                         .show(ui);
-                    egui::ScrollArea::vertical()
+                    Stack::new()
                         .id_salt("cutter-result")
-                        .max_height(160.0)
-                        .show(ui, |ui| {
+                        .room_height(160.0)
+                        .fill_width()
+                        .scroll(craft_ui::contract::Scroll::vertical())
+                        .show(ui, |ui, _| {
                             for line in summary {
                                 let _ = Text::new(line.clone()).role(TypeRole::Mono).show(ui);
                             }
                         });
                 })
-                .response;
+                .output;
             if has_new_result {
                 response.scroll_to_me(Some(egui::Align::TOP));
             }
@@ -6610,7 +6567,7 @@ impl StencilApp {
                 .show(ui);
         }
         if classic && self.send.manual_classic {
-            ui.horizontal(|ui| {
+            Row::new().show(ui, |ui, _| {
                 let _ = Text::new("Bluetooth address")
                     .role(TypeRole::Label)
                     .show(ui);
@@ -6688,7 +6645,7 @@ impl StencilApp {
         }
 
         if classic {
-            ui.horizontal(|ui| {
+            Row::new().show(ui, |ui, _| {
                 let _ = Text::new("RFCOMM channel").role(TypeRole::Label).show(ui);
                 panels::number_u8(
                     ui,
@@ -6742,7 +6699,6 @@ impl StencilApp {
             self.send.pressure_override = media.pressure.unwrap_or(10);
             self.send.speed_override = media.speed.unwrap_or(5);
         }
-        ui.add_space(4.0);
         for (label, id, range, value, before) in [
             (
                 "Pressure",
@@ -6823,7 +6779,7 @@ impl StencilApp {
         let _ = Select::new("Tool", Bind::bound(&mut self.send.tool), &tools)
             .id_salt("send-tool")
             .show(ui);
-        ui.horizontal(|ui| {
+        Row::new().show(ui, |ui, _| {
             let _ = Text::new("Tool holder").role(TypeRole::Label).show(ui);
             let max = caps.and_then(|c| c.tool_holders).unwrap_or(1).max(1);
             self.send.holder = self.send.holder.clamp(1, max);
@@ -6879,7 +6835,7 @@ impl StencilApp {
                 .show(ui);
         }
         if self.send.set_blade_depth {
-            ui.horizontal(|ui| {
+            Row::new().show(ui, |ui, _| {
                 let _ = Text::new("AutoBlade depth").role(TypeRole::Label).show(ui);
                 panels::number_u8(
                     ui,
@@ -6996,14 +6952,10 @@ impl StencilApp {
             self.home_body(ui);
             return;
         }
-        // The tab row gets the theme's panel colour: behind it the dock's canvas background
-        // shows through, which stays black in light mode.
-        egui::Frame::NONE
-            .fill(ui.visuals().panel_fill)
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                self.tab_strip(ui);
-            });
+        Stack::new()
+            .fill_width()
+            .surface(craft_ui::style::SurfaceKind::Chrome)
+            .show(ui, |ui, _| self.tab_strip(ui));
         // Keep the workspace rulers, cutting mat, and vector canvas coordinates LTR in RTL UI.
         ui.scope(|ui| {
             ui.style_mut().right_to_left = false;
@@ -8361,7 +8313,7 @@ impl StencilApp {
         }
     }
 
-    pub fn status_bar(&mut self, parent: &mut egui::Ui) {
+    pub fn status_bar(&mut self, ui: &mut egui::Ui) {
         let unit = stencilcraft_ui_egui::length_unit();
         let info = format!(
             "{:.*} × {:.*} {} | kerf {} | {} shapes",
@@ -8376,71 +8328,65 @@ impl StencilApp {
         let status_msg = self.status.clone();
         let mut zoom_value = f64::from((self.view.zoom * 100.0).round().clamp(5.0, 40000.0));
 
-        egui::Panel::bottom("status")
-            .frame(egui::Frame::NONE)
-            .show_separator_line(false)
-            .show(parent, |ui| {
-                // The old bar's leading and trailing cells, in reading order in the bar's body.
-                let _ = Bar::new(i18n::t("Status"), BarKind::Status)
-                    .id_salt("stencilcraft-status")
-                    .show(ui, |ui, _| {
-                        if Button::new(i18n::t("Fit"))
-                            .id_salt("status-fit")
-                            .size(ControlSize::Sm)
-                            .tooltip(i18n::t("Fit the mat and board (F)"))
-                            .show(ui)
-                            .clicked()
-                        {
-                            self.pending_view_command = Some(CanvasViewCommand::Fit);
-                        }
-                        if Button::new(i18n::t("Center"))
-                            .id_salt("status-center")
-                            .size(ControlSize::Sm)
-                            .tooltip(i18n::t("Center the mat and board (C)"))
-                            .show(ui)
-                            .clicked()
-                        {
-                            self.pending_view_command = Some(CanvasViewCommand::Center);
-                        }
-                        if IconButton::new(IconId::new("minus"))
-                            .label(i18n::t("Zoom out"))
-                            .id_salt("status-zoom-out")
-                            .show(ui)
-                            .clicked()
-                        {
-                            self.pending_zoom = Some((self.view.zoom / 1.2).clamp(0.05, 400.0));
-                        }
-                        let mut shown_zoom = zoom_value;
-                        let edit = Slider::new(Bind::bound(&mut shown_zoom), 5.0..=40000.0)
-                            .label(i18n::t("Zoom"))
-                            .id_salt("canvas-zoom")
-                            .scale(SliderScale::Log)
-                            .step(1.0)
-                            .show(ui);
-                        if apply_edit(&mut zoom_value, &mut self.zoom_before, &edit.events) {
-                            self.pending_zoom =
-                                Some((zoom_value as f32 / 100.0).clamp(0.05, 400.0));
-                        }
-                        let _ = Text::new(format!("{zoom_value:.0}%")).show(ui);
-                        if IconButton::new(IconId::new("plus"))
-                            .label(i18n::t("Zoom in"))
-                            .id_salt("status-zoom-in")
-                            .show(ui)
-                            .clicked()
-                        {
-                            self.pending_zoom = Some((self.view.zoom * 1.2).clamp(0.05, 400.0));
-                        }
-                        Divider::vertical().show(ui);
-                        let _ = Text::new(info.clone()).shade(Shade::Muted).show(ui);
-                        let _ = StatusMessage::new(status_msg.clone()).show(ui);
-                        Divider::vertical().show(ui);
-                        let _ = Text::new(i18n::fill(
-                            "Tool: {tool}",
-                            &[("tool", &i18n::t(self.active_tool.label()))],
-                        ))
-                        .tooltip(i18n::t("Space+drag or middle-drag to pan · wheel to zoom"))
-                        .show(ui);
-                    });
+        // The old bar's leading and trailing cells, in reading order in the bar's body.
+        let _ = Bar::new(i18n::t("Status"), BarKind::Status)
+            .id_salt("stencilcraft-status")
+            .show(ui, |ui, _| {
+                if Button::new(i18n::t("Fit"))
+                    .id_salt("status-fit")
+                    .size(ControlSize::Sm)
+                    .tooltip(i18n::t("Fit the mat and board (F)"))
+                    .show(ui)
+                    .clicked()
+                {
+                    self.pending_view_command = Some(CanvasViewCommand::Fit);
+                }
+                if Button::new(i18n::t("Center"))
+                    .id_salt("status-center")
+                    .size(ControlSize::Sm)
+                    .tooltip(i18n::t("Center the mat and board (C)"))
+                    .show(ui)
+                    .clicked()
+                {
+                    self.pending_view_command = Some(CanvasViewCommand::Center);
+                }
+                if IconButton::new(IconId::new("minus"))
+                    .label(i18n::t("Zoom out"))
+                    .id_salt("status-zoom-out")
+                    .show(ui)
+                    .clicked()
+                {
+                    self.pending_zoom = Some((self.view.zoom / 1.2).clamp(0.05, 400.0));
+                }
+                let mut shown_zoom = zoom_value;
+                let edit = Slider::new(Bind::bound(&mut shown_zoom), 5.0..=40000.0)
+                    .label(i18n::t("Zoom"))
+                    .id_salt("canvas-zoom")
+                    .scale(SliderScale::Log)
+                    .step(1.0)
+                    .show(ui);
+                if apply_edit(&mut zoom_value, &mut self.zoom_before, &edit.events) {
+                    self.pending_zoom = Some((zoom_value as f32 / 100.0).clamp(0.05, 400.0));
+                }
+                let _ = Text::new(format!("{zoom_value:.0}%")).show(ui);
+                if IconButton::new(IconId::new("plus"))
+                    .label(i18n::t("Zoom in"))
+                    .id_salt("status-zoom-in")
+                    .show(ui)
+                    .clicked()
+                {
+                    self.pending_zoom = Some((self.view.zoom * 1.2).clamp(0.05, 400.0));
+                }
+                Divider::vertical().show(ui);
+                let _ = Text::new(info.clone()).shade(Shade::Muted).show(ui);
+                let _ = StatusMessage::new(status_msg.clone()).show(ui);
+                Divider::vertical().show(ui);
+                let _ = Text::new(i18n::fill(
+                    "Tool: {tool}",
+                    &[("tool", &i18n::t(self.active_tool.label()))],
+                ))
+                .tooltip(i18n::t("Space+drag or middle-drag to pan · wheel to zoom"))
+                .show(ui);
             });
     }
 }
@@ -8696,6 +8642,66 @@ fn request_screenshot(ctx: &egui::Context, path: String, job: control::Job) {
     ctx.request_repaint();
 }
 
+impl StencilApp {
+    fn editor_shell(&mut self, ui: &mut egui::Ui) {
+        use craft_ui::runtime::env::WindowKey;
+        use craft_ui::shell::{AppShell, Slot, SlotSize};
+
+        // Each region reads live editor state, so run it on every pass.
+        AppShell::<Self>::new(WindowKey::main())
+            .title_bar(|_| None, |ui, _, app| app.top_panel(ui))
+            .options_bar(true, |_| None, |ui, _, app| app.options_bar(ui))
+            .status(true, |_| None, |ui, _, app| app.status_bar(ui))
+            .start(
+                Slot::new("tools")
+                    .label(i18n::t("Tools"))
+                    .size(SlotSize::Content)
+                    .reveal(),
+                |_| None,
+                |ui, _, app| app.tool_rail(ui),
+            )
+            .body(|ui, _, app| app.docked_workspace(ui))
+            .show(ui, self);
+    }
+
+    fn tool_rail(&mut self, ui: &mut egui::Ui) {
+        // The shared rail fires its registered tool commands; the normal raw-input hook
+        // applies them on the next pass, just as it does commands from other surfaces.
+        if tool_rail::show(
+            ui,
+            usize::from(self.prefs.rail_columns),
+            &self.rail_slots,
+            &self.active_tool,
+            &mut self.rail_last_used,
+        ) {
+            self.prefs.rail_columns = if self.prefs.rail_columns == 1 { 2 } else { 1 };
+            self.save_prefs();
+        }
+    }
+
+    fn docked_workspace(&mut self, ui: &mut egui::Ui) {
+        let mut workspace = Arc::clone(&self.workspace);
+        let specs = std::mem::take(&mut self.panel_specs);
+        let mut content = WorkspaceContent { app: self };
+        let output = DockArea::new(
+            "StencilCraft workspace",
+            Bind::bound(&mut workspace),
+            &specs,
+            &mut content,
+            DockConfig::default(),
+        )
+        .show(ui);
+        if !output.requested.is_empty()
+            && let Err(error) =
+                Arc::make_mut(&mut workspace).apply_all(output.requested, false, panel_permissions)
+        {
+            content.app.status = format!("workspace layout rejected: {error}");
+        }
+        content.app.workspace = workspace;
+        content.app.panel_specs = specs;
+    }
+}
+
 impl eframe::App for StencilApp {
     #[cfg(target_arch = "wasm32")]
     fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
@@ -8762,66 +8768,30 @@ impl eframe::App for StencilApp {
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
         }
 
-        self.top_panel(ui);
-        self.options_bar(ui);
-        self.status_bar(ui);
+        self.editor_shell(ui);
 
-        // The shared rail fires its registered tool commands; the normal raw-input hook
-        // applies them on the next pass, just as it does commands from other surfaces.
-        if tool_rail::show(
-            ui,
-            usize::from(self.prefs.rail_columns),
-            &self.rail_slots,
-            &self.active_tool,
-            &mut self.rail_last_used,
-        ) {
-            self.prefs.rail_columns = if self.prefs.rail_columns == 1 { 2 } else { 1 };
-            self.save_prefs();
-        }
-
-        let mut workspace = Arc::clone(&self.workspace);
-        let specs = std::mem::take(&mut self.panel_specs);
-        let mut content = WorkspaceContent { app: self };
-        let output = DockArea::new(
-            "StencilCraft workspace",
-            Bind::bound(&mut workspace),
-            &specs,
-            &mut content,
-            DockConfig::default(),
-        )
-        .show(ui);
-        if !output.requested.is_empty()
-            && let Err(error) =
-                Arc::make_mut(&mut workspace).apply_all(output.requested, false, panel_permissions)
-        {
-            content.app.status = format!("workspace layout rejected: {error}");
-        }
-        content.app.workspace = workspace;
-        content.app.panel_specs = specs;
         // Preferences › Defaults: the colours drawn shapes start with, for every document.
-        content.app.engine.new_shape_style = stencilcraft_engine::NewShapeStyle {
-            fill_color: content.app.prefs.default_fill.clone(),
-            line_color: content.app.prefs.default_line.clone(),
+        self.engine.new_shape_style = stencilcraft_engine::NewShapeStyle {
+            fill_color: self.prefs.default_fill.clone(),
+            line_color: self.prefs.default_line.clone(),
         };
-        if let Some(panel) = content.app.pending_panel.take() {
-            content
-                .app
-                .handle_menu_action(TopMenuAction::ShowPanel(panel));
+        if let Some(panel) = self.pending_panel.take() {
+            self.handle_menu_action(TopMenuAction::ShowPanel(panel));
         }
-        content.app.retain_valid_selection();
-        content.app.operation_overlays(ui);
-        content.app.new_document_dialog(ui);
-        content.app.spelling_dialog(ui);
-        contributors::about(ui, &mut content.app.about_open);
-        content.app.design_file_compatibility_dialog(ui);
-        content.app.restore_defaults_dialog(ui);
-        if std::mem::take(&mut content.app.print_requested) {
-            content.app.request_print(ui.ctx());
+        self.retain_valid_selection();
+        self.operation_overlays(ui);
+        self.new_document_dialog(ui);
+        self.spelling_dialog(ui);
+        contributors::about(ui, &mut self.about_open);
+        self.design_file_compatibility_dialog(ui);
+        self.restore_defaults_dialog(ui);
+        if std::mem::take(&mut self.print_requested) {
+            self.request_print(ui.ctx());
         }
-        content.app.print_preview_dialog(ui);
-        if let Some(mut menu) = content.app.native_menu.take() {
-            menu.sync(content.app, ui.ctx());
-            content.app.native_menu = Some(menu);
+        self.print_preview_dialog(ui);
+        if let Some(mut menu) = self.native_menu.take() {
+            menu.sync(self, ui.ctx());
+            self.native_menu = Some(menu);
         }
         ui.ctx().request_repaint();
     }
@@ -12727,6 +12697,30 @@ mod tests {
         assert_eq!(app.ruler_origin, stencilcraft_geom::Point::new(50.0, 25.0));
         app.ruler_origin = stencilcraft_geom::Point::ZERO;
         assert_eq!(app.ruler_origin, stencilcraft_geom::Point::ZERO);
+    }
+
+    #[test]
+    fn editor_shell_keeps_tools_between_options_and_status() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        crate::framework::install_headless(&ctx).unwrap();
+        let mut app = StencilApp::new(None);
+        for columns in [1, 2] {
+            app.prefs.rail_columns = columns;
+            for _ in 0..3 {
+                eframe::App::raw_input_hook(&mut app, &ctx, &mut egui::RawInput::default());
+                frame(&ctx, &mut app, vec![], StencilApp::editor_shell);
+            }
+            eframe::App::raw_input_hook(&mut app, &ctx, &mut egui::RawInput::default());
+            let out = frame(&ctx, &mut app, vec![], StencilApp::editor_shell);
+            let tool = node_rect(&out, "Rectangle");
+            let options = node_rect(&out, "Tool options");
+            let fit = node_rect(&out, "Fit");
+            let canvas = node_rect(&out, "Canvas");
+            assert!(tool.is_positive() && tool.is_finite());
+            assert!(canvas.is_positive() && tool.right() <= canvas.left());
+            assert!(tool.top() >= options.bottom() && tool.bottom() <= fit.top());
+        }
     }
 
     #[test]

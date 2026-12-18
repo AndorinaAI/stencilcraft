@@ -23,31 +23,25 @@ pub fn show(
         .resolved(&DockSizes::of_scope(ui))
         .width(columns);
     let mut toggle = false;
-    egui::Panel::left("stencilcraft-tool-rail-panel")
-        .exact_size(width)
-        .resizable(false)
-        .show_separator_line(false)
-        .frame(egui::Frame::NONE.fill(ui.visuals().panel_fill))
-        .show(ui, |ui| {
-            let out = ToolRail::new(crate::i18n::t("Tools"), slots, current, last_used)
-                .id_salt("stencilcraft-tool-rail")
-                .show_rail(ui, |ui, _| {
-                    let chevron = if columns == 1 {
-                        "chevrons_right"
-                    } else {
-                        "chevrons_left"
-                    };
-                    let label = crate::i18n::t("Toggle tool rail columns");
-                    toggle |= IconButton::new(IconId::new(chevron))
-                        .label(label.clone())
-                        .tooltip(label)
-                        .id_salt("column-toggle")
-                        .show(ui)
-                        .clicked();
-                });
-            if let Some(next) = out.last_used {
-                **last_used = next;
-            }
+    ui.set_width(width);
+    let out = ToolRail::new(crate::i18n::t("Tools"), slots, current, last_used)
+        .id_salt("stencilcraft-tool-rail")
+        .show_rail(ui, |ui, _| {
+            let chevron = if columns == 1 {
+                "chevrons_right"
+            } else {
+                "chevrons_left"
+            };
+            let label = crate::i18n::t("Toggle tool rail columns");
+            toggle |= IconButton::new(IconId::new(chevron))
+                .label(label.clone())
+                .tooltip(label)
+                .id_salt("column-toggle")
+                .show(ui)
+                .clicked();
         });
+    if let Some(next) = out.last_used {
+        **last_used = next;
+    }
     toggle
 }

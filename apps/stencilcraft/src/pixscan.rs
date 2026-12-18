@@ -7,6 +7,7 @@ use craft_theme::{ControlSize, Variant};
 use craft_ui::buttons::Button;
 use craft_ui::contract::{Props as _, Show as _, ShowContainer as _};
 use craft_ui::display::Text;
+use craft_ui::layout_components::Row;
 use craft_ui::sections::Panel;
 use eframe::egui;
 use stencilcraft_engine::Command;
@@ -158,7 +159,7 @@ impl StencilApp {
                 "Import a photo of the page or mat (File › Import › Image), pick it, then click \
                  its four corners: top left, top right, bottom right, bottom left.",
             );
-            ui.horizontal(|ui| {
+            Row::new().show(ui, |ui, _| {
                 detect = button(ui, "Detect Corners", has_image && !picking);
                 pick = button(ui, "Pick Corners", has_image && !picking);
                 reset = button(ui, "Reset", picked > 0 || picking);
