@@ -177,11 +177,7 @@ impl StencilApp {
                         (row < draft.rows).then(|| at(row + 1, col)).flatten(),
                     ];
                     for neighbor in neighbors.into_iter().flatten() {
-                        draw.stroke(
-                            &PaintShape::Path(vec![here, neighbor]),
-                            DataWidth::points(1.0),
-                            ink,
-                        );
+                        draw.stroke_path(vec![here, neighbor], DataWidth::points(1.0), ink);
                     }
                     let handle = egui::Rect::from_center_size(here, egui::vec2(7., 7.));
                     draw.data_fill(&PaintShape::Rect(handle, 1.into()), ink);

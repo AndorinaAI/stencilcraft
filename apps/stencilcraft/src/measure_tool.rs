@@ -68,7 +68,7 @@ impl StencilApp {
             use craft_ui::primitives::{DataWidth, PaintShape};
             let width = DataWidth::points(1.5);
             let ink = craft_ui::style::DataColor::from(colour);
-            draw.stroke(&PaintShape::Path(vec![a, b]), width, ink);
+            draw.stroke_path(vec![a, b], width, ink);
             for end in [a, b] {
                 draw.stroke(&PaintShape::Circle(end, 3.0), width, ink);
             }

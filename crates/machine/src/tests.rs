@@ -630,7 +630,7 @@ fn plotter_dialects_frame_correctly() {
         false,
     )
     .expect("dmpl");
-    assert_eq!(p.transcript()[..3], [";:", "EC1", "U0,394"]);
+    assert_eq!(p.transcript()[..4], [";:", "EC1", "A", "U0,394"]);
     assert_eq!(p.transcript().last().map(String::as_str), Some("@"));
 
     let mut s = CutSettings::for_model(Model::GenericGpgl, &media);

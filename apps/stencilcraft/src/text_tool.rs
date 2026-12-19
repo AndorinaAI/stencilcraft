@@ -632,9 +632,9 @@ impl StencilApp {
         if let Some((base, top)) = caret {
             let (a, b) = (view.world_to_screen(base), view.world_to_screen(top));
             painter.with_draw(|draw| {
-                use craft_ui::primitives::{DataWidth, PaintShape};
-                draw.stroke(
-                    &PaintShape::Path(vec![a, b]),
+                use craft_ui::primitives::DataWidth;
+                draw.stroke_path(
+                    vec![a, b],
                     DataWidth::points(2.0),
                     craft_ui::style::DataColor::from(caret_colour),
                 );
