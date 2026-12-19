@@ -1566,6 +1566,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-machine"
+version = "0.1.0"
+source = "git+https://github.com/storytold/craft-libs?rev=ad4262c58b95e5859d661611a214caf60f7e74a2#ad4262c58b95e5859d661611a214caf60f7e74a2"
+dependencies = [
+ "bluer",
+ "btleplug",
+ "craft-gcode",
+ "craft-geom",
+ "craft-pathops",
+ "craft-plotter",
+ "futures-channel",
+ "futures-util",
+ "js-sys",
+ "nusb",
+ "serde",
+ "serialport",
+ "tokio",
+ "toml",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+]
+
+[[package]]
 name = "craft-mcp"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=ad4262c58b95e5859d661611a214caf60f7e74a2#ad4262c58b95e5859d661611a214caf60f7e74a2"
@@ -6767,22 +6791,8 @@ dependencies = [
 name = "stencilcraft-machine"
 version = "0.1.0"
 dependencies = [
- "bluer",
- "btleplug",
- "craft-gcode",
- "craft-plotter",
- "futures-channel",
- "futures-util",
- "js-sys",
- "nusb",
- "serde",
- "serialport",
+ "craft-machine",
  "stencilcraft-geom",
- "stencilcraft-testkit",
- "tokio",
- "toml",
- "vectorcraft-geom",
- "vectorcraft-pathops",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",

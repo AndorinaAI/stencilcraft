@@ -19,9 +19,8 @@ fn design() -> Vec<Vec<(f64, f64)>> {
     ]
 }
 
-fn transcript(caps: &Capabilities) -> String {
-    let media = Media::by_id(102).unwrap();
-    let mut settings = CutSettings::for_caps(caps, &media);
+fn transcript(caps: &Capabilities, media: &Media) -> String {
+    let mut settings = CutSettings::for_caps(caps, media);
     if caps.cut_width_mm.is_none() {
         settings.media_size_mm = Some((300.0, 300.0));
     }
@@ -43,10 +42,11 @@ fn every_machine_matches_its_golden_transcript() {
     assert!(DeviceRegistry::builtin_error().is_none());
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden");
     let update = std::env::var_os("UPDATE_GOLDEN").is_some();
+    let media = Media::by_id(102).unwrap();
     let mut mismatches = Vec::new();
     for caps in DeviceRegistry::builtin().machines() {
         let path = dir.join(format!("{}.txt", caps.id));
-        let actual = transcript(caps);
+        let actual = transcript(caps, &media);
         if update {
             std::fs::create_dir_all(&dir).unwrap();
             std::fs::write(&path, &actual).unwrap();
