@@ -447,15 +447,27 @@ mod tests {
         });
         assert_eq!(hardware_command(&request), Some("hardware.cut"));
         let doc = crate::machine_menu::test_cut_document((304.8, 304.8)).unwrap();
+        let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let mut worker =
             stencilcraft_mcp::Session::with_engine(stencilcraft_engine::Engine::new(doc))
-                .with_hardware_cancel(Arc::default());
+                .with_hardware_cancel(cancel.clone());
         let reply = worker
             .handle_stdio_line(&request.to_string())
             .unwrap()
             .unwrap();
         let result: serde_json::Value = serde_json::from_str(&reply).unwrap();
         assert_eq!(result["result"]["isError"], false, "{reply}");
+        cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        let cancelled = worker
+            .handle_stdio_line(&request.to_string())
+            .unwrap()
+            .unwrap();
+        let result: serde_json::Value = serde_json::from_str(&cancelled).unwrap();
+        assert_eq!(result["result"]["isError"], true, "{cancelled}");
+        assert!(
+            cancelled.contains("cancelled before sending"),
+            "{cancelled}"
+        );
         let mut editor = stencilcraft_mcp::Session::new().on_editor_thread();
         let batch = serde_json::json!([request,{"id":43,"jsonrpc":"2.0","method":"ping"}]);
         let reply = editor

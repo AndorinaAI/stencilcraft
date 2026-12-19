@@ -501,7 +501,7 @@ JPEG at `dpi` (render capped at 64 million pixels).
 
 On the desktop control socket, send each hardware command as a standalone request. Hardware commands inside a JSON-RPC batch return an error. Other batch entries keep their usual behavior.
 
-The editor must accept a job before the frame timeout. A request that times out before acceptance cannot start later. An accepted job uses the document as it appeared at acceptance and runs on the connection thread. Wait for its final reply, which can take longer than the frame timeout. If the client disconnects, check the cutter before retrying. Linux paired-device inventory needs no editor frame.
+The editor must accept a job before the frame timeout. A request that times out before acceptance cannot start later. An accepted job uses the document as it appeared at acceptance and runs on the connection thread. Wait for its final reply, which can take longer than the frame timeout. The editor checks for cancellation before dispatch and again before submitting the job to the driver. Once submitted, cancellation can stop the wait but cannot guarantee that the cutter will stop moving. If the client disconnects, check the cutter before retrying. Linux paired-device inventory needs no editor frame.
 
 `hardware.devices` enumerates connected cutter-vendor USB descriptors.
 `hardware.cut` takes `model` (catalog id), `location` (from discovery), `mat`,
