@@ -13,3 +13,6 @@ craft-automation = { workspace = true, features = ["ui"] }
 
 [lints]
 workspace = true
+
+[target.'cfg(unix)'.dev-dependencies]
+tempfile = "3"
