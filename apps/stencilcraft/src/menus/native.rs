@@ -84,6 +84,7 @@ fn gate(app: &StencilApp, ctx: &egui::Context) -> Gate {
                 || app.tabs.pending_close.is_some()
                 || app.spelling.is_some()
                 || app.confirm_restore_defaults
+                || app.import_error.is_some()
                 || app.print_preview.is_some(),
         )
         .text_editing(text_active(app, ctx))

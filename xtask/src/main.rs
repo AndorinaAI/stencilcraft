@@ -150,6 +150,7 @@ fn layers() -> Result<(), String> {
         "crates/testkit",
         "crates/machine",
         "crates/generate",
+        "crates/scan",
         "crates/studio",
         "crates/raster",
         "crates/import",

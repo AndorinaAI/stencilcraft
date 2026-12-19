@@ -669,7 +669,13 @@ fn parity_doc() -> stencilcraft_doc::Document {
         doc.push_shape(0, p).unwrap().id
     };
     let cut = add(&mut doc, 0.0);
-    let eng = add(&mut doc, 20.0);
+    let mut square = kurbo::BezPath::new();
+    square.move_to(kurbo::Point::new(0.0, 20.0));
+    square.line_to(kurbo::Point::new(10.0, 20.0));
+    square.line_to(kurbo::Point::new(10.0, 30.0));
+    square.line_to(kurbo::Point::new(0.0, 30.0));
+    square.close_path();
+    let eng = doc.push_shape(0, square).unwrap().id;
     let score = add(&mut doc, 40.0);
     let _orphan = add(&mut doc, 60.0);
     let op = |id: u64, name: &str, kind: OperationKind, members: Vec<u64>| Operation {
@@ -690,10 +696,40 @@ fn parity_doc() -> stencilcraft_doc::Document {
     let mut eng_op = op(2, "engrave", OperationKind::Engrave, vec![eng]);
     eng_op.settings.power = 20.0;
     eng_op.settings.speed_mm_per_min = 3000.0;
+    eng_op.settings.strategy = Some(stencilcraft_doc::Strategy::Fill);
+    eng_op.settings.fill = Some(stencilcraft_doc::SweepSettings {
+        line_interval_mm: 2.5,
+        angle_deg: 0.0,
+        bidirectional: true,
+        overscan_mm: 1.0,
+        cross_hatch: false,
+        flatten_tolerance_mm: 0.01,
+    });
     doc.operations.push(cut_op);
     doc.operations.push(eng_op);
     doc.operations
         .push(op(3, "score", OperationKind::Score, vec![score]));
+    let pixels = stencilcraft_raster::RgbaImage::from_raw(2, 2, vec![0; 16]).unwrap();
+    let png = stencilcraft_raster::encode_png_base64(&pixels).unwrap();
+    let image = doc
+        .push_image(stencilcraft_doc::RasterImage {
+            id: 0,
+            name: "raster".to_string(),
+            x_mm: 0.0,
+            y_mm: 0.0,
+            width_mm: 4.0,
+            height_mm: 4.0,
+            rotation_deg: 0.0,
+            width_px: 2,
+            height_px: 2,
+            png_base64: png.into(),
+            original_png_base64: None,
+        })
+        .unwrap();
+    let mut raster_op = op(4, "raster", OperationKind::Engrave, vec![image]);
+    raster_op.settings.strategy = Some(stencilcraft_doc::Strategy::Raster);
+    raster_op.settings.raster = Some(stencilcraft_doc::RasterSettings::default());
+    doc.operations.push(raster_op);
     doc
 }
 
@@ -701,6 +737,147 @@ fn save_native(doc: &stencilcraft_doc::Document, dir: &std::path::Path) -> PathB
     let path = dir.join("parity.stencilcraft");
     stencilcraft_doc::save_to(doc, path.to_string_lossy().as_ref()).expect("save native document");
     path
+}
+
+#[test]
+fn phase3_fixture_skips_driverless_operations_and_matches_its_golden() {
+    let source = example("phase3/operations-mixed.stencilcraft");
+    let dir = fresh_out_dir();
+    let export = dir.join("operations-mixed.gcode");
+    let mut cmd = bin();
+    cmd.args([
+        "run",
+        "--in",
+        &source,
+        "--export",
+        &export.to_string_lossy(),
+    ]);
+    let run = cmd.output().expect("CLI starts");
+    expect_exit0(&run, &String::from_utf8_lossy(&run.stdout));
+
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    let warnings: Vec<&str> = stderr
+        .lines()
+        .filter(|line| line.starts_with("warning: "))
+        .collect();
+    assert_eq!(
+        warnings.len(),
+        4,
+        "one warning per driverless operation: {stderr}"
+    );
+    for tool in ["Creaser", "Pen", "Punch", "Print"] {
+        assert!(
+            warnings.iter().any(|line| line.contains(tool)),
+            "missing skip warning for {tool}: {stderr}"
+        );
+    }
+
+    let expected =
+        std::fs::read_to_string(ws_root().join("examples/phase3/expected/operations-mixed.gcode"))
+            .expect("read phase 3 golden");
+    let actual = std::fs::read_to_string(&export).expect("read export");
+    assert_eq!(actual, expected, "phase 3 fixture drifted from its golden");
+}
+
+#[test]
+fn phase6_fixtures_load_export_and_round_trip() {
+    let dir = fresh_out_dir();
+    for name in [
+        "sweep-fill",
+        "sweep-crosshatch",
+        "sweep-shallow-edge",
+        "fill-open-path",
+        "raster-gradient",
+        "raster-photo",
+        "raster-missing-image",
+    ] {
+        let source = example(&format!("phase6/{name}.stencilcraft"));
+        let doc = stencilcraft_doc::load_from(&source).expect("fixture loads");
+        doc.validate().expect("fixture validates");
+
+        let again = dir.join(format!("{name}-roundtrip.stencilcraft"));
+        stencilcraft_doc::save_to(&doc, again.to_string_lossy().as_ref()).expect("fixture saves");
+        let reloaded =
+            stencilcraft_doc::load_from(again.to_string_lossy().as_ref()).expect("reload");
+        assert_eq!(doc, reloaded, "{name} must round-trip unchanged");
+
+        let export = dir.join(format!("{name}.gcode"));
+        let mut cmd = bin();
+        cmd.args([
+            "run",
+            "--in",
+            &source,
+            "--export",
+            &export.to_string_lossy(),
+        ]);
+        let run = cmd.output().expect("CLI starts");
+        expect_exit0(&run, &String::from_utf8_lossy(&run.stdout));
+        if name == "fill-open-path" {
+            let stderr = String::from_utf8_lossy(&run.stderr);
+            assert!(
+                stderr.contains("no closed region"),
+                "the open path warns instead of tracing: {stderr}"
+            );
+        }
+
+        let golden = ws_root()
+            .join("examples/phase6/expected")
+            .join(format!("{name}.gcode"));
+        if golden.exists() {
+            let expected = std::fs::read_to_string(&golden).expect("read golden");
+            let actual = std::fs::read_to_string(&export).expect("read export");
+            assert_eq!(actual, expected, "{name} drifted from its golden");
+        }
+    }
+
+    // The missing-image fixture reports the warning and writes no stroke.
+    let empty = dir.join("raster-missing-image.gcode");
+    assert!(
+        std::fs::read_to_string(&empty)
+            .expect("missing-image export")
+            .lines()
+            .all(|line| !line.starts_with("G1 ")),
+        "a Raster operation without an image emits no strokes"
+    );
+
+    // The photo fixture comes from the import path: dark rows burn harder than light ones,
+    // and the transparent column leaves a gap in every scanline.
+    let photo = std::fs::read_to_string(dir.join("raster-photo.gcode")).expect("photo export");
+    let power_on = |row: &str| -> u32 {
+        row.split(" S")
+            .nth(1)
+            .and_then(|rest| rest.split(' ').next())
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(0)
+    };
+    let burns: Vec<&str> = photo
+        .lines()
+        .filter(|line| line.starts_with("G1 ") && !line.contains(" S0 "))
+        .collect();
+    assert!(
+        burns.len() >= 6,
+        "the photo raster burns scanline segments:\n{photo}"
+    );
+    let dark = burns.iter().map(|line| power_on(line)).max().unwrap_or(0);
+    let light = burns
+        .iter()
+        .map(|line| power_on(line))
+        .min()
+        .unwrap_or(u32::MAX);
+    assert!(
+        dark > light,
+        "black rows burn harder than white ones: {dark} vs {light}"
+    );
+
+    // The open-path fixture warns and writes no stroke; it must not trace the outline.
+    let skipped = dir.join("fill-open-path.gcode");
+    assert!(
+        std::fs::read_to_string(&skipped)
+            .expect("open-path export")
+            .lines()
+            .all(|line| !line.starts_with("G1 ")),
+        "a Fill operation without a closed region emits no strokes"
+    );
 }
 
 #[test]

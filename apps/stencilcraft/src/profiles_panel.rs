@@ -342,10 +342,18 @@ impl StencilApp {
     /// Apply a profile to the selected operations, asking first when any of
     /// them has a different kind or settings (OP-03).
     fn request_profile_link(&mut self, index: usize) {
+        let ids = self.selected_operation_ids();
+        self.request_profile_link_to(index, &ids);
+    }
+
+    /// Apply profile `index` to exactly `ids`, asking first when any of them has
+    /// a different kind or settings. The operation row's link glyph names its
+    /// own operation, so it never depends on what is selected.
+    pub(crate) fn request_profile_link_to(&mut self, index: usize, ids: &[u64]) {
         let Some(profile) = self.prefs.profiles.get(index) else {
             return;
         };
-        let ids = self.selected_operation_ids();
+        let ids = ids.to_vec();
         let name = profile.name.clone();
         if ids.is_empty() {
             self.status = format!("select an operation to link to Profile {name}");
@@ -357,7 +365,7 @@ impl StencilApp {
             .filter(|op| operations::profile_differs(op, profile))
             .count();
         if differing > 0 {
-            self.pending_profile_link = Some(index);
+            self.pending_profile_link = Some((index, ids));
             self.profile_link_dialog_open = true;
         } else {
             self.apply_profile_to_selection(index, &ids);
@@ -369,18 +377,33 @@ impl StencilApp {
             return;
         };
         for id in ids {
-            self.run_command(Command::Document(DocumentCommand::OperationSetKind {
-                id: *id,
-                kind: profile.kind,
-            }));
-            self.run_command(Command::Document(DocumentCommand::OperationSetSettings {
+            let Some(op) = self.engine.doc.operations.iter().find(|op| op.id == *id) else {
+                continue;
+            };
+            // The engine keeps all geometry when the kind changes and clears any
+            // obsolete strategy override before we apply the new profile settings.
+            let mut commands = Vec::with_capacity(3);
+            if op.kind != profile.kind {
+                commands.push(DocumentCommand::OperationSetKind {
+                    id: *id,
+                    kind: profile.kind,
+                });
+            }
+            commands.push(DocumentCommand::OperationSetSettings {
                 id: *id,
                 settings: profile.settings.clone(),
-            }));
-            self.run_command(Command::Document(DocumentCommand::OperationSetColor {
+                drop_incompatible_members: false,
+            });
+            commands.push(DocumentCommand::OperationSetColor {
                 id: *id,
                 color: Some(profile.color.clone()),
-            }));
+            });
+            for command in commands {
+                if let Err(error) = self.run_command_result(Command::Document(command)) {
+                    self.status = format!("could not link profile {}: {error}", profile.name);
+                    return;
+                }
+            }
             self.detached_ops.remove(id);
         }
         self.status = format!(
@@ -459,20 +482,34 @@ impl StencilApp {
         }
     }
 
-    /// Write the profile library to a JSON file the user picks (OP-03).
+    /// Write the profile library to a JSON file the user picks (OP-03). Only the
+    /// profiles importing can take back are written: a Guide profile or an entry
+    /// the loader could not read would make the whole file fail to import.
     #[cfg(not(target_arch = "wasm32"))]
     fn export_profiles(&mut self) {
-        let Some(path) = rfd::FileDialog::new()
-            .set_file_name("profiles.json")
-            .save_file()
-        else {
+        let Some(path) = self.picker.save(&[], "profiles.json") else {
             return;
         };
-        let written = serde_json::to_string_pretty(&self.prefs.profiles)
+        let total = self.prefs.profiles.len();
+        let importable = exportable(&self.prefs.profiles);
+        let written = serde_json::to_string_pretty(&importable)
             .ok()
             .and_then(|json| std::fs::write(&path, json).ok());
         self.status = match written {
-            Some(()) => format!("exported profiles to {}", path.display()),
+            Some(()) => {
+                let mut status = format!(
+                    "exported {} profile(s) to {}",
+                    importable.len(),
+                    path.display()
+                );
+                if importable.len() < total {
+                    status.push_str(&format!(
+                        "; {} not importable omitted",
+                        total - importable.len()
+                    ));
+                }
+                status
+            }
             None => "could not export profiles".to_string(),
         };
     }
@@ -490,10 +527,7 @@ impl StencilApp {
     /// Merge profiles from a JSON file, skipping kinds+settings already present.
     #[cfg(not(target_arch = "wasm32"))]
     fn import_profiles(&mut self) {
-        let Some(path) = rfd::FileDialog::new()
-            .add_filter("Profiles", &["json"])
-            .pick_file()
-        else {
+        let Some(path) = self.picker.open(&[("Profiles", &["json"])]) else {
             return;
         };
         let parsed = std::fs::read_to_string(&path)
@@ -546,6 +580,19 @@ impl StencilApp {
     fn export_profiles(&mut self) {
         self.status = "exporting profiles needs the desktop app".to_string();
     }
+}
+
+/// The profiles a file can carry and a later import can take back: readable, and
+/// with a real `(process, strategy)` pair. Guide and unknown kinds are left out,
+/// matching [`import_profile_list`]'s skip rule, so export and import agree.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn exportable(
+    profiles: &operations::Lenient<operations::Profile>,
+) -> Vec<&operations::Profile> {
+    profiles
+        .iter()
+        .filter(|profile| operations::pair_for_settings(profile.kind, &profile.settings).is_some())
+        .collect()
 }
 
 /// What importing a profile list did.
@@ -602,7 +649,9 @@ pub fn import_profile_list(
             ids.take(profile.id);
         }
         profile.definition = match operations::pair_for_kind(profile.kind) {
-            Some((process, strategy)) => {
+            Some((process, kind_strategy)) => {
+                // An explicit strategy (Laser/Raster on an Engrave) wins over the kind's default.
+                let strategy = profile.settings.strategy.unwrap_or(kind_strategy);
                 operations::ensure_definition(definitions, profiles, process, strategy)
             }
             // A Guide profile has no physical definition; it is kept as it was read.
@@ -651,7 +700,7 @@ pub fn extraction_status(found: &operations::Extraction) -> String {
 }
 
 /// The line under a profile's name: its definition and settings. A physical profile whose
-/// definition is missing is flagged for review; a Guide has no definition by design.
+/// definition is missing shows its kind and strategy; a Guide has no definition by design.
 fn profile_row_summary(
     profile: &operations::Profile,
     definitions: &[operations::Definition],
@@ -662,8 +711,11 @@ fn profile_row_summary(
             operations::definition_label(definition),
             profile.summary()
         ),
-        None if operations::pair_for_kind(profile.kind).is_none() => profile.summary(),
-        None => format!("needs review · {}", profile.summary()),
+        None => format!(
+            "{} · {}",
+            operations::profile_pair_label(profile),
+            profile.summary()
+        ),
     }
 }
 
@@ -738,6 +790,110 @@ pub(crate) mod tests {
             app.create_profile_from_choice(operations::DefinitionChoice::Existing(definition));
         let name = app.prefs.profiles.last().map(|p| p.name.clone()).unwrap();
         assert_eq!(status, format!("created profile {name}"));
+    }
+
+    #[test]
+    fn linking_a_profile_to_a_photo_operation_keeps_its_raster_kind() {
+        use stencilcraft_doc::{OperationKind, RasterSettings, Strategy};
+
+        let mut app = StencilApp::new(None);
+        app.place_image(stencilcraft_doc::RasterImage {
+            id: 0,
+            name: "cat-photo.png".to_string(),
+            x_mm: 0.0,
+            y_mm: 0.0,
+            width_mm: 10.0,
+            height_mm: 10.0,
+            rotation_deg: 0.0,
+            width_px: 120,
+            height_px: 144,
+            png_base64: String::new().into(),
+            original_png_base64: None,
+        });
+        let image = app.engine.doc.images[0].id;
+        // Creating the operation is the person's action: a Raster Engrave over the photo.
+        app.run_command_result(Command::Document(DocumentCommand::OperationCreate {
+            name: "Photo".to_string(),
+            kind: OperationKind::Engrave,
+            settings: stencilcraft_doc::OperationSettings {
+                strategy: Some(Strategy::Raster),
+                raster: Some(RasterSettings::default()),
+                ..Default::default()
+            },
+            color: None,
+            icon: None,
+            members: vec![image],
+        }))
+        .expect("operation.create");
+        let op = app.engine.doc.operations[0].id;
+
+        // A weak Raster profile: the same kind and strategy the photo operation
+        // runs, with settings of its own, so the link only changes numbers.
+        let mut profile =
+            operations::Profile::new(9, 0, "Photo draft", OperationKind::Engrave, "#9aa0a6");
+        profile.settings = stencilcraft_doc::OperationSettings {
+            strategy: Some(Strategy::Raster),
+            raster: Some(RasterSettings {
+                line_interval_mm: 0.3,
+                ..RasterSettings::default()
+            }),
+            ..Default::default()
+        };
+        app.prefs.profiles.push(profile);
+        let index = app.prefs.profiles.len() - 1;
+        app.apply_profile_to_selection(index, &[op]);
+
+        let op = &app.engine.doc.operations[0];
+        assert_eq!(op.members, vec![image]);
+        assert_eq!(op.effective_strategy(), Strategy::Raster);
+        assert_eq!(
+            op.settings.raster.as_ref().map(|r| r.line_interval_mm),
+            Some(0.3)
+        );
+        assert!(app.status.contains("linked"), "status: {}", app.status);
+    }
+
+    #[test]
+    fn linking_a_cut_profile_replaces_raster_without_losing_geometry() {
+        use stencilcraft_doc::{OperationKind, OperationSettings, Strategy};
+
+        let mut app = StencilApp::new(None);
+        app.run_command_result(Command::ShapeAddRect {
+            x: 0.0,
+            y: 0.0,
+            width: 5.0,
+            height: 5.0,
+        })
+        .unwrap();
+        let shape = app.engine.doc.shapes[0].id;
+        app.run_command_result(Command::Document(DocumentCommand::OperationCreate {
+            name: "Raster shape".into(),
+            kind: OperationKind::Engrave,
+            settings: OperationSettings {
+                strategy: Some(Strategy::Raster),
+                raster: Some(Default::default()),
+                ..Default::default()
+            },
+            color: None,
+            icon: None,
+            members: vec![shape],
+        }))
+        .unwrap();
+        let id = app.engine.doc.operations[0].id;
+        let index = app.prefs.profiles.len();
+        app.prefs.profiles.push(operations::Profile::new(
+            9,
+            0,
+            "Outline",
+            OperationKind::Cut,
+            "#9aa0a6",
+        ));
+        app.apply_profile_to_selection(index, &[id]);
+        let op = &app.engine.doc.operations[0];
+        assert_eq!(op.members, vec![shape]);
+        assert_eq!(op.kind, OperationKind::Cut);
+        assert!(op.settings.strategy.is_none() && op.settings.raster.is_none());
+        assert!(!operations::profile_differs(op, &app.prefs.profiles[index]));
     }
 
     #[test]
@@ -821,12 +977,18 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_guide_profile_is_not_flagged_for_review() {
+    fn a_profile_without_a_definition_is_not_flagged_for_review() {
         let guide = imported("Guide", stencilcraft_doc::OperationKind::Guide, 10.0);
         let summary = profile_row_summary(&guide, &[]);
         assert!(!summary.contains("needs review"), "{summary}");
         let cut = imported("Cut", stencilcraft_doc::OperationKind::Cut, 10.0);
-        assert!(profile_row_summary(&cut, &[]).starts_with("needs review"));
+        let cut = profile_row_summary(&cut, &[]);
+        assert!(!cut.contains("needs review"), "{cut}");
+        assert!(cut.starts_with(&operations::profile_pair_label(&imported(
+            "Cut",
+            stencilcraft_doc::OperationKind::Cut,
+            10.0
+        ))));
     }
 
     #[test]
@@ -907,6 +1069,31 @@ pub(crate) mod tests {
             operations::DEFAULT_PROFILE_LIMIT,
         );
         assert!(operations::next_profile_id(&profiles).is_some());
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn export_omits_guide_profiles_and_unreadable_entries() {
+        let mut cut = imported("Cut", stencilcraft_doc::OperationKind::Cut, 10.0);
+        cut.id = 1;
+        let guide = imported("Guide", stencilcraft_doc::OperationKind::Guide, 10.0);
+        let mut list = serde_json::to_value(vec![cut, guide]).unwrap();
+        list.as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({ "id": "not a number" }));
+        let loaded: operations::Lenient<operations::Profile> =
+            serde_json::from_value(list).unwrap();
+        assert_eq!(loaded.len(), 2);
+        assert_eq!(loaded.unreadable_len(), 1);
+
+        let exportable = exportable(&loaded);
+        assert_eq!(exportable.len(), 1, "only the importable Cut profile");
+        assert_eq!(exportable[0].name, "Cut");
+        let json = serde_json::to_string(&exportable).unwrap();
+        let back: Vec<operations::Profile> = serde_json::from_str(&json)
+            .expect("what we export is a plain profile list import can read");
+        assert_eq!(back.len(), 1);
+        assert_eq!(back[0].name, "Cut");
     }
 
     #[test]

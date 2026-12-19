@@ -44,6 +44,68 @@ fn total_area(engine: &Engine) -> f64 {
 }
 
 #[test]
+fn operation_create_takes_shapes_and_images_whatever_the_strategy() {
+    use stencilcraft_doc::{OperationKind, OperationSettings, RasterImage, Strategy};
+    use stencilcraft_engine::document::DocumentCommand;
+
+    let mut engine = Engine::default();
+    let shape = add(&mut engine, rect_path(0.0, 0.0, 10.0, 10.0));
+    let image = RasterImage {
+        id: 0,
+        name: "source".to_string(),
+        x_mm: 0.0,
+        y_mm: 0.0,
+        width_mm: 10.0,
+        height_mm: 10.0,
+        rotation_deg: 0.0,
+        width_px: 1,
+        height_px: 1,
+        png_base64: "x".into(),
+        original_png_base64: None,
+    };
+    let Effect::ImageAdded { id: image } = engine.run(Command::ImagePlace { image }).unwrap()
+    else {
+        panic!("image.place");
+    };
+    let create = |strategy: Strategy, members: Vec<u64>| {
+        Command::Document(DocumentCommand::OperationCreate {
+            name: "pass".to_string(),
+            kind: OperationKind::Engrave,
+            settings: OperationSettings {
+                strategy: Some(strategy),
+                raster: (strategy == Strategy::Raster).then(Default::default),
+                fill: (strategy == Strategy::Fill).then(Default::default),
+                ..OperationSettings::default()
+            },
+            color: None,
+            icon: None,
+            members,
+        })
+    };
+
+    engine
+        .run(create(Strategy::Raster, vec![image, shape]))
+        .unwrap();
+    assert_eq!(
+        engine.doc.operations.last().map(|o| o.members.clone()),
+        Some(vec![image, shape]),
+        "a Raster operation takes an image and a shape"
+    );
+    engine
+        .run(create(Strategy::Fill, vec![image, shape]))
+        .unwrap();
+    assert_eq!(
+        engine.doc.operations.last().map(|o| o.members.clone()),
+        Some(vec![image, shape]),
+        "a Fill operation takes the same members"
+    );
+    assert!(
+        engine.run(create(Strategy::Fill, vec![404])).is_err(),
+        "an id that names no object is still refused"
+    );
+}
+
+#[test]
 fn slice_makes_three_pieces_whose_areas_sum_to_the_union() {
     let mut engine = Engine::default();
     let a = add(&mut engine, rect_path(0.0, 0.0, 20.0, 20.0));

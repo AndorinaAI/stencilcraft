@@ -13,6 +13,8 @@ thiserror = { workspace = true }
 stencilcraft-dispatch = { workspace = true }
 stencilcraft-doc = { workspace = true }
 stencilcraft-geom = { workspace = true }
+stencilcraft-raster = { workspace = true }
+stencilcraft-scan = { workspace = true }
 
 [lints]
 workspace = true

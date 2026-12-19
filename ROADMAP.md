@@ -72,6 +72,9 @@ Completed items should be marked here only when behavior is usable end-to-end.
   metadata snapshots. The desktop exposes duplication for selected objects.
 - [ ] Add pen and node editing; continue expanding path construction and editing. The desktop supports click, box and lasso selection, additive multi-select, drag-to-move, Pathfinder operations, alignment/distribution, and primary-shape rotate/scale controls.
 - [x] Add image import and threshold silhouette trace-to-path workflow for PNG/JPEG, with a configurable threshold and geometry/resource limits; full-color tracing and embedded raster editing remain open. Object › Fit Image to Board centres a placed image at its pixel aspect ratio in one undo step (automation: `image.fit-board`).
+- [x] Add the laser Fill (sweep scan lines) and Raster (per-operation image luminance)
+  strategies to the document, engine, G-code export and operation settings, with
+  strategy-aware membership and byte parity across desktop, CLI and MCP.
 - [ ] Add text objects and text-to-path conversion without bundling fonts; define a user
   font/shaping integration point.
 - [ ] Expand SVG fidelity: external references, `@media`, masks, filters (clipping,
@@ -135,6 +138,14 @@ Completed items should be marked here only when behavior is usable end-to-end.
   preparation mats with nominal and usable sizes. See [machine setup](docs/machine.md).
 - 2026-12-08 — Panels › Stroke edits path width in display units, with millimetres in native
   documents and automation. File › Export Artwork SVG writes visual paths at page size.
+- 2026-12-07 — A placed image can be turned from its knob again: a press on the knob counted as empty
+  canvas and deselected the image (only its corner and edge handles were recognised, not the knob a shape's
+  box has). Measured: found by a Weston scenario that drags the knob on the real window (failed before,
+  passes after); `cargo xtask ci`.
+- 2026-12-07 — Geometry: a placed image's row carries the same operation tags as a shape row (pills
+  that open the operation's menu) and is dimmed until an operation holds it; the tag was missing, so
+  an image given to a Raster operation looked unassigned. Measured: new test
+  `an_image_row_carries_its_operation_tag_like_a_shape_row` fails without the change.
 - 2026-12-05 — Bluetooth LE on macOS: Make offers a Bluetooth LE connection and finds
   cutters advertising nearby, through a CoreBluetooth transport (`btleplug`) beside the
   Linux BlueZ one; Bluetooth was Linux only. Measured on a Cameo 5 (firmware V1.05,

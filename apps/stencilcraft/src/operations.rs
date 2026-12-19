@@ -98,9 +98,24 @@ pub fn pair_for_kind(kind: OperationKind) -> Option<(Process, Strategy)> {
     kind.process().map(|process| (process, kind.strategy()))
 }
 
+/// The `(process, strategy)` pair an operation's stored settings name: its
+/// explicit strategy override, else the kind's default. `None` when the override
+/// does not belong to the kind (e.g. a Cut stored with Raster).
+pub fn pair_for_settings(
+    kind: OperationKind,
+    settings: &stencilcraft_doc::OperationSettings,
+) -> Option<(Process, Strategy)> {
+    let process = kind.process()?;
+    let strategy = settings.strategy.unwrap_or_else(|| kind.strategy());
+    (kind_for(process, strategy) == Some(kind)).then_some((process, strategy))
+}
+
 /// The kind a `(process, strategy)` pair names. The nine non-Guide kinds map
 /// one-to-one, so the answer is unique.
 pub fn kind_for(process: Process, strategy: Strategy) -> Option<OperationKind> {
+    if process == Process::Laser && strategy == Strategy::Raster {
+        return Some(OperationKind::Engrave);
+    }
     NON_GUIDE_KINDS
         .into_iter()
         .find(|kind| kind.process() == Some(process) && kind.strategy() == strategy)
@@ -372,6 +387,7 @@ const PROCESS_LABELS: &[(Process, &str)] = &[
 const STRATEGY_LABELS: &[(Strategy, &str)] = &[
     (Strategy::Line, "Line"),
     (Strategy::Fill, "Fill"),
+    (Strategy::Raster, "Raster"),
     (Strategy::Pocket, "Pocket"),
     (Strategy::Drill, "Drill"),
     (Strategy::Score, "Score"),
@@ -432,6 +448,20 @@ pub fn emission_label(kind: OperationKind) -> String {
     }
 }
 
+/// The tool and strategy a profile runs, even while its definition id is unresolved.
+pub fn profile_pair_label(profile: &Profile) -> String {
+    match profile.kind.process() {
+        Some(process) => pair_label(
+            process,
+            profile
+                .settings
+                .strategy
+                .unwrap_or_else(|| profile.kind.strategy()),
+        ),
+        None => kind_label(profile.kind),
+    }
+}
+
 /// The row label of a definition.
 pub fn definition_label(definition: &Definition) -> String {
     pair_label(definition.process, definition.strategy)
@@ -459,9 +489,10 @@ const PROCESS_ORDER: [Process; 7] = [
 ];
 
 /// Declaration order of the strategy axis, so the picker is stable.
-const STRATEGY_ORDER: [Strategy; 9] = [
+const STRATEGY_ORDER: [Strategy; 10] = [
     Strategy::Line,
     Strategy::Fill,
+    Strategy::Raster,
     Strategy::Pocket,
     Strategy::Drill,
     Strategy::Score,
@@ -533,12 +564,18 @@ pub fn new_profile_from_definition(
     let Some(id) = next_profile_id(&profiles.items) else {
         return Err(NewProfileError::IdsExhausted);
     };
+    let raster = strategy == Strategy::Raster;
     let definition = match choice {
         DefinitionChoice::Existing(id) => id,
         DefinitionChoice::Pair(process, strategy) => {
             ensure_definition(definitions, profiles, process, strategy)
         }
     };
+    let mut settings = stencilcraft_doc::OperationSettings::default();
+    if raster {
+        settings.strategy = Some(Strategy::Raster);
+        settings.raster = Some(Default::default());
+    }
     let name = unique_profile_name(&profiles.items, &pair_label(process, strategy));
     let index = profiles.items.len();
     profiles.items.push(Profile {
@@ -546,7 +583,7 @@ pub fn new_profile_from_definition(
         definition,
         name,
         kind,
-        settings: stencilcraft_doc::OperationSettings::default(),
+        settings,
         color: color.into(),
     });
     Ok(index)
@@ -643,7 +680,7 @@ pub fn profile_key(kind: OperationKind, settings: &stencilcraft_doc::OperationSe
 }
 
 /// The largest profile id: profiles are stored in TOML, whose integers are signed 64-bit.
-const MAX_PROFILE_ID: u64 = i64::MAX as u64;
+pub(crate) const MAX_PROFILE_ID: u64 = i64::MAX as u64;
 
 /// The next free profile id after the highest in `profiles`. When the highest id has reached
 /// the storable limit (or `u64::MAX`), the lowest unused id is handed out instead. `None` only
@@ -711,6 +748,7 @@ pub struct Extraction {
     pub created_definitions: usize,
     /// Operations skipped because their settings held a non-finite number.
     pub skipped_non_finite: usize,
+    /// Operations left out because the library already held the saved-profile cap.
     /// Extraction stopped early because no profile id was left to hand out.
     pub ids_exhausted: bool,
     /// Extraction stopped early because the library is at its profile limit.
@@ -729,9 +767,10 @@ pub fn extract_profiles(
 ) -> Extraction {
     let mut report = Extraction::default();
     for op in ops {
-        let Some((process, strategy)) = pair_for_kind(op.kind) else {
+        let Some(process) = op.kind.process() else {
             continue;
         };
+        let strategy = op.effective_strategy();
         if !settings_are_finite(&op.settings) {
             report.skipped_non_finite += 1;
             continue;
@@ -877,14 +916,18 @@ pub fn migrate_profiles(
         else {
             continue;
         };
-        let Some((process, strategy)) = pair_for_kind(kind) else {
+        let Some(process) = kind.process() else {
             report.unmigrated += 1;
             continue;
         };
+        let strategy = profiles.items[index]
+            .settings
+            .strategy
+            .unwrap_or_else(|| kind.strategy());
         let current = definition != 0
             && definitions
                 .iter()
-                .any(|d| d.id == definition && kind_for(d.process, d.strategy) == Some(kind));
+                .any(|d| d.id == definition && d.process == process && d.strategy == strategy);
         if current {
             report.already_current += 1;
             continue;
@@ -936,6 +979,20 @@ fn linked_profile<'a>(
     matching_profile(op, profiles)
 }
 
+/// The operations currently linked to `profile`, in document order.
+pub fn linked_operation_ids(
+    profile: &Profile,
+    ops: &[stencilcraft_doc::Operation],
+    detached: &std::collections::BTreeSet<u64>,
+) -> Vec<u64> {
+    ops.iter()
+        .filter(|op| {
+            !detached.contains(&op.id) && op.kind == profile.kind && op.settings == profile.settings
+        })
+        .map(|op| op.id)
+        .collect()
+}
+
 /// How many operations in the document are linked to `profile` right now.
 pub fn linked_count(
     profile: &Profile,
@@ -952,6 +1009,34 @@ pub fn linked_count(
 /// Whether applying `profile` would change this operation's kind or settings.
 pub fn profile_differs(op: &stencilcraft_doc::Operation, profile: &Profile) -> bool {
     op.kind != profile.kind || op.settings != profile.settings
+}
+
+/// The profile an operation's link toggle takes it to: a profile whose kind and
+/// settings it already runs, else one on the same kind and strategy, else any
+/// profile of its kind. `None` when no profile runs that kind at all.
+pub fn link_candidate<'a>(
+    op: &stencilcraft_doc::Operation,
+    profiles: &'a [Profile],
+) -> Option<&'a Profile> {
+    let of_kind = || {
+        profiles
+            .iter()
+            .filter(move |profile| profile.kind == op.kind)
+    };
+    of_kind()
+        .find(|profile| !profile_differs(op, profile))
+        .or_else(|| {
+            of_kind().find(|profile| effective_strategy_of(profile) == op.effective_strategy())
+        })
+        .or_else(|| of_kind().next())
+}
+
+/// The strategy a profile's settings ask for.
+fn effective_strategy_of(profile: &Profile) -> stencilcraft_doc::Strategy {
+    profile
+        .settings
+        .strategy
+        .unwrap_or_else(|| profile.kind.strategy())
 }
 
 /// `#rrggbb` → egui colour; unparseable text falls back to the muted ink.
@@ -993,6 +1078,43 @@ mod tests {
             members: Vec::new(),
             icon: None,
         }
+    }
+
+    #[test]
+    fn link_candidate_prefers_the_same_kind_and_strategy_then_any_of_the_kind() {
+        let mut exact = profile(1, "Engrave", OperationKind::Engrave);
+        exact.settings.power = 40.0;
+        let mut other_engrave = profile(2, "Score hint", OperationKind::Engrave);
+        other_engrave.settings.power = 90.0;
+        let mut raster = profile(3, "Laser · Raster", OperationKind::Engrave);
+        raster.settings.strategy = Some(Strategy::Raster);
+        let profiles = vec![exact.clone(), other_engrave.clone(), raster.clone()];
+
+        // An operation that already runs a profile takes that one.
+        let mut op = operation(10, "op", OperationKind::Engrave, 40.0);
+        op.settings = exact.settings.clone();
+        assert_eq!(
+            link_candidate(&op, &profiles).map(|p| p.name.clone()),
+            Some("Engrave".to_string())
+        );
+
+        // A Raster operation takes the Raster profile, not the first of its kind.
+        let mut op = operation(11, "photo", OperationKind::Engrave, 80.0);
+        op.settings.strategy = Some(Strategy::Raster);
+        assert_eq!(
+            link_candidate(&op, &profiles).map(|p| p.name.clone()),
+            Some("Laser · Raster".to_string())
+        );
+
+        // With no profile of its strategy, any profile of its kind, and none for
+        // a kind no profile runs.
+        let line = vec![other_engrave.clone()];
+        assert_eq!(
+            link_candidate(&op, &line).map(|p| p.name.clone()),
+            Some("Score hint".to_string())
+        );
+        let cut = operation(12, "cut", OperationKind::Cut, 100.0);
+        assert!(link_candidate(&cut, &profiles).is_none());
     }
 
     #[test]
@@ -1281,6 +1403,26 @@ mod tests {
     }
 
     #[test]
+    fn extraction_stops_at_the_saved_profile_cap_and_reports_the_rest() {
+        let mut definitions = Lenient::default();
+        let mut profiles = Lenient::default();
+        for n in 0..DEFAULT_PROFILE_LIMIT {
+            profiles.push(profile(n as u64 + 1, &format!("P{n}"), OperationKind::Cut));
+        }
+        let ops = [
+            operation(1, "New A", OperationKind::Engrave, 30.0),
+            operation(2, "New B", OperationKind::Engrave, 31.0),
+        ];
+        let report = extract_profiles(&mut profiles, &mut definitions, &ops, DEFAULT_PROFILE_LIMIT);
+        assert_eq!(report.added, 0);
+        assert_eq!(profiles.len(), DEFAULT_PROFILE_LIMIT);
+        assert!(
+            definitions.is_empty(),
+            "no definition is created for a profile that does not fit"
+        );
+    }
+
+    #[test]
     fn migration_assigns_definitions_and_keeps_everything_else() {
         let mut definitions = Lenient::default();
         let mut profiles = Lenient::default();
@@ -1346,6 +1488,30 @@ mod tests {
         assert_eq!(profiles.len(), 2);
         assert_eq!(profiles[0].definition, 1);
         assert_eq!(profiles[1].definition, 1);
+    }
+
+    #[test]
+    fn migration_binds_a_raster_profile_to_the_raster_definition() {
+        let mut definitions = Lenient::default();
+        definitions.push(definition(1, Process::Laser, Strategy::Fill));
+        let mut profiles = Lenient::default();
+        let mut raster = profile(1, "Raster", OperationKind::Engrave);
+        raster.settings.strategy = Some(Strategy::Raster);
+        raster.settings.raster = Some(Default::default());
+        raster.definition = 1;
+        profiles.push(raster);
+
+        let report = migrate_profiles(&mut definitions, &mut profiles);
+        assert_eq!(report.repaired, 1);
+        assert_ne!(
+            profiles[0].definition, 1,
+            "fill definition must not be kept"
+        );
+        assert!(definitions.iter().any(|d| {
+            d.id == profiles[0].definition
+                && d.process == Process::Laser
+                && d.strategy == Strategy::Raster
+        }));
     }
 
     #[test]
@@ -1524,9 +1690,45 @@ mod tests {
     }
 
     #[test]
+    fn pair_for_settings_uses_the_stored_strategy() {
+        let engrave = OperationKind::Engrave;
+        let fill = OperationSettings {
+            strategy: Some(Strategy::Fill),
+            ..OperationSettings::default()
+        };
+        let raster = OperationSettings {
+            strategy: Some(Strategy::Raster),
+            ..OperationSettings::default()
+        };
+        assert_eq!(
+            pair_for_settings(engrave, &fill),
+            Some((Process::Laser, Strategy::Fill))
+        );
+        assert_eq!(
+            pair_for_settings(engrave, &raster),
+            Some((Process::Laser, Strategy::Raster)),
+            "an Engrave stored as Raster imports as the Raster pair"
+        );
+        assert_eq!(
+            pair_for_settings(engrave, &OperationSettings::default()),
+            Some((Process::Laser, Strategy::Fill)),
+            "an unset strategy keeps the kind's default pair"
+        );
+        let bad = OperationSettings {
+            strategy: Some(Strategy::Raster),
+            ..OperationSettings::default()
+        };
+        assert_eq!(
+            pair_for_settings(OperationKind::Cut, &bad),
+            None,
+            "a Cut cannot store the Raster override"
+        );
+    }
+
+    #[test]
     fn selectable_pairs_are_stable() {
         let pairs = selectable_pairs(&[]);
-        assert_eq!(pairs.len(), 9);
+        assert_eq!(pairs.len(), 10);
         assert!(pairs.iter().all(|pair| !pair.defined));
         assert_eq!(pairs, selectable_pairs(&[]), "same input, same order");
 
@@ -1536,9 +1738,10 @@ mod tests {
             .collect();
         assert_eq!(order[0], (Process::Laser, Strategy::Line));
         assert_eq!(order[1], (Process::Laser, Strategy::Fill));
-        assert_eq!(order[4], (Process::Laser, Strategy::Perforate));
-        assert_eq!(order[5], (Process::Pen, Strategy::Line));
-        assert_eq!(order[8], (Process::Print, Strategy::Line));
+        assert_eq!(order[2], (Process::Laser, Strategy::Raster));
+        assert_eq!(order[5], (Process::Laser, Strategy::Perforate));
+        assert_eq!(order[6], (Process::Pen, Strategy::Line));
+        assert_eq!(order[9], (Process::Print, Strategy::Line));
         assert!(
             pairs
                 .iter()
@@ -1547,7 +1750,7 @@ mod tests {
 
         let defined = [definition(1, Process::Laser, Strategy::Fill)];
         let pairs = selectable_pairs(&defined);
-        assert_eq!(pairs.len(), 9);
+        assert_eq!(pairs.len(), 10);
         assert_eq!(
             pairs
                 .iter()
@@ -1597,5 +1800,73 @@ mod tests {
             emission_label(OperationKind::PrintThenCut),
             "Print then cut"
         );
+    }
+
+    #[test]
+    fn raster_pair_is_selectable_and_makes_a_raster_profile() {
+        let pairs = selectable_pairs(&[]);
+        let raster = pairs
+            .iter()
+            .find(|pair| pair.process == Process::Laser && pair.strategy == Strategy::Raster)
+            .expect("laser raster pair");
+        assert_eq!(raster.kind, OperationKind::Engrave);
+
+        let mut definitions: Lenient<Definition> = Lenient::default();
+        let mut profiles: Lenient<Profile> = Lenient::default();
+        let index = new_profile_from_definition(
+            &mut definitions,
+            &mut profiles,
+            DefinitionChoice::Pair(Process::Laser, Strategy::Raster),
+            "#000000",
+            DEFAULT_PROFILE_LIMIT,
+        )
+        .expect("raster profile");
+        let profile = &profiles[index];
+        assert_eq!(profile.kind, OperationKind::Engrave);
+        assert_eq!(profile.settings.strategy, Some(Strategy::Raster));
+        assert!(profile.settings.raster.is_some());
+        assert_eq!(definitions[0].strategy, Strategy::Raster);
+    }
+
+    #[test]
+    fn extraction_keeps_the_raster_strategy() {
+        let settings = stencilcraft_doc::OperationSettings {
+            strategy: Some(Strategy::Raster),
+            raster: Some(Default::default()),
+            ..Default::default()
+        };
+        let op = stencilcraft_doc::Operation {
+            id: 1,
+            name: "raster".to_string(),
+            kind: OperationKind::Engrave,
+            settings,
+            color: None,
+            visible: true,
+            locked: false,
+            members: Vec::new(),
+            icon: None,
+        };
+        let mut definitions: Lenient<Definition> = Lenient::default();
+        let mut profiles: Lenient<Profile> = Lenient::default();
+        let first = extract_profiles(
+            &mut profiles,
+            &mut definitions,
+            std::slice::from_ref(&op),
+            DEFAULT_PROFILE_LIMIT,
+        );
+        assert_eq!(first.added, 1);
+        assert_eq!(definitions[0].strategy, Strategy::Raster);
+        assert_eq!(
+            profiles[0].settings.strategy,
+            Some(Strategy::Raster),
+            "raster must not be extracted as fill"
+        );
+        let second = extract_profiles(
+            &mut profiles,
+            &mut definitions,
+            &[op],
+            DEFAULT_PROFILE_LIMIT,
+        );
+        assert_eq!(second.added, 0, "repeated extraction adds nothing");
     }
 }

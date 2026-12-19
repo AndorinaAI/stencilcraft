@@ -12,3 +12,12 @@ Feature: Menus and panels
   Scenario: the Window menu offers the Profiles panel
     When I open the "Window" menu
     Then "Profiles" is on screen
+
+  @UI-05
+  Scenario: the square-tool repro reaches the G-code preview from the Machine menu
+    Given the menu bar is open
+    And a 20 by 20 mm square on the board
+    When I open the "Machine" menu
+    And I choose "Dry Run (G-code)"
+    Then the G-code preview is open
+    And the dry run has a burn move

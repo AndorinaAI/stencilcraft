@@ -111,6 +111,7 @@ mod operations;
 /// Silhouette-style Transform, Replicate, Offset, Modify and Point Editing panels.
 mod page_setup;
 mod panels;
+mod pickers;
 mod pixscan;
 mod print_marks;
 mod send_modes;
@@ -258,6 +259,18 @@ pub struct UserPrefs {
     /// How strongly the canvas dims behind the G-code preview (0 = no dim, 0.7 = the
     /// slider's maximum).
     pub gcode_preview_dim: f32,
+    /// Profile settings apply straight away, without the shape-count question.
+    pub suppress_profile_apply_confirm: bool,
+}
+
+/// A profile Apply held behind the shape-count question: the settings to commit, how many
+/// distinct shapes the linked operations carry, and whether the user silenced the question.
+#[derive(Clone, Debug)]
+pub struct PendingProfileApply {
+    pub index: usize,
+    pub settings: stencilcraft_doc::OperationSettings,
+    pub shape_count: usize,
+    pub remember: bool,
 }
 
 /// The current profile-model version (OUT-07: profiles carry definition ids).
@@ -379,6 +392,7 @@ impl Default for UserPrefs {
             definitions,
             profiles_version: PROFILE_MODEL_VERSION,
             gcode_preview_dim: 0.35,
+            suppress_profile_apply_confirm: false,
         }
     }
 }
@@ -604,28 +618,79 @@ const CONTROL_REACH_PX: f32 = 10.0;
 const KNOB_REACH_PX: f32 = 60.0;
 
 /// Whether `at` (screen) is on the selection box of `bounds` (millimetres): one of its eight
-/// handles, or the rotate knob on its stem above (or below) the box. The app's canvas widget leaves those
-/// presses to the framework's transform box.
+/// The four corners of an axis-aligned box, clockwise from the top left (millimetres).
+fn box_corners(bounds: stencilcraft_geom::Rect) -> [stencilcraft_geom::Point; 4] {
+    [
+        stencilcraft_geom::Point::new(bounds.x0, bounds.y0),
+        stencilcraft_geom::Point::new(bounds.x1, bounds.y0),
+        stencilcraft_geom::Point::new(bounds.x1, bounds.y1),
+        stencilcraft_geom::Point::new(bounds.x0, bounds.y1),
+    ]
+}
+
+/// The placement a box quad gives an image: the unturned rectangle's origin, width, height and
+/// clockwise turn in degrees. `None` when a side collapsed or the corners are not finite.
+fn image_from_quad(quad: [stencilcraft_geom::Point; 4]) -> Option<(f64, f64, f64, f64, f64)> {
+    let (q0, q1, _, q3) = (quad[0], quad[1], quad[2], quad[3]);
+    let across = q1 - q0;
+    let down = q3 - q0;
+    let (width, height) = (across.hypot(), down.hypot());
+    let centre = quad.iter().fold((0.0, 0.0), |(x, y), p| (x + p.x, y + p.y));
+    let centre = stencilcraft_geom::Point::new(centre.0 / 4.0, centre.1 / 4.0);
+    if !(width.is_finite() && height.is_finite() && centre.x.is_finite() && centre.y.is_finite())
+        || width < 1e-9
+        || height < 1e-9
+    {
+        return None;
+    }
+    let deg = across.y.atan2(across.x).to_degrees().rem_euclid(360.0);
+    let deg = if deg > 180.0 { deg - 360.0 } else { deg };
+    // The image turns about its centre, so the unturned rectangle's origin sits half a size
+    // back from the box's centre.
+    Some((
+        centre.x - width / 2.0,
+        centre.y - height / 2.0,
+        width,
+        height,
+        deg,
+    ))
+}
+
+/// Whether `at` (screen) is on one of the eight handles of the box `corners` (millimetres,
+/// clockwise from the top left).
+fn over_box_handles(
+    view: &stencilcraft_ui_egui::View,
+    corners: [stencilcraft_geom::Point; 4],
+    at: egui::Pos2,
+) -> bool {
+    let corners = corners.map(|p| view.world_to_screen(p));
+    let mids = [(0, 1), (1, 2), (2, 3), (3, 0)].map(|(a, b)| corners[a].lerp(corners[b], 0.5));
+    corners
+        .iter()
+        .chain(&mids)
+        .any(|p| p.distance(at) <= CONTROL_REACH_PX)
+}
+
 fn over_selection_box_part(
     view: &stencilcraft_ui_egui::View,
     bounds: stencilcraft_geom::Rect,
     at: egui::Pos2,
 ) -> bool {
-    let corners = [
-        (bounds.x0, bounds.y0),
-        (bounds.x1, bounds.y0),
-        (bounds.x1, bounds.y1),
-        (bounds.x0, bounds.y1),
-    ]
-    .map(|(x, y)| view.world_to_screen(stencilcraft_geom::Point::new(x, y)));
-    let mids = [(0, 1), (1, 2), (2, 3), (3, 0)].map(|(a, b)| corners[a].lerp(corners[b], 0.5));
-    if corners
-        .iter()
-        .chain(&mids)
-        .any(|p| p.distance(at) <= CONTROL_REACH_PX)
-    {
+    over_box_parts(view, box_corners(bounds), at)
+}
+
+/// Whether `at` (screen) is on a handle of the box with `corners` (world), or on its rotate knob.
+/// A placed image's box is the same box, turned, so it passes its own corners.
+fn over_box_parts(
+    view: &stencilcraft_ui_egui::View,
+    corners: [stencilcraft_geom::Point; 4],
+    at: egui::Pos2,
+) -> bool {
+    if over_box_handles(view, corners, at) {
         return true;
     }
+    let corners = corners.map(|p| view.world_to_screen(p));
+    let mids = [(0, 1), (1, 2), (2, 3), (3, 0)].map(|(a, b)| corners[a].lerp(corners[b], 0.5));
     // Silhouette's rotate knob: on a stem out from the middle of the top side (the bottom side
     // when there is no room above). The stem's whole reach counts, whatever the theme's length.
     let centre = corners[0].lerp(corners[2], 0.5);
@@ -1763,6 +1828,8 @@ pub struct StencilApp {
     pub kerf_preview: bool,
     pub kerf_preview_cache: Option<KerfPreviewCache>,
     pub gcode_preview_cache: preview_panel::GcodePreviewCache,
+    /// A Dry Run asked for the preview; report its result when the job lands.
+    pub dry_run_waiting: bool,
     pub kerf_draft: Option<f64>,
     pub pressure_before: Option<f64>,
     pub speed_before: Option<f64>,
@@ -1781,6 +1848,8 @@ pub struct StencilApp {
     /// This pass the app's canvas widget only hovers: the pointer is over a framework canvas
     /// control's part (the node overlay, the selection box, a guide).
     pub canvas_hover_only: bool,
+    /// The file and folder dialogs; a test or a headless run scripts the answers.
+    pub picker: pickers::Picker,
     pub status: String,
     pub open_path: Option<String>,
     pub send_mode: bool,
@@ -1814,9 +1883,16 @@ pub struct StencilApp {
     /// Links are derived from kind+settings; this detach marker is session-only.
     pub detached_ops: std::collections::BTreeSet<u64>,
     /// A profile application waiting for its differing-settings confirm (OP-03).
-    pub pending_profile_link: Option<usize>,
+    /// A pending operation → profile link: the profile index and the operations
+    /// that asked, captured when the dialog opened.
+    pub pending_profile_link: Option<(usize, Vec<u64>)>,
     /// Whether the profile-link confirm dialog is open.
     pub profile_link_dialog_open: bool,
+    /// A profile Apply waiting for its "this affects N shapes" question, when the user has
+    /// not silenced it with the footer's Don't ask again.
+    pub pending_profile_apply: Option<PendingProfileApply>,
+    /// One-frame open command for the apply confirmation.
+    pub profile_apply_dialog_open: bool,
     /// The open profile-settings popup: the profile index and its anchor (OP-03).
     pub profile_edit: Option<(usize, egui::Response)>,
     /// One-frame open command for the profile-settings popup.
@@ -1827,6 +1903,9 @@ pub struct StencilApp {
     pub op_settings: Option<(u64, egui::Response)>,
     /// One-frame open command for the settings popover.
     pub op_settings_open: bool,
+    /// The engine instance the settings popover was opened on: a pending
+    /// strategy switch belongs to that document, never a same-numbered operation.
+    pub op_settings_engine: Option<u64>,
     /// The rename popover: the operation id and its anchor.
     pub op_rename: Option<(u64, egui::Response)>,
     /// The rename popover stays open until it closes itself.
@@ -1924,6 +2003,8 @@ pub struct StencilApp {
     pub last_shown_panel: Option<WorkspacePanel>,
     /// Preferences › Restore Factory Defaults is waiting for its confirmation.
     pub confirm_restore_defaults: bool,
+    /// The last image import that failed, file and reason; its dialog waits for Close.
+    pub import_error: Option<String>,
     /// Type › Spelling…, while open.
     pub spelling: Option<craft_text::ui::spelling::CheckSpellingDialog>,
     pub selection_name_draft: String,
@@ -1973,6 +2054,8 @@ pub struct StencilApp {
     pub box_part: Option<craft_behavior::geometry::quad::BoxPart>,
     /// The transform a selection-box drag would apply, previewed until release.
     pub box_preview: Option<craft_behavior::kurbo::Affine>,
+    /// The bounds an image-box drag would give the picked image, previewed until release.
+    pub image_box_preview: Option<[stencilcraft_geom::Point; 4]>,
     /// The Arc tool after its first drag: centre and radius are set, the sweep follows the pointer.
     pub arc_draft: Option<arc_draw::ArcDraft>,
     /// The Freehand/Smooth Freehand stroke while the pointer is down.
@@ -2232,6 +2315,7 @@ impl StencilApp {
             kerf_preview: false,
             kerf_preview_cache: None,
             gcode_preview_cache: preview_panel::GcodePreviewCache::default(),
+            dry_run_waiting: false,
             kerf_draft: None,
             pressure_before: None,
             speed_before: None,
@@ -2243,6 +2327,7 @@ impl StencilApp {
             snap_suspended: false,
             group_name_draft: None,
             canvas_hover_only: false,
+            picker: pickers::Picker::from_env(),
             status,
             open_path: open_path.clone(),
             send_mode: false,
@@ -2264,11 +2349,14 @@ impl StencilApp {
             detached_ops: Default::default(),
             pending_profile_link: None,
             profile_link_dialog_open: false,
+            pending_profile_apply: None,
+            profile_apply_dialog_open: false,
             profile_edit: None,
             profile_edit_open: false,
             profile_color_popup: None,
             op_settings: None,
             op_settings_open: false,
+            op_settings_engine: None,
             op_rename: None,
             op_rename_open: false,
             op_rename_text: String::new(),
@@ -2315,6 +2403,7 @@ impl StencilApp {
             measure_line: None,
             spelling: None,
             confirm_restore_defaults: false,
+            import_error: None,
             last_shown_panel: None,
             print_preview: None,
             print_requested: false,
@@ -2352,6 +2441,7 @@ impl StencilApp {
             trace_area_grab: None,
             box_part: None,
             box_preview: None,
+            image_box_preview: None,
             arc_draft: None,
             freehand_stroke: None,
             shape_drag_start: None,
@@ -4109,6 +4199,10 @@ impl StencilApp {
     pub fn handle_keyboard_shortcuts(&mut self, ctx: &egui::Context) {
         stencilcraft_ui_egui::set_length_unit(self.prefs.length_unit);
         self.snap_suspended = craft_ui::runtime::pointer::mods(ctx).cmd;
+        // Import can fail before the dialog has mounted its first frame.
+        if self.import_error.is_some() {
+            return;
+        }
         // Let the top layer handle Escape and navigation before any canvas shortcut.
         if craft_ui::runtime::overlay::any_open(ctx, craft_ui::runtime::overlay::OpenFilter::Keys) {
             return;
@@ -4404,7 +4498,11 @@ impl StencilApp {
                     self.autotrace_latest_image();
                 }
             }
-            Err(error) => self.status = format!("{}: {error}", path.display()),
+            Err(error) => {
+                let message = format!("{}: {error}", path.display());
+                self.import_error = Some(message.clone());
+                self.status = message;
+            }
         }
     }
 
@@ -4449,6 +4547,7 @@ impl StencilApp {
             y,
             width,
             height,
+            rotation_deg: None,
         });
     }
 
@@ -4719,11 +4818,10 @@ impl StencilApp {
             TopMenuAction::NewFromTemplate => self.open_new_document(2),
             #[cfg(not(target_arch = "wasm32"))]
             TopMenuAction::OpenDoc => {
-                if let Some(path) = rfd::FileDialog::new()
-                    .add_filter("StencilCraft", &[stencilcraft_doc::FORMAT_EXTENSION])
-                    .add_filter("Silhouette Studio", &["studio3", "studio"])
-                    .pick_file()
-                {
+                if let Some(path) = self.picker.open(&[
+                    ("StencilCraft", &[stencilcraft_doc::FORMAT_EXTENSION]),
+                    ("Silhouette Studio", &["studio3", "studio"]),
+                ]) {
                     self.open_document(&path.to_string_lossy());
                 }
             }
@@ -4738,14 +4836,14 @@ impl StencilApp {
             TopMenuAction::SaveDoc => {
                 let pick = match &self.open_path {
                     Some(p) => Some(std::path::PathBuf::from(p)),
-                    None => rfd::FileDialog::new()
-                        .add_filter("StencilCraft", &[stencilcraft_doc::FORMAT_EXTENSION])
-                        .set_file_name(format!(
-                            "{}.{}",
-                            self.doc_title,
-                            stencilcraft_doc::FORMAT_EXTENSION
-                        ))
-                        .save_file(),
+                    None => {
+                        let suggested =
+                            format!("{}.{}", self.doc_title, stencilcraft_doc::FORMAT_EXTENSION);
+                        self.picker.save(
+                            &[("StencilCraft", &[stencilcraft_doc::FORMAT_EXTENSION])],
+                            &suggested,
+                        )
+                    }
                 };
                 if let Some(path) = pick {
                     self.save_to(path.to_string_lossy().into_owned());
@@ -4753,34 +4851,28 @@ impl StencilApp {
             }
             #[cfg(not(target_arch = "wasm32"))]
             TopMenuAction::SaveAsDoc => {
-                if let Some(path) = rfd::FileDialog::new()
-                    .add_filter("StencilCraft", &[stencilcraft_doc::FORMAT_EXTENSION])
-                    .set_file_name(self.open_path.clone().unwrap_or_else(|| {
-                        format!("untitled.{}", stencilcraft_doc::FORMAT_EXTENSION)
-                    }))
-                    .save_file()
-                {
+                let suggested = self
+                    .open_path
+                    .clone()
+                    .unwrap_or_else(|| format!("untitled.{}", stencilcraft_doc::FORMAT_EXTENSION));
+                if let Some(path) = self.picker.save(
+                    &[("StencilCraft", &[stencilcraft_doc::FORMAT_EXTENSION])],
+                    &suggested,
+                ) {
                     self.save_to(path.to_string_lossy().into_owned());
                 }
             }
             TopMenuAction::SaveCopyDoc => self.save_copy_dialog(),
             #[cfg(not(target_arch = "wasm32"))]
             TopMenuAction::ImportSvg => {
-                if let Some(path) = rfd::FileDialog::new()
-                    .add_filter("SVG", &["svg", "svgz"])
-                    .pick_file()
-                {
+                if let Some(path) = self.picker.open(&[("SVG", &["svg", "svgz"])]) {
                     self.import_svg(path);
                 }
             }
             TopMenuAction::ImportImage => self.import_image_dialog(),
             #[cfg(not(target_arch = "wasm32"))]
             TopMenuAction::ExportSvg => {
-                if let Some(path) = rfd::FileDialog::new()
-                    .add_filter("SVG", &["svg"])
-                    .set_file_name("export.svg")
-                    .save_file()
-                {
+                if let Some(path) = self.picker.save(&[("SVG", &["svg"])], "export.svg") {
                     match stencilcraft_import::write_document(&self.engine.doc, "svg", 300.0) {
                         Ok(svg) => {
                             if let Err(e) = std::fs::write(&path, svg) {
@@ -4795,11 +4887,7 @@ impl StencilApp {
             }
             #[cfg(not(target_arch = "wasm32"))]
             TopMenuAction::ExportPrintCutSvg => {
-                if let Some(path) = rfd::FileDialog::new()
-                    .add_filter("SVG", &["svg"])
-                    .set_file_name("print_and_cut.svg")
-                    .save_file()
-                {
+                if let Some(path) = self.picker.save(&[("SVG", &["svg"])], "print_and_cut.svg") {
                     match self.print_sheet_svg() {
                         Ok(svg) => {
                             if let Err(e) = std::fs::write(&path, svg) {
@@ -4815,11 +4903,7 @@ impl StencilApp {
             }
             #[cfg(not(target_arch = "wasm32"))]
             TopMenuAction::ExportDxf => {
-                if let Some(path) = rfd::FileDialog::new()
-                    .add_filter("DXF", &["dxf"])
-                    .set_file_name("export.dxf")
-                    .save_file()
-                {
+                if let Some(path) = self.picker.save(&[("DXF", &["dxf"])], "export.dxf") {
                     match stencilcraft_import::write_document(&self.engine.doc, "dxf", 300.0) {
                         Ok(dxf) => {
                             if let Err(e) = std::fs::write(&path, dxf) {
@@ -4834,10 +4918,9 @@ impl StencilApp {
             }
             #[cfg(not(target_arch = "wasm32"))]
             TopMenuAction::ExportGcode => {
-                if let Some(path) = rfd::FileDialog::new()
-                    .add_filter("G-code", &["gcode", "nc"])
-                    .set_file_name("export.gcode")
-                    .save_file()
+                if let Some(path) = self
+                    .picker
+                    .save(&[("G-code", &["gcode", "nc"])], "export.gcode")
                 {
                     match export_gcode_text(&self.engine.doc, &desktop_gcode_settings()) {
                         Ok(report) => {
@@ -4856,7 +4939,7 @@ impl StencilApp {
             }
             #[cfg(not(target_arch = "wasm32"))]
             TopMenuAction::ExportTiledSvg => {
-                if let Some(dir) = rfd::FileDialog::new().pick_folder() {
+                if let Some(dir) = self.picker.folder() {
                     // Sheets carry registration marks: tiled jobs are assembled by hand.
                     let options = stencilcraft_tiling::SheetOptions {
                         sheet_w: 300.0,
@@ -5097,8 +5180,13 @@ impl StencilApp {
             TopMenuAction::ShowPanel(panel) => self.show_panel(panel),
             TopMenuAction::DirectSelectTool => self.active_tool = ActiveTool::DirectSelect,
             TopMenuAction::DryRun => {
-                self.show_send();
-                self.send.summary = Some(self.encode_send_summary());
+                // The laser program the machine will run, not the cutter outline.
+                self.show_panel(WorkspacePanel::GcodePreview);
+                // Read the program off the UI thread so a dense raster never freezes the
+                // window; the status reports it when the job lands.
+                self.refresh_gcode_preview_now();
+                self.dry_run_waiting = true;
+                self.status = "dry run: generating the preview…".to_string();
             }
             TopMenuAction::Quit => {
                 self.quit_requested = true;
@@ -6964,6 +7052,11 @@ impl StencilApp {
                         &self.selected_shapes,
                     )
                     .is_some_and(|bounds| over_selection_box_part(&view, bounds, at))
+                        || (self.selected_shapes.is_empty()
+                            && self
+                                .selected_image
+                                .and_then(|id| self.engine.doc.get_image(id))
+                                .is_some_and(|image| over_box_parts(&view, image.corners(), at)))
                 });
             let over_guide = self.prefs.show_guides
                 && press_or_hover.is_some_and(|at| over_guide_line(&view, &doc.guides, at));
@@ -6992,6 +7085,9 @@ impl StencilApp {
             if gcode_preview_open {
                 let now = gesture.pointer.time;
                 self.refresh_gcode_preview(now);
+                // The repaint tick paces a real window; a test harness has no wall clock
+                // and would spin its step budget while the worker thread finishes.
+                #[cfg(not(test))]
                 if self.gcode_preview_cache.is_pending() {
                     craft_ui::runtime::frame::request_repaint_after(ui.ctx(), 0.150);
                 }
@@ -7115,8 +7211,9 @@ impl StencilApp {
                         )
                     });
                 }
-                let overlay = self.gcode_preview_overlay(&doc);
-                stencilcraft_ui_egui::paint_gcode_preview(&painter, &view, &overlay);
+                let (overlay, rasters) = self.gcode_preview_overlay(&doc, ui.ctx());
+                stencilcraft_ui_egui::paint_gcode_rasters(&painter, &view, rasters);
+                stencilcraft_ui_egui::paint_gcode_preview(&painter, &view, overlay);
             }
             // The picked image: its outline, moved with a drag in progress.
             if let Some(image) = self
@@ -7131,7 +7228,10 @@ impl StencilApp {
                         .unwrap_or_default(),
                     _ => stencilcraft_geom::Vec2::ZERO,
                 };
-                let corners = stencilcraft_ui_egui::image_corners(image).map(|p| p + shift);
+                let corners = self
+                    .image_box_preview
+                    .unwrap_or_else(|| image.corners())
+                    .map(|p| p + shift);
                 let mut outline = stencilcraft_geom::BezPath::new();
                 for (i, corner) in corners.into_iter().enumerate() {
                     if i == 0 {
@@ -7506,6 +7606,82 @@ impl StencilApp {
             } else {
                 self.box_preview = None;
             }
+            // The same box for a picked image: corners scale in proportion, edges stretch and
+            // the knob above turns it (a raster only packs when it can turn). Presses inside
+            // stay with the image move-drag above; one `image.set-bounds` on release.
+            if self.active_tool == ActiveTool::Select
+                && !overlay_claimed
+                && self.selected_shapes.is_empty()
+                && self.canvas_drag_shape.is_none()
+                && self.canvas_selection_start.is_none()
+                && self.image_drag.is_none()
+                && let Some(image) = self
+                    .selected_image
+                    .and_then(|id| self.engine.doc.get_image(id))
+            {
+                let id = image.id;
+                let corners = image.corners();
+                let bounds = image.bounds();
+                let (w, h) = (image.width_mm, image.height_mm);
+                if w > 0.0 && h > 0.0 {
+                    let state = BoxState::new(corners, image.centre());
+                    let rules = BoxRules::default()
+                        .with_scale(if matches!(self.box_part, Some(BoxPart::Corner(_))) {
+                            ScaleRule::Proportional
+                        } else {
+                            ScaleRule::Free
+                        })
+                        .with_allow(BoxAllow::new(true, false, false).with_warp(false));
+                    let r = craft_draw::ui::TransformBox::new(
+                        "Image box",
+                        Bind::given(state),
+                        bounds,
+                        0.0,
+                    )
+                    .rules(rules)
+                    .rotate_zone(craft_draw::ui::RotateZone::Knob)
+                    .inside_moves(false)
+                    .reference_point(false)
+                    .show_at(ui, body.rect);
+                    overlay_claimed = overlay_claimed || r.hovered.is_some() || r.held.is_some();
+                    if let Some(after) = r.edit.events.committed() {
+                        self.image_box_preview = None;
+                        if let Some((x, y, width, height, rotation_deg)) =
+                            image_from_quad(after.quad)
+                        {
+                            self.run_command(Command::ImageSetBounds {
+                                id,
+                                x,
+                                y,
+                                width,
+                                height,
+                                rotation_deg: Some(rotation_deg),
+                            });
+                        }
+                    } else if let Some(value) = r.edit.value() {
+                        self.image_box_preview = Some(value.quad);
+                    } else if !r.edit.events.is_empty() {
+                        self.image_box_preview = None;
+                    }
+                    if self.image_box_preview.is_none() {
+                        self.box_part = r.hovered.or(r.picked);
+                    }
+                    if let Some(corners) = self.image_box_preview
+                        && let Some((_, texture)) = self.image_textures.get(&id)
+                    {
+                        stencilcraft_ui_egui::paint_texture_quad(
+                            &painter,
+                            &view,
+                            corners,
+                            texture.id(),
+                        );
+                    }
+                } else {
+                    self.image_box_preview = None;
+                }
+            } else {
+                self.image_box_preview = None;
+            }
             // The framework `Canvas` routes plain and Shift+Arrow keys as canvas/window nudges
             // rather than leaving them in egui's raw input. Take any nudge left untaken by the
             // overlays above (guides, node editor, selection box) to pan or nudge the selection.
@@ -7818,6 +7994,19 @@ impl StencilApp {
 
         // Live shape creation via drag
         if self.active_tool.is_shape_creator() && !overlay_claimed {
+            // A click with a drawing tool picks what is under the pointer. The tool stays for
+            // the next shape, but the one it just drew is not the only shape a person can have:
+            // choosing the Select tool to reach the others made the next drag draw another
+            // square instead of picking the one aimed at.
+            if let Some(pointer) = gesture.click {
+                let hit = stencilcraft_ui_egui::hit_test_shape(&doc, &view, pointer, 8.0);
+                self.set_selection(hit);
+                self.selected_image = if hit.is_none() {
+                    stencilcraft_ui_egui::hit_test_image(&doc, &view, pointer)
+                } else {
+                    None
+                };
+            }
             if gesture.started
                 && let Some(press) = gesture.origin.or(gesture.at)
             {
@@ -8634,6 +8823,7 @@ impl eframe::App for StencilApp {
         contributors::about(ui, &mut self.about_open);
         self.design_file_compatibility_dialog(ui);
         self.restore_defaults_dialog(ui);
+        self.import_error_dialog(ui);
         if std::mem::take(&mut self.print_requested) {
             self.request_print(ui.ctx());
         }
@@ -8658,6 +8848,128 @@ mod tests {
         assert_eq!(
             desktop_gcode_settings(),
             stencilcraft_gcode::GcodeSettings::default()
+        );
+    }
+
+    #[test]
+    fn a_square_with_fill_previews_and_exports_scan_lines() {
+        let mut app = StencilApp::new(None);
+        app.run_command(Command::ShapeAddRect {
+            x: 10.0,
+            y: 10.0,
+            width: 30.0,
+            height: 30.0,
+        });
+        let shape = app.engine.doc.shapes().next().expect("one shape").id;
+        app.run_command(Command::Document(DocumentCommand::OperationCreate {
+            name: "engrave".to_string(),
+            kind: stencilcraft_doc::OperationKind::Engrave,
+            settings: stencilcraft_doc::OperationSettings {
+                power: 10.0,
+                speed_mm_per_min: 1000.0,
+                strategy: Some(stencilcraft_doc::Strategy::Fill),
+                fill: Some(stencilcraft_doc::SweepSettings::default()),
+                ..Default::default()
+            },
+            color: None,
+            icon: None,
+            members: vec![shape],
+        }));
+
+        let report = export_gcode_text(
+            &app.engine.doc,
+            &stencilcraft_gcode::GcodeSettings::default(),
+        )
+        .expect("export");
+        assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+        let burns = report
+            .text
+            .lines()
+            .filter(|line| line.starts_with("G1 ") && !line.contains(" S0 "))
+            .count();
+        assert!(
+            burns > 3,
+            "a square drawn with the square tool fills with scan lines:\n{}",
+            report.text
+        );
+
+        app.refresh_gcode_preview(1.0);
+        app.refresh_gcode_preview(1.2);
+        app.gcode_preview_cache.settle();
+        let paths: usize =
+            if let crate::preview_panel::GcodePreviewState::Ready { preview, .. } =
+                app.gcode_preview_cache.state()
+            {
+                preview
+                    .operations
+                    .iter()
+                    .map(|operation| operation.paths.len())
+                    .sum()
+            } else {
+                panic!("the G-code preview is ready after the debounce");
+            };
+        assert!(
+            paths > 3,
+            "the preview shows the fill as scan paths, got {paths}"
+        );
+    }
+
+    #[test]
+    fn dry_run_shows_the_laser_program_not_the_cutter_outline() {
+        let mut app = StencilApp::new(None);
+        app.run_command(Command::ShapeAddRect {
+            x: 10.0,
+            y: 10.0,
+            width: 30.0,
+            height: 30.0,
+        });
+        let shape = app.engine.doc.shapes().next().expect("one shape").id;
+        app.run_command(Command::Document(DocumentCommand::OperationCreate {
+            name: "engrave".to_string(),
+            kind: stencilcraft_doc::OperationKind::Engrave,
+            settings: stencilcraft_doc::OperationSettings {
+                power: 10.0,
+                speed_mm_per_min: 1000.0,
+                strategy: Some(stencilcraft_doc::Strategy::Fill),
+                fill: Some(stencilcraft_doc::SweepSettings::default()),
+                ..Default::default()
+            },
+            color: None,
+            icon: None,
+            members: vec![shape],
+        }));
+
+        app.handle_menu_action(TopMenuAction::DryRun);
+        app.gcode_preview_cache.settle();
+
+        assert!(
+            app.workspace
+                .layout()
+                .contains(&WorkspacePanel::GcodePreview),
+            "the dry run opens the G-code preview"
+        );
+        let crate::preview_panel::GcodePreviewState::Ready { report, .. } =
+            app.gcode_preview_cache.state()
+        else {
+            panic!("the dry run computes the program at once");
+        };
+        assert!(
+            !report.warnings.is_empty() || !report.text.is_empty(),
+            "the dry run read the program"
+        );
+        let burns = report
+            .text
+            .lines()
+            .filter(|line| line.starts_with("G1 ") && !line.contains(" S0 "))
+            .count();
+        assert!(
+            burns > 3,
+            "a Fill square is a mass of scan lines, not one outline:\n{}",
+            report.text
+        );
+        assert!(
+            app.send.summary.is_none(),
+            "the cutter dry run is not what this action produced"
         );
     }
 
@@ -8771,6 +9083,7 @@ mod tests {
         let mut app = StencilApp::new(None);
         app.refresh_gcode_preview(0.0);
         app.refresh_gcode_preview(1.0);
+        app.gcode_preview_cache.settle();
         assert!(!app.gcode_preview_cache.is_pending());
         let summary = r#"{"id":1,"method":"doc.summary"}"#;
         let _ = app.handle_control_document_request(summary);
@@ -9496,6 +9809,55 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_image_import_opens_a_dialog_and_keeps_the_status() {
+        let dir = std::env::temp_dir().join(format!("sc-oversize-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // IHDR-only PNG: the decoder refuses the size from the header, before any chunk
+        // scan or pixel allocation, so the test never builds 20 Mpx of image.
+        fn png_header(width: u32, height: u32) -> Vec<u8> {
+            let mut ihdr = Vec::from(*b"IHDR");
+            ihdr.extend_from_slice(&width.to_be_bytes());
+            ihdr.extend_from_slice(&height.to_be_bytes());
+            ihdr.extend_from_slice(&[8, 0, 0, 0, 0]);
+            let mut crc = 0xffff_ffffu32;
+            for byte in &ihdr {
+                crc ^= u32::from(*byte);
+                for _ in 0..8 {
+                    crc = if crc & 1 == 1 {
+                        (crc >> 1) ^ 0xedb8_8320
+                    } else {
+                        crc >> 1
+                    };
+                }
+            }
+            let mut png = Vec::from(*b"\x89PNG\r\n\x1a\n");
+            png.extend_from_slice(&((ihdr.len() - 4) as u32).to_be_bytes());
+            png.extend_from_slice(&ihdr);
+            png.extend_from_slice(&(!crc).to_be_bytes());
+            png.extend_from_slice(&0u32.to_be_bytes());
+            png.extend_from_slice(b"IEND");
+            png.extend_from_slice(&0xae42_6082u32.to_be_bytes());
+            png
+        }
+        let path = dir.join("oversize.png");
+        std::fs::write(&path, png_header(5_000, 4_000)).unwrap();
+        let mut app = StencilApp::new(None);
+        app.import_image(path.clone());
+        assert!(app.engine.doc.images.is_empty(), "nothing is placed");
+        assert!(
+            app.status.contains("oversize.png") && app.status.contains("limit exceeded"),
+            "status: {}",
+            app.status
+        );
+        let dialog = app.import_error.as_deref().unwrap_or_default();
+        assert!(
+            dialog.contains("oversize.png") && dialog.contains("limit exceeded"),
+            "dialog: {dialog}"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn png_autotrace_cuts_round_transparency_only() {
         let dir = std::env::temp_dir().join(format!("sc-autotrace-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -9937,6 +10299,22 @@ mod tests {
             (bounds.center() - Point::new(50.0, 50.0)).hypot() < 1e-6,
             "{bounds:?}"
         );
+    }
+
+    #[test]
+    fn delete_does_not_reach_the_selection_behind_an_import_error() {
+        let mut app = StencilApp::new(None);
+        app.run_command(Command::ShapeAddRect {
+            x: 3.0,
+            y: 4.0,
+            width: 12.0,
+            height: 8.0,
+        });
+        app.set_selection([1]);
+        app.import_error = Some("Invalid image".into());
+        press_key(&mut app, egui::Key::Delete, egui::Modifiers::NONE);
+        assert_eq!(app.selected_shapes, vec![1]);
+        assert!(app.engine.doc.get_shape(1).is_some());
     }
 
     #[test]
@@ -10547,6 +10925,39 @@ mod tests {
     }
 
     #[test]
+    fn a_turned_boxs_rotate_knob_is_a_box_part_not_empty_canvas() {
+        // A press on a placed image's knob must not fall through to the canvas, which would
+        // deselect the image: the knob sits outside its corners, along the turned top side.
+        let view = stencilcraft_ui_egui::View::default();
+        let (cx, cy, half_w, half_h) = (40.0_f64, 40.0_f64, 20.0_f64, 15.0_f64);
+        let turn = 30.0_f64.to_radians();
+        let at_corner = |dx: f64, dy: f64| {
+            stencilcraft_geom::Point::new(
+                cx + dx * turn.cos() - dy * turn.sin(),
+                cy + dx * turn.sin() + dy * turn.cos(),
+            )
+        };
+        let corners = [
+            at_corner(-half_w, -half_h),
+            at_corner(half_w, -half_h),
+            at_corner(half_w, half_h),
+            at_corner(-half_w, half_h),
+        ];
+        let screen = corners.map(|p| view.world_to_screen(p));
+        let top_mid = screen[0].lerp(screen[1], 0.5);
+        let centre = screen[0].lerp(screen[2], 0.5);
+        let out = (top_mid - centre).normalized();
+        assert!(
+            over_box_parts(&view, corners, top_mid + out * (KNOB_REACH_PX / 2.0)),
+            "the knob of a turned box"
+        );
+        assert!(
+            !over_box_parts(&view, corners, centre),
+            "the middle of the image is not a box part"
+        );
+    }
+
+    #[test]
     fn box_handles_rotate_band_and_guides_are_hit() {
         let view = stencilcraft_ui_egui::View::default();
         let bounds = stencilcraft_geom::Rect::new(10.0, 10.0, 50.0, 40.0);
@@ -10669,6 +11080,93 @@ mod tests {
         assert!(app.engine.undo());
         let b = stencilcraft_ui_egui::selected_world_bounds(&app.engine.doc, &[1]).unwrap();
         assert!((b.width() - 40.0).abs() < 1e-6, "one undo step: {b:?}");
+    }
+
+    #[test]
+    fn dragging_an_image_box_corner_scales_it_in_one_step() {
+        // A picked image takes the same box as a shape: a corner handle scales it in
+        // proportion, and the release is one undoable `image.set-bounds`.
+        use craft_raster_codecs::common::{Pixel, Pixels};
+        let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx).unwrap();
+        let mut app = StencilApp::new(None);
+        let pixels = Pixels::from_pixel(600, 400, Pixel([200, 20, 20, 255]));
+        let image = stencilcraft_raster::place(&pixels, "red", 300.0).expect("placed");
+        app.place_image(image);
+        let id = app.selected_image.expect("the placed image is picked");
+        app.move_image(id, stencilcraft_geom::Vec2::new(40.0, 40.0));
+        app.active_tool = ActiveTool::Select;
+        app.engine.doc.snap = Default::default();
+        let canvas: fn(&mut StencilApp, &mut egui::Ui) = |app, ui| app.canvas_body(ui);
+        frame(&ctx, &mut app, vec![], canvas);
+        frame(&ctx, &mut app, vec![], canvas);
+        let before = app.engine.doc.get_image(id).expect("image").clone();
+        let corner = app.view.world_to_screen(stencilcraft_geom::Point::new(
+            before.x_mm + before.width_mm,
+            before.y_mm + before.height_mm,
+        ));
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(
+            &ctx,
+            &mut app,
+            vec![egui::Event::PointerMoved(corner)],
+            canvas,
+        );
+        frame(&ctx, &mut app, vec![button(corner, true)], canvas);
+        let mut at = corner;
+        for _ in 0..4 {
+            at += egui::vec2(12.0, 12.0);
+            frame(&ctx, &mut app, vec![egui::Event::PointerMoved(at)], canvas);
+        }
+        frame(&ctx, &mut app, vec![button(at, false)], canvas);
+        frame(&ctx, &mut app, vec![], canvas);
+        assert_eq!(app.selected_image, Some(id), "the image stays picked");
+        let after = app.engine.doc.get_image(id).expect("image");
+        assert!(
+            after.width_mm > before.width_mm + 1.0,
+            "the box scaled it: {after:?}"
+        );
+        let aspect = |image: &stencilcraft_doc::RasterImage| image.width_mm / image.height_mm;
+        assert!(
+            (aspect(after) - aspect(&before)).abs() < 1e-6,
+            "a corner keeps the proportions"
+        );
+        assert!(app.engine.undo(), "a scale is one undo step");
+        let undone = app.engine.doc.get_image(id).expect("image");
+        assert!(
+            (undone.width_mm - before.width_mm).abs() < 1e-6,
+            "one undo restores the size: {undone:?}"
+        );
+    }
+
+    #[test]
+    fn a_turned_image_box_gives_back_its_placement() {
+        // The box a picked image shows is the turned one; releasing it must give the same
+        // placement back, not the corner the box happens to start at.
+        let image = stencilcraft_doc::RasterImage {
+            id: 1,
+            name: "turned".to_string(),
+            x_mm: 10.0,
+            y_mm: 20.0,
+            width_mm: 40.0,
+            height_mm: 20.0,
+            rotation_deg: 30.0,
+            width_px: 4,
+            height_px: 2,
+            png_base64: "x".into(),
+            original_png_base64: None,
+        };
+        let (x, y, width, height, deg) = image_from_quad(image.corners()).expect("a turned box");
+        assert!((x - image.x_mm).abs() < 1e-6, "x {x}");
+        assert!((y - image.y_mm).abs() < 1e-6, "y {y}");
+        assert!((width - image.width_mm).abs() < 1e-6, "width {width}");
+        assert!((height - image.height_mm).abs() < 1e-6, "height {height}");
+        assert!((deg - image.rotation_deg).abs() < 1e-6, "turn {deg}");
     }
 
     #[test]
@@ -13213,5 +13711,7 @@ mod specs;
 // accessibility labels, and assert on BOTH sides of the wire — the engine
 // document (backend) and the accessibility tree the user sees (frontend) — with
 // no screenshots.
+#[cfg(test)]
+mod uat_phase6;
 #[cfg(test)]
 mod ui_e2e;

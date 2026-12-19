@@ -1,0 +1,81 @@
+{
+ "stencilcraft": {
+  "name": "stencilcraft",
+  "version": 2
+ },
+ "board": {
+  "width_mm": 100.0,
+  "height_mm": 150.0
+ },
+ "kerf": {
+  "apply_to_exports": false,
+  "width_mm": 0.0
+ },
+ "layers": [
+  {
+   "name": "base",
+   "visible": true,
+   "members": [
+    1
+   ]
+  }
+ ],
+ "operations": [
+  {
+   "id": 1,
+   "name": "shallow strip",
+   "kind": "engrave",
+   "members": [
+    1
+   ],
+   "settings": {
+    "power": 30.0,
+    "speed_mm_per_min": 1200.0,
+    "passes": 1,
+    "strategy": "fill",
+    "fill": {
+     "line_interval_mm": 1.5,
+     "angle_deg": 0.0,
+     "bidirectional": true,
+     "overscan_mm": 0.5,
+     "cross_hatch": false,
+     "flatten_tolerance_mm": 0.01
+    }
+   }
+  }
+ ],
+ "shapes": [
+  {
+   "id": 1,
+   "path": [
+    {
+     "MoveTo": {
+      "x": 10.0,
+      "y": 10.0
+     }
+    },
+    {
+     "LineTo": {
+      "x": 50.0,
+      "y": 10.0
+     }
+    },
+    {
+     "LineTo": {
+      "x": 50.0,
+      "y": 11.2
+     }
+    },
+    {
+     "LineTo": {
+      "x": 10.0,
+      "y": 11.2
+     }
+    },
+    "ClosePath"
+   ]
+  }
+ ],
+ "next-shape-id": 2,
+ "images": []
+}

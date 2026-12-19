@@ -10,12 +10,16 @@ use stencilcraft_dispatch::{DispatchError, StrategyEmit, ToolDriver};
 use stencilcraft_doc::{Operation, Process, Strategy};
 use stencilcraft_geom::path_to_polylines;
 
-use crate::{GcodeError, GcodeSettings, MAX_PASSES, MAX_POWER, Writer};
+use crate::{GcodeError, GcodeSettings, MAX_PASSES, Writer};
 
 /// One operation and the polylines its member shapes flatten to, in member order.
 pub struct Block<'a> {
     pub operation: &'a Operation,
     pub contour: Vec<Contour>,
+    /// The member shapes' cut paths, for strategies that consume regions rather than outlines.
+    pub paths: Vec<kurbo::BezPath>,
+    /// The member images, in membership order, for the Raster strategy.
+    pub images: Vec<&'a stencilcraft_doc::RasterImage>,
 }
 
 /// One flattened path of a member shape: its points and whether it closes on itself.
@@ -26,15 +30,20 @@ pub struct Contour {
 
 impl<'a> Block<'a> {
     /// Flatten an operation's member shapes into contours, skipping hidden or missing shapes.
-    pub fn from_operation(operation: &'a Operation, doc: &stencilcraft_doc::Document) -> Self {
+    pub fn from_operation(operation: &'a Operation, doc: &'a stencilcraft_doc::Document) -> Self {
         let mut contour = Vec::new();
+        let mut paths = Vec::new();
+        let mut images = Vec::new();
         for id in &operation.members {
+            if let Some(image) = doc.get_image(*id) {
+                images.push(image);
+                continue;
+            }
             let Some(shape) = doc.get_shape(*id).filter(|shape| !shape.hidden) else {
                 continue;
             };
-            for polyline in
-                path_to_polylines(&shape.cut_path(), stencilcraft_geom::DEFAULT_FLATTEN_STEPS)
-            {
+            let path = shape.cut_path().into_owned();
+            for polyline in path_to_polylines(&path, stencilcraft_geom::DEFAULT_FLATTEN_STEPS) {
                 contour.push(Contour {
                     points: polyline
                         .points
@@ -44,8 +53,14 @@ impl<'a> Block<'a> {
                     closed: polyline.closed,
                 });
             }
+            paths.push(path);
         }
-        Self { operation, contour }
+        Self {
+            operation,
+            contour,
+            paths,
+            images,
+        }
     }
 }
 
@@ -56,27 +71,24 @@ pub struct Sink<'w> {
     pub warnings: &'w mut Vec<String>,
     /// The S word chosen by `prepare` and used by the strategy bodies.
     pub power: u32,
+    /// A preview job's stop request and stroke count, when the export is watched.
+    pub watch: Option<&'w crate::ExportWatch>,
+}
+
+impl Sink<'_> {
+    /// Called before each stroke: counts it, or fails the export when it was stopped.
+    pub(crate) fn stroke(&self) -> Result<(), DispatchError> {
+        match self.watch {
+            Some(watch) => watch
+                .stroke()
+                .map_err(|e| DispatchError::Failed(e.to_string())),
+            None => Ok(()),
+        }
+    }
 }
 
 /// The Laser tool driver: effective power, feed and passes, plus the contour strategies.
 pub struct Laser;
-
-impl Laser {
-    /// Percent of [`MAX_POWER`] as an `S` word, rounded; a value that is not a finite 0..=100 is
-    /// refused before the cast.
-    fn scaled_power(percent: f64, operation: &str) -> Result<u32, DispatchError> {
-        if !percent.is_finite() || !(0.0..=100.0).contains(&percent) {
-            return Err(DispatchError::Failed(
-                GcodeError::Invalid(format!(
-                    "operation {operation}: power {percent} percent is outside 0..=100 or not finite"
-                ))
-                .to_string(),
-            ));
-        }
-        let scaled = (percent / 100.0 * f64::from(MAX_POWER)).round();
-        Ok(scaled.max(0.0) as u32)
-    }
-}
 
 impl<'a, 'w> ToolDriver<Process, Strategy, Block<'a>, Sink<'w>> for Laser {
     fn tool(&self) -> Process {
@@ -124,16 +136,7 @@ impl<'a, 'w> ToolDriver<Process, Strategy, Block<'a>, Sink<'w>> for Laser {
             .map_err(|e| failed(format!("operation {}: {e}", op.name)))?;
 
         // Effective power: operation percent above 0, else the old per-kind fallback.
-        let power = if op.settings.power > 0.0 {
-            Laser::scaled_power(op.settings.power, &op.name)?
-        } else {
-            match op.kind {
-                stencilcraft_doc::OperationKind::Engrave => {
-                    settings.engrave_power.unwrap_or(settings.power)
-                }
-                _ => settings.power,
-            }
-        };
+        let power = crate::operation_power(op, settings).map_err(|e| failed(e.to_string()))?;
         sink.power = power;
 
         if passes > 1 {
@@ -148,7 +151,8 @@ impl<'a, 'w> ToolDriver<Process, Strategy, Block<'a>, Sink<'w>> for Laser {
     fn strategy(&self, strategy: Strategy) -> Option<&dyn StrategyEmit<Block<'a>, Sink<'w>>> {
         match strategy {
             Strategy::Line => Some(&Line),
-            Strategy::Fill => Some(&Fill),
+            Strategy::Fill => Some(&crate::sweep_out::Fill),
+            Strategy::Raster => Some(&crate::raster_out::Raster),
             Strategy::KissCut => Some(&KissCut),
             Strategy::DieCut => Some(&DieCut),
             _ => None,
@@ -156,15 +160,33 @@ impl<'a, 'w> ToolDriver<Process, Strategy, Block<'a>, Sink<'w>> for Laser {
     }
 }
 
-/// Write every contour of the block at the sink's power.
-fn trace<'a, 'w>(block: &Block<'a>, sink: &mut Sink<'w>) -> Result<(), DispatchError> {
+/// Write every contour of the block at the sink's power. Image members are not traced by
+/// an outline strategy; say so instead of burning nothing silently.
+pub(crate) fn trace<'a, 'w>(
+    block: &Block<'a>,
+    sink: &mut Sink<'w>,
+    strategy: &str,
+) -> Result<(), DispatchError> {
+    warn_unburned_images(block, sink, strategy);
     let power = sink.power;
     for contour in &block.contour {
+        sink.stroke()?;
         sink.writer
             .contour(&contour.points, contour.closed, power)
             .map_err(|e| DispatchError::Failed(GcodeError::Write(e.to_string()).to_string()))?;
     }
     Ok(())
+}
+
+/// One warning when an operation holds images a shape strategy cannot trace.
+pub(crate) fn warn_unburned_images(block: &Block<'_>, sink: &mut Sink<'_>, strategy: &str) {
+    let images = block.images.len();
+    if images > 0 {
+        sink.warnings.push(format!(
+            "operation {}: {images} image(s) not burned by the {strategy} strategy",
+            block.operation.name
+        ));
+    }
 }
 
 macro_rules! trace_strategy {
@@ -174,13 +196,14 @@ macro_rules! trace_strategy {
             pub struct $name;
             impl<'a, 'w> StrategyEmit<Block<'a>, Sink<'w>> for $name {
                 fn emit(&self, block: &Block<'a>, sink: &mut Sink<'w>) -> Result<(), DispatchError> {
-                    trace(block, sink)
+                    trace(block, sink, stringify!($name))
                 }
             }
         )+
     };
 }
 
-// Line (Cut), Fill (Engrave; Phase 6 replaces its body with the sweep), and the three
-// laser-contour strategies all trace the outline today, so their bytes are unchanged.
-trace_strategy!(Line, Fill, KissCut, DieCut);
+// Outline strategies trace exactly as the exporter on main does; Perforate is reported and
+// skipped there, so it is not traced. Fill and Raster have their own bodies in sweep_out and
+// raster_out.
+trace_strategy!(Line, KissCut, DieCut);

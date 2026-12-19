@@ -40,7 +40,8 @@ impl StencilApp {
         );
         let mut out = [[0.0; 2]; 4];
         for (slot, p) in out.iter_mut().zip(&self.pixscan.corners) {
-            *slot = [(p.x - image.x_mm) * sx, (p.y - image.y_mm) * sy];
+            let local = image.to_local(*p);
+            *slot = [local.x * sx, local.y * sy];
         }
         Some(out)
     }
@@ -74,7 +75,7 @@ impl StencilApp {
             picking: false,
             corners: px
                 .iter()
-                .map(|[x, y]| Point::new(image.x_mm + x * sx, image.y_mm + y * sy))
+                .map(|[x, y]| image.to_world(Point::new(x * sx, y * sy)))
                 .collect(),
         };
         self.status =

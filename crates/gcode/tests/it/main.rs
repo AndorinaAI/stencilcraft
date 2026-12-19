@@ -4,8 +4,10 @@ use kurbo::{BezPath, Point};
 use stencilcraft_doc::{Document, Operation, OperationKind, OperationSettings};
 use stencilcraft_gcode::{GcodeSettings, LaserMode, MAX_PASSES, export, export_report};
 
+mod fill;
 mod hostile;
 mod preview;
+mod raster;
 mod roundtrip;
 
 fn doc_with_layers() -> Document {
@@ -38,6 +40,22 @@ fn op(id: u64, name: &str, kind: OperationKind, members: Vec<u64>) -> Operation 
 #[allow(clippy::unwrap_used)] // test helper: an unshapeable line is a broken test
 fn push_line(doc: &mut Document, x0: f64, y0: f64, x1: f64, y1: f64) -> u64 {
     doc.push_shape(0, line(x0, y0, x1, y1)).unwrap().id
+}
+
+/// A closed 2 mm-tall band at `y`: what an engrave fills now that Fill skips open paths.
+fn band(x0: f64, y: f64, x1: f64) -> BezPath {
+    let mut p = BezPath::new();
+    p.move_to(Point::new(x0, y));
+    p.line_to(Point::new(x1, y));
+    p.line_to(Point::new(x1, y + 2.0));
+    p.line_to(Point::new(x0, y + 2.0));
+    p.close_path();
+    p
+}
+
+#[allow(clippy::unwrap_used)] // test helper: an unshapeable band is a broken test
+fn push_band(doc: &mut Document, x0: f64, y: f64, x1: f64) -> u64 {
+    doc.push_shape(0, band(x0, y, x1)).unwrap().id
 }
 
 /// Characterization golden captured from the export BEFORE this plan.
@@ -201,6 +219,17 @@ fn with_settings(
     o
 }
 
+/// A Fill-strategy engrave op that sweeps its member.
+fn fill_op(id: u64, name: &str, members: Vec<u64>, settings: OperationSettings) -> Operation {
+    let mut o = op(id, name, OperationKind::Engrave, members);
+    o.settings = OperationSettings {
+        strategy: Some(stencilcraft_doc::Strategy::Fill),
+        fill: Some(stencilcraft_doc::SweepSettings::default()),
+        ..settings
+    };
+    o
+}
+
 /// The block of text for the operation named `name`: from its `; operation name` comment up to
 /// (but not including) the next operation comment.
 fn operation_block<'a>(g: &'a str, name: &str) -> Option<&'a str> {
@@ -267,11 +296,10 @@ fn cut_and_engrave_emit_their_own_power_feed_and_passes() -> Result<(), Box<dyn 
 #[test]
 fn shared_shape_emits_once_per_operation_in_order() -> Result<(), Box<dyn std::error::Error>> {
     let mut doc = doc_with_layers();
-    let shared = push_line(&mut doc, 0.0, 0.0, 7.0, 0.0);
-    doc.operations.push(with_settings(
+    let shared = push_band(&mut doc, 0.0, 0.0, 7.0);
+    doc.operations.push(fill_op(
         1,
         "engrave",
-        OperationKind::Engrave,
         vec![shared],
         OperationSettings {
             power: 30.0,
@@ -292,9 +320,14 @@ fn shared_shape_emits_once_per_operation_in_order() -> Result<(), Box<dyn std::e
     let g = export_report(&doc, &GcodeSettings::default())?.text;
     let eng = operation_block(&g, "engrave").ok_or("missing engrave block")?;
     let cut = operation_block(&g, "cut").ok_or("missing cut block")?;
-    assert!(eng.contains("G1 X7.0000 Y0.0000"), "{eng}");
+    assert!(eng.contains("G1 X7.0000 Y0.0500"), "{eng}");
     assert!(cut.contains("G1 X7.0000 Y0.0000"), "{cut}");
-    assert_eq!(g.matches("G1 X7.0000 Y0.0000").count(), 2, "{g}");
+    let eng_burns = eng.lines().filter(|l| l.starts_with("G1 ")).count();
+    assert_eq!(
+        eng_burns, 20,
+        "the shared band fills once under engrave:\n{eng}"
+    );
+    assert_eq!(g.matches("G1 X7.0000 Y0.0000").count(), 1, "{g}");
     let eng_at = g.find("; operation engrave (").ok_or("engrave")?;
     let cut_at = g.find("; operation cut (").ok_or("cut")?;
     assert!(eng_at < cut_at, "engrave must precede cut");

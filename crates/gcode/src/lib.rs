@@ -3,15 +3,19 @@
 
 pub mod laser;
 pub mod preview;
+mod raster_out;
+mod sweep_out;
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 pub use stencilcraft_dispatch::SkipReason;
 use stencilcraft_dispatch::{Outcome, Registry};
-use stencilcraft_doc::{Document, OperationKind, Process, Strategy};
+use stencilcraft_doc::{Document, Operation, OperationKind, Process, Strategy};
 
 use laser::Sink;
 
 pub use craft_gcode::{
-    Error as WriterError, LaserMode, MAX_PASSES, MAX_POWER, Settings, Writer, check_power,
+    Error as WriterError, LaserMode, MAX_PASSES, MAX_POWER, ScanMove, Settings, Writer, check_power,
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -20,6 +24,47 @@ pub enum GcodeError {
     Invalid(String),
     #[error("gcode: {0}")]
     Write(String),
+    /// A preview job asked to stop; no program was produced.
+    #[error("gcode: cancelled")]
+    Cancelled,
+}
+
+/// How a long export lets its caller stop it and watch it advance.
+pub struct ExportWatch {
+    /// Set to stop between strokes.
+    pub cancel: Arc<AtomicBool>,
+    /// Counts the strokes written, for a progress line.
+    pub strokes: Arc<AtomicU64>,
+}
+
+impl ExportWatch {
+    /// A fresh watch that has not been cancelled and has no strokes yet.
+    pub fn new() -> Self {
+        Self {
+            cancel: Arc::new(AtomicBool::new(false)),
+            strokes: Arc::new(AtomicU64::new(0)),
+        }
+    }
+
+    /// Counts one stroke about to be written, or says the export was stopped. The shared
+    /// writer knows nothing of previews, so the strategy bodies call this between strokes.
+    pub(crate) fn stroke(&self) -> Result<(), GcodeError> {
+        if self.cancelled() {
+            return Err(GcodeError::Cancelled);
+        }
+        self.strokes.fetch_add(1, Ordering::Relaxed);
+        Ok(())
+    }
+
+    fn cancelled(&self) -> bool {
+        self.cancel.load(Ordering::Relaxed)
+    }
+}
+
+impl Default for ExportWatch {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 /// Output settings shared by the CLI and UI. Mapping layers and selecting operation power is
@@ -103,6 +148,15 @@ pub fn support(kind: OperationKind) -> Result<(), SkipReason> {
 /// The operation loop, banner, per-operation comment and hidden-operation skip stay here; power,
 /// feed and passes are applied by the Laser driver's `prepare` and the strokes by its strategy.
 pub fn export_report(doc: &Document, settings: &GcodeSettings) -> Result<GcodeReport, GcodeError> {
+    export_report_watched(doc, settings, None)
+}
+
+/// The same export, letting a preview stop it between strokes and watch its progress.
+pub fn export_report_watched(
+    doc: &Document,
+    settings: &GcodeSettings,
+    watch: Option<&ExportWatch>,
+) -> Result<GcodeReport, GcodeError> {
     settings.validate()?;
     doc.validate()
         .map_err(|e| GcodeError::Invalid(e.to_string()))?;
@@ -115,6 +169,9 @@ pub fn export_report(doc: &Document, settings: &GcodeSettings) -> Result<GcodeRe
         Writer::new(settings.shared(), &banner).map_err(|e| GcodeError::Invalid(e.to_string()))?;
     let mut warnings: Vec<String> = Vec::new();
     for op in doc.operations.iter().filter(|op| !op.kind.is_guide()) {
+        if watch.is_some_and(ExportWatch::cancelled) {
+            return Err(GcodeError::Cancelled);
+        }
         let kind = op.kind.kind_name();
         writer.comment(&format!("operation {} ({kind})", op.name));
         if !op.visible {
@@ -131,8 +188,14 @@ pub fn export_report(doc: &Document, settings: &GcodeSettings) -> Result<GcodeRe
                 settings,
                 warnings: &mut warnings,
                 power: settings.power,
+                watch,
             };
-            registry.run(op.kind.process(), op.kind.strategy(), &block, &mut sink)
+            registry.run(
+                op.kind.process(),
+                op.effective_strategy(),
+                &block,
+                &mut sink,
+            )
         };
         match outcome {
             Ok(Outcome::Emitted) => {}
@@ -141,13 +204,42 @@ pub fn export_report(doc: &Document, settings: &GcodeSettings) -> Result<GcodeRe
                 writer.comment(&format!("operation {} ({kind}) skipped: {why}", op.name));
                 warnings.push(format!("operation {} ({kind}) skipped: {why}", op.name));
             }
-            Err(e) => return Err(GcodeError::Write(e.to_string())),
+            Err(e) => {
+                if watch.is_some_and(ExportWatch::cancelled) {
+                    return Err(GcodeError::Cancelled);
+                }
+                return Err(GcodeError::Write(e.to_string()));
+            }
         }
+    }
+    if watch.is_some_and(ExportWatch::cancelled) {
+        return Err(GcodeError::Cancelled);
     }
     Ok(GcodeReport {
         text: writer.finish(),
         warnings,
     })
+}
+
+/// The `S` word an operation runs at: its own power percent, else the export default
+/// (Engrave has its own default). Shared with the preview's raster tint so both see the
+/// same levels.
+pub fn operation_power(op: &Operation, settings: &GcodeSettings) -> Result<u32, GcodeError> {
+    if op.settings.power > 0.0 {
+        let percent = op.settings.power;
+        if !percent.is_finite() || !(0.0..=100.0).contains(&percent) {
+            return Err(GcodeError::Invalid(format!(
+                "operation {}: power {percent} percent is outside 0..=100 or not finite",
+                op.name
+            )));
+        }
+        Ok(((percent / 100.0) * f64::from(MAX_POWER)).round().max(0.0) as u32)
+    } else {
+        Ok(match op.kind {
+            OperationKind::Engrave => settings.engrave_power.unwrap_or(settings.power),
+            _ => settings.power,
+        })
+    }
 }
 
 /// Human-readable reason for a skip, without leaking debug formatting into the machine stream.
@@ -255,6 +347,9 @@ mod tests {
         let mut p = kurbo::BezPath::new();
         p.move_to(Point::new(0.0, 0.0));
         p.line_to(Point::new(5.0, 0.0));
+        p.line_to(Point::new(5.0, 4.0));
+        p.line_to(Point::new(0.0, 4.0));
+        p.close_path();
         let sid = doc.push_shape(1, p).unwrap().id;
         let cid = doc
             .push_shape(0, {
@@ -314,6 +409,23 @@ mod tests {
         assert_eq!(g.matches("M4 S500").count(), 3, "{g}");
         assert!(g.contains("; pass 1 of 3"), "{g}");
         assert!(g.contains("; pass 3 of 3"), "{g}");
+    }
+
+    #[test]
+    fn an_operation_pass_count_beats_the_export_default() {
+        let mut doc = line_doc();
+        doc.operations[0].settings.passes = 2;
+        let g = export(
+            &doc,
+            &GcodeSettings {
+                passes: 3,
+                ..GcodeSettings::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(g.matches("G1 X10.0000 Y0.0000 F1000").count(), 2, "{g}");
+        assert!(g.contains("; pass 2 of 2"), "{g}");
+        assert!(!g.contains("; pass 3 of 3"), "{g}");
     }
 
     #[test]

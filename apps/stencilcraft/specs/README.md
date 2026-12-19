@@ -76,9 +76,8 @@ Rules:
 - Assert both sides when it matters: the UI (`... is on screen`,
   `the geometry panel shows ...`) and the document (`the last operation has
   members 1, 2, 3`).
-- Tag scenarios with the requirement ids from
-  [`rustfactor/.planning/REQUIREMENTS.md`](../../../../../rustfactor/.planning/REQUIREMENTS.md)
-  (`@GEO-04`, `@UI-05`, …).
+- Tag scenarios with the requirement ids from the sibling `rustfactor` project's
+  requirements file (`@GEO-04`, `@UI-05`, …).
 - If the UI is missing, write the scenario anyway and tag it `@gap`.
 
 ## Step vocabulary

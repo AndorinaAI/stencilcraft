@@ -895,11 +895,7 @@ impl StencilApp {
             self.apply_text_style(edit);
         }
         #[cfg(not(target_arch = "wasm32"))]
-        if pick_font
-            && let Some(path) = rfd::FileDialog::new()
-                .add_filter("Fonts", &["ttf", "otf", "ttc"])
-                .pick_file()
-        {
+        if pick_font && let Some(path) = self.picker.open(&[("Fonts", &["ttf", "otf", "ttc"])]) {
             let before = self.text_family.clone();
             self.load_font_file(&path.to_string_lossy());
             if self.text_family != before {

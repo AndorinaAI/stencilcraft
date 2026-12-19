@@ -1,6 +1,6 @@
 //! The preview parser pins the dialect the writer emits (OUT-01, OUT-02, OUT-06).
 
-use stencilcraft_gcode::preview::{PreviewError, PreviewStatus, parse};
+use stencilcraft_gcode::preview::{PreviewError, PreviewStatus, parse, parse_with_warnings};
 
 #[test]
 fn parses_the_default_golden_into_two_operations() -> Result<(), Box<dyn std::error::Error>> {
@@ -32,6 +32,41 @@ fn parses_the_default_golden_into_two_operations() -> Result<(), Box<dyn std::er
     assert_eq!(engrave.power, Some(500));
     assert_eq!(engrave.feed, Some(1000.0));
     assert_eq!(engrave.paths.len(), 1);
+    Ok(())
+}
+
+#[test]
+fn empty_operations_take_their_warning_reason() -> Result<(), Box<dyn std::error::Error>> {
+    let text = "\
+; operation fill (engrave)
+M5
+; operation cut (cut)
+G0 X0 Y0
+M4 S500
+G1 X10 Y0 F1000
+M5
+";
+    let warnings = vec![
+        "operation fill: Fill skipped 1 path(s) with no closed region".to_string(),
+        "operation cut (cut) skipped: no G-code driver for tool Pen".to_string(),
+    ];
+    let preview = parse_with_warnings(text, &warnings)?;
+    assert_eq!(preview.operations.len(), 2, "one entry per operation");
+    assert_eq!(
+        preview.operations[0].status,
+        PreviewStatus::Empty("Fill skipped 1 path(s) with no closed region".to_string()),
+        "an operation that ran but wrote nothing names its reason"
+    );
+    assert!(
+        matches!(preview.operations[1].status, PreviewStatus::Emitted),
+        "a writer warning never relabels an operation that emitted: {:?}",
+        preview.operations[1].status
+    );
+    let summary = preview.summary();
+    assert!(
+        summary[0].contains("fill (engrave) empty: Fill skipped"),
+        "{summary:?}"
+    );
     Ok(())
 }
 
@@ -133,6 +168,32 @@ M5
 }
 
 #[test]
+fn feed_moves_with_zero_power_are_not_cut_paths() -> Result<(), Box<dyn std::error::Error>> {
+    let text = "\
+; operation engrave (engrave)
+G0 X0 Y0
+M4 S500
+G1 X1 Y0 S0 F1000
+G1 X2 Y0 S500 F1000
+G1 X3 Y0 S0 F1000
+M5
+";
+    let preview = parse(text)?;
+    let op = &preview.operations[0];
+    assert_eq!(op.paths.len(), 1, "S0 overscan runs are not cuts");
+    assert_eq!(op.paths[0].points.len(), 2);
+    assert_eq!(
+        (op.paths[0].points[0].x, op.paths[0].points[0].y),
+        (1.0, 0.0)
+    );
+    assert_eq!(
+        (op.paths[0].points[1].x, op.paths[0].points[1].y),
+        (2.0, 0.0)
+    );
+    Ok(())
+}
+
+#[test]
 fn rejects_arcs_modes_and_bad_numbers() {
     assert!(matches!(
         parse("; operation cut (cut)\nG2 X0 Y0\n"),
@@ -145,6 +206,15 @@ fn rejects_arcs_modes_and_bad_numbers() {
     assert!(matches!(
         parse("; operation cut (cut)\nG91\n"),
         Err(PreviewError::UnsupportedMode { line: 2, .. })
+    ));
+    // A supported word after an unsupported one does not launder the line.
+    assert!(matches!(
+        parse("; operation cut (cut)\nG91 G1 X10 Y0\n"),
+        Err(PreviewError::UnsupportedMode { line: 2, .. })
+    ));
+    assert!(matches!(
+        parse("; operation cut (cut)\nG2 G17 X0 Y0\n"),
+        Err(PreviewError::UnsupportedArc { line: 2 })
     ));
     assert!(matches!(
         parse("; operation cut (cut)\nG1 XNaN Y0\n"),
@@ -231,4 +301,27 @@ fn parser_preserves_control_characters_for_the_cli_to_sanitize()
     let preview = parse("; operation bad\u{1b}name (cut)\nG0 X0 Y0\nG1 X1 Y1\n")?;
     assert!(preview.summary()[0].contains('\u{1b}'));
     Ok(())
+}
+
+#[test]
+fn an_operation_name_that_looks_like_a_header_keeps_its_name() {
+    let preview = parse("; operation part (old) skipped: draft (cut)\nG1 X10 Y0 S100\n").unwrap();
+    assert_eq!(preview.operations.len(), 1);
+    let op = &preview.operations[0];
+    assert_eq!(op.name, "part (old) skipped: draft");
+    assert_eq!(op.kind, "cut");
+    assert_eq!(op.status, PreviewStatus::Emitted);
+    assert_eq!(op.paths.len(), 1, "the emitted path is kept");
+}
+
+#[test]
+fn a_skipped_header_still_names_its_operation_and_reason() {
+    let preview = parse("; operation photo (engrave) skipped: raster has no image\n").unwrap();
+    let op = &preview.operations[0];
+    assert_eq!(op.name, "photo");
+    assert_eq!(op.kind, "engrave");
+    assert_eq!(
+        op.status,
+        PreviewStatus::Skipped("raster has no image".to_string())
+    );
 }

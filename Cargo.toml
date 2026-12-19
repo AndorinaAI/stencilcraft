@@ -73,6 +73,7 @@ stencilcraft-pdf = { path = "crates/pdf" }
 stencilcraft-gcode = { path = "crates/gcode" }
 stencilcraft-dispatch = { path = "crates/dispatch" }
 stencilcraft-generate = { path = "crates/generate" }
+stencilcraft-scan = { path = "crates/scan" }
 stencilcraft-engine = { path = "crates/engine" }
 stencilcraft-machine = { path = "crates/machine" }
 stencilcraft-mcp = { path = "crates/mcp" }

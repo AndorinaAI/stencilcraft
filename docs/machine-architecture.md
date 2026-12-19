@@ -92,6 +92,17 @@ Placeholders for further languages (Roland CAMM-GL III extensions, Summa DM/PL,
 Mimaki, Brother ScanNCut) are added the same way: a new `ProtocolId`, an
 implementation, and rows in the table.
 
+### Laser output strategies (`stencilcraft-gcode`)
+
+A laser operation is a tool plus a strategy. `Line` traces each member contour. `Fill`
+sweeps the member regions into scan lines: an interval-anchored family at the operation's
+angle, optional cross hatch, serpentine direction, and overscan runs with the beam off
+(`S0`). `Raster` samples each member image's luminance at an SVG-independent millimetre
+interval into per-pixel power, with grayscale, threshold or dithering. The strategy is
+chosen per operation; an Engrave defaults to Fill and may store a Raster override with
+its own settings. Hostile parameters and work bounds are rejected before any bytes are
+written.
+
 ### `Transport` (`transport/`)
 
 ```rust
@@ -224,7 +235,10 @@ return `MachineError::Unsupported` rather than pretending.
 
 ## Safety
 
-- Dry run is the default everywhere. MCP has no send method at all.
+- Dry run is the default everywhere. MCP has no send method at all. The desktop's
+  Machine › Dry Run (G-code) shows the laser program the exporter writes (the same
+  `export_report` as Export and the preview); the Send tab's dry run shows only the
+  cutter protocol transcript.
 - `MachineDriver::send` validates against the capabilities before any byte goes
   out; the CLI's `--device` is the only deliberate real-send step.
 - The Silhouette session refuses to cut if the firmware names another known

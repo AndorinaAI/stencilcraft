@@ -67,6 +67,11 @@ impl World {
         }
     }
 
+    /// Drop the app so the next step boots a fresh document on the same surface.
+    fn reset(&mut self) {
+        self.h = None;
+    }
+
     fn h(&mut self) -> &mut App {
         if self.h.is_none() {
             self.h = Some(match self.surface {
@@ -90,7 +95,7 @@ impl World {
     }
 
     fn run(&mut self) {
-        self.h().run();
+        crate::ui_e2e::settle(self.h());
     }
 
     fn surface(&mut self, surface: Surface) -> Result<(), String> {
@@ -281,8 +286,76 @@ fn fail(msg: impl Into<String>) -> Result<(), String> {
 
 fn step(w: &mut World, text: &str) -> Result<(), String> {
     // --- Given -------------------------------------------------------------
+    if text == "a 20 by 20 mm square on the board" {
+        w.state_mut()
+            .engine
+            .run(stencilcraft_engine::Command::ShapeAddRect {
+                x: 20.0,
+                y: 20.0,
+                width: 20.0,
+                height: 20.0,
+            })
+            .map_err(|error| error.to_string())?;
+        w.state_mut().select_all_shapes();
+        w.run();
+        return Ok(());
+    }
     if text == "a nested fixture with groups \"outer\" and \"inner\"" {
         add_nested_fixture(w.state_mut());
+        w.run();
+        return Ok(());
+    }
+    if let Some(name) = between(text, "a placed image \"", "\"") {
+        // An imported photo needs the document the profile journey drives: fresh
+        // app state, still over the surface the feature's first step chose.
+        w.reset();
+        w.state_mut().place_image(stencilcraft_doc::RasterImage {
+            id: 0,
+            name: name.to_string(),
+            x_mm: 0.0,
+            y_mm: 0.0,
+            width_mm: 10.0,
+            height_mm: 10.0,
+            rotation_deg: 0.0,
+            width_px: 1,
+            height_px: 1,
+            png_base64: String::new().into(),
+            original_png_base64: None,
+        });
+        // A placed image arrives selected, the Unassigned group it lives in is
+        // open; the row click is what the scenario proves, so start unselected.
+        w.state_mut().selected_image = None;
+        w.state_mut()
+            .open_geo_groups
+            .insert(stencilcraft_ui_egui::layers::UNASSIGNED_GROUP);
+        w.state_mut().set_selection([]);
+        w.run();
+        return Ok(());
+    }
+    if let Some(rest) = text.strip_prefix("a raster operation \"")
+        && let Some((name, tail)) = rest.split_once("\" over image ")
+    {
+        let members = nums(tail);
+        if members.is_empty() {
+            return fail(format!("expected at least one image id in {tail:?}"));
+        }
+        w.state_mut()
+            .run_command(Command::Document(DocumentCommand::OperationCreate {
+                name: name.to_string(),
+                kind: stencilcraft_doc::OperationKind::Engrave,
+                settings: stencilcraft_doc::OperationSettings {
+                    strategy: Some(stencilcraft_doc::Strategy::Raster),
+                    raster: Some(Default::default()),
+                    // Slow and weak: no profile runs these, so the row's link
+                    // glyph has somewhere to link it to.
+                    power: 20.0,
+                    speed_mm_per_min: 300.0,
+                    ..Default::default()
+                },
+                color: None,
+                icon: None,
+                members,
+            }));
         w.run();
         return Ok(());
     }
@@ -425,10 +498,20 @@ fn step(w: &mut World, text: &str) -> Result<(), String> {
         return w.surface(Surface::Profiles);
     }
     if text == "the operations and profiles panels are open" {
-        return w.surface(Surface::OpsProfiles);
+        let ready = w.surface(Surface::OpsProfiles);
+        return ready;
     }
     if text == "the menu bar is open" {
         return w.surface(Surface::Menu);
+    }
+    if let Some(name) = between(text, "the fixture \"", "\" is open") {
+        let path = format!(
+            "{}/../../examples/phase6/{name}",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        w.state_mut().open_document(&path);
+        w.run();
+        return Ok(());
     }
 
     // --- When --------------------------------------------------------------
@@ -604,6 +687,16 @@ fn step(w: &mut World, text: &str) -> Result<(), String> {
         click_menu(w.h(), &format!("Delete {name}"));
         return Ok(());
     }
+    if let Some(rest) = text.strip_prefix("I remove all members from operation ") {
+        let n = nums(rest)
+            .first()
+            .copied()
+            .ok_or("operation number missing")? as usize;
+        let (_, name) = op_at(w, n)?;
+        open_op_menu(w, &name);
+        click_menu(w.h(), &format!("Remove all members from {name}"));
+        return Ok(());
+    }
     if let Some(rest) = text.strip_prefix("I drag the geometry row \"")
         && let Some((from, tail)) = rest.split_once("\" onto the operation row \"")
         && let Some(to) = tail.strip_suffix('"')
@@ -667,7 +760,7 @@ fn step(w: &mut World, text: &str) -> Result<(), String> {
         return Ok(());
     }
     if let Some(label) = between(text, "I click the geometry row \"", "\"") {
-        raw_click_label(w.h(), label);
+        raw_click_row_containing(w.h(), label);
         return Ok(());
     }
     if let Some(label) = between(text, "I click the operation row \"", "\"") {
@@ -720,7 +813,7 @@ fn step(w: &mut World, text: &str) -> Result<(), String> {
                     modifiers: egui::Modifiers::NONE,
                 });
             }
-            w.h().run();
+            crate::ui_e2e::settle(w.h());
         }
         return Ok(());
     }
@@ -756,6 +849,44 @@ fn step(w: &mut World, text: &str) -> Result<(), String> {
     }
 
     // --- Then --------------------------------------------------------------
+    if text == "the G-code preview is open" {
+        return if w
+            .state()
+            .workspace
+            .layout()
+            .contains(&crate::WorkspacePanel::GcodePreview)
+        {
+            Ok(())
+        } else {
+            fail("the G-code preview panel is not open")
+        };
+    }
+    if text == "the dry run has a burn move" {
+        // The program is generated off the UI thread; wait for it as a person would.
+        w.state_mut().gcode_preview_cache.settle();
+        let burn = match w.state().gcode_preview_cache.state() {
+            crate::preview_panel::GcodePreviewState::Ready { report, .. } => report
+                .text
+                .lines()
+                .filter(|line| line.starts_with("G1 ") && !line.contains(" S0 "))
+                .count(),
+            crate::preview_panel::GcodePreviewState::Error(error) => {
+                return fail(format!("the dry run failed: {error}"));
+            }
+            crate::preview_panel::GcodePreviewState::Pending
+            | crate::preview_panel::GcodePreviewState::Running { .. } => {
+                return fail("the dry run is still pending");
+            }
+            crate::preview_panel::GcodePreviewState::Cancelled => {
+                return fail("the dry run was cancelled");
+            }
+        };
+        return if burn > 0 {
+            Ok(())
+        } else {
+            fail("the dry run has no G1 move that burns")
+        };
+    }
     if let Some(n) = text
         .strip_prefix("the document has ")
         .or_else(|| text.strip_prefix("the document still has "))
@@ -775,6 +906,74 @@ fn step(w: &mut World, text: &str) -> Result<(), String> {
         } else {
             fail(format!("expected {want} operations, got {got}"))
         };
+    }
+    if let Some(needle) = between(text, "a label names \"", "\"") {
+        use egui_kittest::kittest::{NodeT as _, Queryable as _};
+        let labels: Vec<String> = w
+            .h()
+            .query_all_by_label_contains("")
+            .filter_map(|n| n.accesskit_node().label().map(|l| l.to_string()))
+            .collect();
+        return if labels.iter().any(|l| l.contains(needle)) {
+            Ok(())
+        } else {
+            let near: Vec<String> = labels
+                .into_iter()
+                .filter(|l| l.contains("differ") || l.contains("Link") || l.contains("Profile"))
+                .collect();
+            fail(format!("no label names {needle:?}; have {near:?}"))
+        };
+    }
+    if let Some(needle) = between(text, "no label names \"", "\"") {
+        use egui_kittest::kittest::{NodeT as _, Queryable as _};
+        let found = w.h().query_all_by_label_contains("").any(|n| {
+            n.accesskit_node()
+                .label()
+                .is_some_and(|l| l.contains(needle))
+        });
+        if found {
+            let hits: Vec<String> = w
+                .h()
+                .query_all_by_label_contains("")
+                .filter_map(|n| n.accesskit_node().label().map(|l| l.to_string()))
+                .filter(|l| l.contains(needle))
+                .collect();
+            return fail(format!("labels name {needle:?}: {hits:?}"));
+        }
+        return Ok(());
+    }
+    if let Some(label) = between(text, "I click the dialog button \"", "\"") {
+        use egui_kittest::kittest::{NodeT as _, Queryable as _};
+        let hits: Vec<(egui::Rect, String)> = w
+            .h()
+            .query_all_by_label(label)
+            .map(|n| (n.rect(), format!("{:?}", n.accesskit_node().role())))
+            .collect();
+        let pos = if hits.is_empty() {
+            // No such dialog: nothing to dismiss, the step is a no-op.
+            return Ok(());
+        } else {
+            hits.last()
+                .map(|(rect, _)| rect.center())
+                .unwrap_or_default()
+        };
+        w.h().event(egui::Event::PointerMoved(pos));
+        w.h().event(egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        });
+        w.h().event(egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        // The dialog and the panels share the frame: advance the clock so
+        // egui's animations finish, then repaint what the click changed.
+        w.h().run_steps(4);
+        return Ok(());
     }
     if let Some(kind) = between(text, "the last operation has kind \"", "\"") {
         let op = w
@@ -1076,6 +1275,40 @@ fn step(w: &mut World, text: &str) -> Result<(), String> {
             fail(format!("expected selected shapes {want:?}, got {got:?}"))
         };
     }
+    if let Some(n) = text.strip_prefix("the selected image is ") {
+        let want: u64 = n
+            .trim()
+            .parse()
+            .map_err(|_| format!("not an image id: {n:?}"))?;
+        return if w.state().selected_image == Some(want) {
+            Ok(())
+        } else {
+            fail(format!(
+                "expected selected image {want}, got {:?}",
+                w.state().selected_image
+            ))
+        };
+    }
+    if text == "the selected operations are 1" {
+        return if w.state().selected_operation_ids() == vec![1] {
+            Ok(())
+        } else {
+            fail(format!(
+                "expected operations [1] selected, got {:?}",
+                w.state().selected_operation_ids()
+            ))
+        };
+    }
+    if let Some(message) = between(text, "the status says \"", "\"") {
+        return if w.state().status == message {
+            Ok(())
+        } else {
+            fail(format!(
+                "expected status {message:?}, got {:?}",
+                w.state().status
+            ))
+        };
+    }
     if let Some(label) = between(text, "the menu item \"", "\" is on screen") {
         let found = w
             .h()
@@ -1088,6 +1321,22 @@ fn step(w: &mut World, text: &str) -> Result<(), String> {
         };
     }
     if let Some(needle) = between(text, "a label containing \"", "\" is on screen") {
+        return if has_label_containing(w.h(), needle) {
+            Ok(())
+        } else {
+            use egui_kittest::kittest::{NodeT as _, Queryable as _};
+            let labels: Vec<String> = w
+                .h()
+                .query_all_by_label_contains("")
+                .filter_map(|n| n.accesskit_node().label().map(|l| l.to_string()))
+                .filter(|l| l.contains("differ") || l.contains("Link"))
+                .collect();
+            fail(format!(
+                "no label containing {needle:?} is on screen; have {labels:?}"
+            ))
+        };
+    }
+    if false && let Some(needle) = between(text, "a label containing \"", "\" is on screen") {
         return if has_label_containing(w.h(), needle) {
             Ok(())
         } else {

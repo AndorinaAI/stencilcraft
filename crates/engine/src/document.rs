@@ -104,7 +104,8 @@ pub enum DocumentCommand {
     LayerSetColor { index: usize, color: Option<String> },
     /// Color Sync: every coloured, non-guide operation within `tolerance` (RGB distance,
     /// 0-442) of an earlier one takes its colour. With `merge`, operations that then
-    /// share the same colour and kind are merged into the first.
+    /// share the same colour, kind and effective strategy are merged into the first; a
+    /// Fill pass and a Raster pass burn differently, so they stay apart.
     /// Deprecated alias over `Document::operations` (kept for the UI this wave).
     #[serde(rename = "layer.color-sync")]
     LayerColorSync {
@@ -112,7 +113,8 @@ pub enum DocumentCommand {
         #[serde(default)]
         merge: bool,
     },
-    /// Create a production operation (a pass). Undoable.
+    /// Create a production operation (a pass). Undoable. `members` names live objects:
+    /// editable shapes and placed images alike, whatever the strategy.
     #[serde(rename = "operation.create")]
     OperationCreate {
         name: String,
@@ -126,7 +128,7 @@ pub enum DocumentCommand {
         #[serde(default)]
         members: Vec<u64>,
     },
-    /// Add shapes to an operation's membership: additive and idempotent (N:M).
+    /// Add shapes or images to an operation's membership: additive and idempotent (N:M).
     #[serde(rename = "operation.add-members")]
     OperationAddMembers { id: u64, ids: Vec<u64> },
     /// Remove memberships from an operation; a no-op for shapes that are not members.
@@ -137,10 +139,15 @@ pub enum DocumentCommand {
     /// Rename an operation; the name is trimmed and must not be empty. Undoable.
     #[serde(rename = "operation.rename")]
     OperationRename { id: u64, name: String },
+    /// Replace an operation's settings. Membership is geometry, not a strategy
+    /// decision, so every member stays; `drop_incompatible_members` is kept only for
+    /// wire compatibility with older clients and does nothing.
     #[serde(rename = "operation.set-settings")]
     OperationSetSettings {
         id: u64,
         settings: OperationSettings,
+        #[serde(default)]
+        drop_incompatible_members: bool,
     },
     /// Set or clear (`null`) an operation's material colour, `#rrggbb`.
     #[serde(rename = "operation.set-color")]
@@ -856,6 +863,28 @@ fn editable_ids(engine: &Engine, ids: &[u64], command: &str) -> Result<Vec<u64>,
     Ok(ids)
 }
 
+fn member_ids(engine: &Engine, ids: &[u64], command: &str) -> Result<Vec<u64>, EngineError> {
+    let ids = unique_ids(ids, command)?;
+    for id in &ids {
+        if engine.doc.get_image(*id).is_some() {
+            continue;
+        }
+        // A shape member must be editable; an image has no lock of its own.
+        if engine.doc.get_shape(*id).is_none() {
+            return Err(invalid(format!("{command}: no shape or image has id {id}")));
+        }
+    }
+    let shapes: Vec<u64> = ids
+        .iter()
+        .copied()
+        .filter(|id| engine.doc.get_shape(*id).is_some())
+        .collect();
+    if !shapes.is_empty() {
+        editable_ids(engine, &shapes, command)?;
+    }
+    Ok(ids)
+}
+
 fn apply(engine: &mut Engine, command: DocumentCommand) -> Result<Effect, EngineError> {
     let changed = Ok(Effect::Document(DocumentEffect::Changed));
     match command {
@@ -1080,6 +1109,7 @@ fn apply(engine: &mut Engine, command: DocumentCommand) -> Result<Effect, Engine
                     || invalid("operation.create: color must be #rrggbb".to_string()),
                 )?)),
             };
+            let ids = member_ids(engine, &members, "operation.create")?;
             let op = Operation {
                 id: engine.doc.next_operation_id(),
                 name,
@@ -1088,14 +1118,11 @@ fn apply(engine: &mut Engine, command: DocumentCommand) -> Result<Effect, Engine
                 color,
                 visible: true,
                 locked: false,
-                members: Vec::new(),
+                members: ids,
                 icon,
             };
             op.validate()
                 .map_err(|e| invalid(format!("operation.create: {e}")))?;
-            let ids = editable_ids(engine, &members, "operation.create")?;
-            let mut op = op;
-            op.members = ids;
             engine.doc.operations.push(op);
             changed
         }
@@ -1106,7 +1133,7 @@ fn apply(engine: &mut Engine, command: DocumentCommand) -> Result<Effect, Engine
                     "operation.add-members: operation {id} is locked"
                 )));
             }
-            let ids = editable_ids(engine, &ids, "operation.add-members")?;
+            let ids = member_ids(engine, &ids, "operation.add-members")?;
             op_add_members(&mut engine.doc, id, &ids);
             Ok(Effect::ShapesStyled { ids })
         }
@@ -1124,6 +1151,14 @@ fn apply(engine: &mut Engine, command: DocumentCommand) -> Result<Effect, Engine
         DocumentCommand::OperationSetKind { id, kind } => {
             let p = op_index(engine, id, "operation.set-kind")?;
             engine.doc.operations[p].kind = kind;
+            // Strategy overrides and the Fill/Raster blocks belong to Engrave alone. Any
+            // other kind runs its own strategy; its members stay where they are.
+            if kind != OperationKind::Engrave {
+                let settings = &mut engine.doc.operations[p].settings;
+                settings.strategy = None;
+                settings.fill = None;
+                settings.raster = None;
+            }
             changed
         }
         DocumentCommand::OperationRename { id, name } => {
@@ -1142,7 +1177,11 @@ fn apply(engine: &mut Engine, command: DocumentCommand) -> Result<Effect, Engine
             engine.doc.operations[p].name = name.to_string();
             changed
         }
-        DocumentCommand::OperationSetSettings { id, settings } => {
+        DocumentCommand::OperationSetSettings {
+            id,
+            settings,
+            drop_incompatible_members: _,
+        } => {
             let p = op_index(engine, id, "operation.set-settings")?;
             let op = Operation {
                 id,
@@ -1155,9 +1194,11 @@ fn apply(engine: &mut Engine, command: DocumentCommand) -> Result<Effect, Engine
                 members: engine.doc.operations[p].members.clone(),
                 icon: engine.doc.operations[p].icon.clone(),
             };
+            // Members are geometry, not a strategy decision: switching Fill → Raster →
+            // Fill keeps every shape and image the operation held.
             op.validate()
                 .map_err(|e| invalid(format!("operation.set-settings: {e}")))?;
-            engine.doc.operations[p].settings = settings;
+            engine.doc.operations[p] = op;
             changed
         }
         DocumentCommand::OperationSetColor { id, color } => {
@@ -1211,7 +1252,7 @@ fn apply(engine: &mut Engine, command: DocumentCommand) -> Result<Effect, Engine
                     "operation.move-members: operation is locked".to_string(),
                 ));
             }
-            let ids = editable_ids(engine, &ids, "operation.move-members")?;
+            let ids = member_ids(engine, &ids, "operation.move-members")?;
             if !copy {
                 op_remove_members(&mut engine.doc, from, &ids);
             }
@@ -1242,7 +1283,7 @@ fn apply(engine: &mut Engine, command: DocumentCommand) -> Result<Effect, Engine
                         "operation.move-members-many: operation is locked".to_string(),
                     ));
                 }
-                let ids = editable_ids(engine, &ids, "operation.move-members-many")?;
+                let ids = member_ids(engine, &ids, "operation.move-members-many")?;
                 for &id in &ids {
                     if !union.contains(&id) {
                         union.push(id);
@@ -1597,7 +1638,7 @@ fn color_sync(engine: &mut Engine, tolerance: f64, merge: bool) -> Result<Effect
         while i < doc.operations.len() {
             let key = |o: &Operation| {
                 (!o.kind.is_guide() && !o.locked && o.color.is_some())
-                    .then(|| (o.color.clone(), o.kind))
+                    .then(|| (o.color.clone(), o.kind, o.effective_strategy()))
             };
             let Some(target) = doc.operations.get(i).and_then(key) else {
                 i += 1;
@@ -2454,7 +2495,7 @@ fn snap_axis(
 mod tests {
     use super::super::Command;
     use super::*;
-    use stencilcraft_doc::Document;
+    use stencilcraft_doc::{Document, Strategy};
 
     fn rect(x: f64, y: f64, w: f64, h: f64) -> kurbo::BezPath {
         super::super::rect_path(x, y, w, h)
@@ -2646,6 +2687,38 @@ mod tests {
         let back = Document::load_json(&e.doc.save_json().unwrap()).unwrap();
         assert_eq!(back.groups.len(), 1);
         assert_eq!(back.groups[0].children, vec![GroupChild::Shape(3)]);
+    }
+
+    #[test]
+    fn deleting_shapes_prunes_their_operation_memberships() {
+        let mut e = three();
+        run(
+            &mut e,
+            DocumentCommand::OperationCreate {
+                name: "Cut".to_string(),
+                kind: stencilcraft_doc::OperationKind::Cut,
+                settings: Default::default(),
+                color: None,
+                icon: None,
+                members: vec![1, 2],
+            },
+        );
+        let op = e.doc.operations[0].id;
+        e.run(Command::ShapesRemove { ids: vec![1, 2] }).unwrap();
+        assert_eq!(
+            e.doc.operations[0].members,
+            vec![3],
+            "the deleted shapes are gone and the live one stays"
+        );
+        // Undo brings the shapes back with their membership.
+        e.run(Command::Undo).unwrap();
+        assert_eq!(e.doc.shape_count(), 3);
+        assert_eq!(e.doc.operations[0].members, vec![1, 2]);
+        e.run(Command::Redo).unwrap();
+        assert_eq!(e.doc.operations[0].members, vec![3]);
+        // The document stays valid, so the operation itself can still be deleted.
+        run(&mut e, DocumentCommand::OperationDelete { id: op });
+        assert!(e.doc.operations.iter().all(|other| other.id != op));
     }
 
     #[test]
@@ -2900,6 +2973,49 @@ mod tests {
             }))
             .is_err()
         );
+    }
+
+    #[test]
+    fn color_sync_keeps_a_fill_and_a_raster_engrave_apart() {
+        let mut e = three();
+        let engrave =
+            |name: &str, strategy: Strategy, member: u64| DocumentCommand::OperationCreate {
+                name: name.to_string(),
+                kind: OperationKind::Engrave,
+                settings: OperationSettings {
+                    strategy: Some(strategy),
+                    ..OperationSettings::default()
+                },
+                color: Some("#ff0000".to_string()),
+                icon: None,
+                members: vec![member],
+            };
+        run(&mut e, engrave("fill", Strategy::Fill, 1));
+        run(&mut e, engrave("raster", Strategy::Raster, 2));
+        let before = e.doc.operations.len();
+        run(
+            &mut e,
+            DocumentCommand::LayerColorSync {
+                tolerance: 0.0,
+                merge: true,
+            },
+        );
+        assert_eq!(
+            e.doc.operations.len(),
+            before,
+            "a Fill pass and a Raster pass burn differently, so Color Sync keeps them apart"
+        );
+        let engrave = |strategy: Strategy| {
+            e.doc
+                .operations
+                .iter()
+                .filter(|op| {
+                    op.kind == OperationKind::Engrave && op.effective_strategy() == strategy
+                })
+                .count()
+        };
+        assert_eq!(engrave(Strategy::Fill), 1);
+        assert_eq!(engrave(Strategy::Raster), 1);
     }
 
     #[test]
@@ -4112,6 +4228,7 @@ mod tests {
                     power: 10.0,
                     ..OperationSettings::default()
                 },
+                drop_incompatible_members: false,
             },
         );
         assert_eq!(e.doc.operations[0].settings.power, 10.0);
@@ -4199,5 +4316,143 @@ mod tests {
         let saved = e.doc.save_json().unwrap();
         let loaded = Document::load_json(&saved).unwrap();
         assert_eq!(loaded, e.doc);
+    }
+
+    fn raster_settings() -> OperationSettings {
+        OperationSettings {
+            strategy: Some(Strategy::Raster),
+            raster: Some(stencilcraft_doc::RasterSettings::default()),
+            ..OperationSettings::default()
+        }
+    }
+
+    fn raster_op(members: Vec<u64>) -> Operation {
+        Operation {
+            id: 10,
+            name: "raster".to_string(),
+            kind: OperationKind::Engrave,
+            settings: raster_settings(),
+            color: None,
+            visible: true,
+            locked: false,
+            members,
+            icon: None,
+        }
+    }
+
+    fn image(engine: &mut Engine) -> u64 {
+        engine
+            .doc
+            .push_image(stencilcraft_doc::RasterImage {
+                id: 0,
+                name: "img".to_string(),
+                x_mm: 0.0,
+                y_mm: 0.0,
+                width_mm: 1.0,
+                height_mm: 1.0,
+                rotation_deg: 0.0,
+                width_px: 1,
+                height_px: 1,
+                png_base64: String::new().into(),
+                original_png_base64: None,
+            })
+            .unwrap()
+    }
+
+    #[test]
+    fn switching_the_strategy_keeps_every_member() {
+        let mut e = three();
+        e.doc.operations.push(Operation {
+            id: 10,
+            name: "engrave".to_string(),
+            kind: OperationKind::Engrave,
+            settings: OperationSettings::default(),
+            color: None,
+            visible: true,
+            locked: false,
+            members: vec![1, 2],
+            icon: None,
+        });
+        run(
+            &mut e,
+            DocumentCommand::OperationSetSettings {
+                id: 10,
+                settings: raster_settings(),
+                drop_incompatible_members: false,
+            },
+        );
+        assert_eq!(
+            e.doc.operations[0].members,
+            vec![1, 2],
+            "shapes stay in the operation that turns Raster"
+        );
+        assert_eq!(
+            e.doc.operations[0].settings.strategy,
+            Some(Strategy::Raster)
+        );
+        run(
+            &mut e,
+            DocumentCommand::OperationSetSettings {
+                id: 10,
+                settings: OperationSettings::default(),
+                drop_incompatible_members: false,
+            },
+        );
+        assert_eq!(
+            e.doc.operations[0].members,
+            vec![1, 2],
+            "and come back with it"
+        );
+    }
+
+    #[test]
+    fn any_operation_holds_shapes_and_images_alike() {
+        let mut e = three();
+        let image = image(&mut e);
+        e.doc.operations.push(raster_op(Vec::new()));
+        run(
+            &mut e,
+            DocumentCommand::OperationAddMembers {
+                id: 10,
+                ids: vec![image, 1],
+            },
+        );
+        assert_eq!(
+            e.doc.operations[0].members,
+            vec![image, 1],
+            "a Raster operation takes an image and a shape"
+        );
+        e.doc.validate().expect("mixed membership is valid");
+        e.run(Command::ImageRemove { id: image }).unwrap();
+        assert_eq!(
+            e.doc.operations[0].members,
+            vec![1],
+            "removing the image leaves the shape"
+        );
+        e.doc.validate().expect("the document stays valid");
+    }
+
+    #[test]
+    fn changing_the_kind_moves_the_operation_to_its_new_default_strategy() {
+        let mut e = three();
+        e.doc.operations.push(raster_op(vec![1]));
+        run(
+            &mut e,
+            DocumentCommand::OperationSetKind {
+                id: 10,
+                kind: OperationKind::Cut,
+            },
+        );
+        assert_eq!(e.doc.operations[0].kind, OperationKind::Cut);
+        assert_eq!(
+            e.doc.operations[0].members,
+            vec![1],
+            "the member stays through the kind change"
+        );
+        assert_eq!(
+            e.doc.operations[0].effective_strategy(),
+            Strategy::Line,
+            "the new kind runs its own strategy"
+        );
     }
 }

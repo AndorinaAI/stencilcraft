@@ -53,7 +53,13 @@ the cut profile: `feed` (mm/min), `power` and `engrave_power` (0–1000), `passe
 tool error naming the knob. A per-operation power, speed or passes value overrides these
 export defaults when set (zero power or speed, and passes equal to 1, mean not set; an
 operation set to passes 1 cannot override an explicit `passes` of 3). Operations whose tool
-has no G-code driver are skipped with a warning; the result lists them in `warnings`. For example, `command_execute` accepts
+has no G-code driver are skipped with a warning; the result lists them in `warnings`. An
+Engrave emits a Fill sweep by default; `settings.strategy` may store `"fill"` or
+`"raster"` with its matching `settings.fill`/`settings.raster` block, and every operation
+takes shapes and images alike. A Raster burns its images as pictures and rasterizes its
+shape members first; one with nothing to burn warns and emits no strokes. A
+preview feed move carrying `S0` is an overscan run, not a cut path. For example,
+`command_execute` accepts
 `{"command":"shape.add-rect","params":{"x":0,"y":0,"width":5,"height":5}}`;
 see `crates/engine/src/lib.rs` for the complete serde-tagged command set. Undo and redo
 accept `{"command":"edit.undo"}` and `{"command":"edit.redo"}`.
@@ -489,7 +495,8 @@ document coordinates (y down) and holes negative. `image_remove_background` floo
 from the border through colours within `tolerance` % of the border's dominant colour and
 makes them transparent. The underlying engine commands are `image.place`, `image.remove`,
 `image.fit-board {id}` (centre and fit the entire image on the main board using its pixel aspect ratio),
-`image.set-bounds {id, x, y, width, height}`, `image.trace` and `image.remove-background`,
+`image.set-bounds {id, x, y, width, height, rotation_deg?}`, `image.trace` and
+`image.remove-background`,
 all reachable through `command_execute` too.
 
 `export_pdf` writes one vector page the size of the board (cut red, engrave blue; placed

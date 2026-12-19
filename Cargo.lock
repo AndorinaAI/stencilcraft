@@ -2575,10 +2575,14 @@ source = "git+https://github.com/storytold/egui.git?rev=327a96f97134fe6b677b902a
 dependencies = [
  "eframe",
  "egui",
+ "egui-wgpu",
+ "image",
  "kittest",
  "log",
+ "pollster",
  "serde",
  "toml",
+ "wgpu",
 ]
 
 [[package]]
@@ -6588,6 +6592,7 @@ dependencies = [
  "craft-window",
  "eframe",
  "egui_kittest",
+ "image",
  "js-sys",
  "kurbo",
  "log",
@@ -6702,6 +6707,8 @@ dependencies = [
  "stencilcraft-dispatch",
  "stencilcraft-doc",
  "stencilcraft-geom",
+ "stencilcraft-raster",
+ "stencilcraft-scan",
  "thiserror 2.0.21",
 ]
 
@@ -6831,6 +6838,16 @@ dependencies = [
  "serde",
  "stencilcraft-doc",
  "stencilcraft-geom",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "stencilcraft-scan"
+version = "0.1.0"
+dependencies = [
+ "kurbo",
+ "serde",
+ "serde_json",
  "thiserror 2.0.21",
 ]
 
