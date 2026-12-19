@@ -9512,6 +9512,31 @@ mod tests {
     }
 
     #[test]
+    fn send_tab_reports_the_failure_reason_and_skipped_rows() {
+        use egui_kittest::Harness;
+        let mut app = StencilApp::new(None);
+        let reason = "Stopped waiting. Check the cutter before sending again.";
+        app.send.busy = true;
+        *app.send.hardware_result.lock().unwrap() = Some(Ok(
+            stencilcraft_engine::Effect::Hardware(serde_json::json!({
+                "sent": true, "finished": false, "completion_error": reason, "unsent_rows": 3
+            })),
+        ));
+        let mut h = Harness::builder()
+            .with_size([720.0, 1400.0])
+            .with_context_setup(|ctx| crate::framework::install_headless(ctx).expect("runtime"))
+            .build_ui_state(|ui, app: &mut StencilApp| app.send_tab(ui), app);
+        h.run();
+        assert!(!h.state().send.busy);
+        let lines = h.state().send.summary.as_ref().unwrap();
+        assert!(lines.contains(&crate::i18n::t(reason)));
+        assert!(lines.contains(&crate::i18n::fill(
+            "Later rows not sent: {count}",
+            &[("count", "3")],
+        )));
+    }
+
+    #[test]
     fn a_sends_firmware_report_is_kept_for_the_machine_card() {
         let mut app = StencilApp::new(None);
         assert_eq!(
