@@ -2767,6 +2767,49 @@ mod tests {
     }
 
     #[test]
+    fn lasso_is_an_open_screen_space_path_in_each_themes_selection_colour() {
+        let points = vec![
+            egui::pos2(21., 23.),
+            egui::pos2(72., 31.),
+            egui::pos2(42., 66.),
+        ];
+        for theme in [super::ColorTheme::Light, super::ColorTheme::Dark] {
+            let shapes = painted(|painter| {
+                super::paint_document(
+                    painter,
+                    egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400., 500.)),
+                    &stencilcraft_doc::Document::default(),
+                    &View::default(),
+                    super::CanvasLayers {
+                        backdrop: None,
+                        image_textures: &Default::default(),
+                    },
+                    super::CanvasOptions {
+                        theme,
+                        ..Default::default()
+                    },
+                    &super::SelectionState {
+                        overlay: Some(super::SelectionOverlay::Lasso(points.clone())),
+                        ..Default::default()
+                    },
+                );
+            });
+            let path = shapes
+                .iter()
+                .find_map(|shape| match shape {
+                    egui::Shape::Path(path) if path.points == points => Some(path),
+                    _ => None,
+                })
+                .expect("the lasso should follow the pointer without applying view zoom");
+            assert!(!path.closed);
+            assert_eq!(
+                path.stroke.color,
+                egui::epaint::ColorMode::Solid(super::Palette::for_theme(theme).selection)
+            );
+        }
+    }
+
+    #[test]
     fn gcode_preview_draws_only_paths_with_two_points() {
         use super::{GcodePreviewPath, paint_gcode_preview};
         let colour = egui::Color32::from_rgb(10, 20, 30);

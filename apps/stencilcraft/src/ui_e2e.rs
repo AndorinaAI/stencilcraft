@@ -978,3 +978,97 @@ fn right_clicking_a_corner_can_delete_the_point() {
         3
     );
 }
+
+/// Paint a single overlay without the document underneath it.
+fn overlay_paths(
+    mut paint: impl FnMut(
+        &egui::Ui,
+        &crate::framework::CanvasInput,
+        &craft_ui::primitives::ContentPainterCx<'_>,
+    ),
+) -> Vec<egui::epaint::PathShape> {
+    let ctx = egui::Context::default();
+    crate::framework::install_headless(&ctx).unwrap();
+    let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+        let gesture = crate::framework::CanvasInput::new(
+            &ui.response(),
+            craft_ui::runtime::pointer::frame(ui.ctx()),
+            None,
+            false,
+        );
+        let env = craft_ui::runtime::env::Env::of(ui);
+        let painter = craft_ui::primitives::ContentPainterCx::new(
+            ui.painter().clone(),
+            &env,
+            craft_ui::style::Ink::OnPanel,
+        );
+        paint(ui, &gesture, &painter);
+    });
+    output.textures_delta.clear();
+    output
+        .shapes
+        .into_iter()
+        .filter_map(|shape| match shape.shape {
+            egui::Shape::Path(path) => Some(path),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn pixscan_connects_picked_corners_and_closes_only_after_the_fourth() {
+    use stencilcraft_geom::Point;
+    let mut app = StencilApp::new(None);
+    let mut screen = Vec::new();
+    for point in [
+        Point::new(5., 4.),
+        Point::new(80., 7.),
+        Point::new(78., 60.),
+        Point::new(2., 58.),
+    ] {
+        app.pixscan.corners.push(point);
+        screen.push(app.view.world_to_screen(point));
+        let paths = overlay_paths(|ui, gesture, painter| {
+            app.pixscan_canvas(ui, gesture, painter);
+        });
+        if screen.len() == 1 {
+            assert!(paths.is_empty());
+        } else {
+            let outline = paths
+                .iter()
+                .find(|path| path.points == screen)
+                .expect("outline through the picked corners");
+            assert_eq!(outline.closed, screen.len() == 4);
+        }
+    }
+}
+
+#[test]
+fn brush_preview_tracks_the_diameter_at_the_current_zoom() {
+    use stencilcraft_geom::Point;
+    let mut app = StencilApp::new(None);
+    let points = vec![
+        Point::new(4., 5.),
+        Point::new(20., 7.),
+        Point::new(22., 14.),
+    ];
+    app.erase_colour.picking = true;
+    app.erase_colour.brush = true;
+    app.erase_colour.stroke = Some((1, points.clone()));
+    for zoom in [2., 5.] {
+        app.view.zoom = zoom;
+        let screen: Vec<_> = points
+            .iter()
+            .map(|&p| app.view.world_to_screen(p))
+            .collect();
+        let paths = overlay_paths(|ui, gesture, painter| {
+            app.erase_colour_canvas(ui, gesture, painter);
+        });
+        let brush = paths
+            .iter()
+            .find(|path| path.points == screen)
+            .expect("brush stroke");
+        assert!(!brush.closed);
+        assert_eq!(brush.stroke.width, app.erase_colour.brush_mm as f32 * zoom);
+    }
+}
