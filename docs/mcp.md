@@ -443,8 +443,8 @@ the recent-files list, as File › Open and Save do.
 
 ## Cutting machines
 
-`machines_list` returns every registry row (`crates/machine/machines.toml`, see
-`docs/machine-architecture.md`), including Cricut slots marked `unsupported`;
+`machines_list` returns every row from the shared
+[`craft-machine` registry](machine-architecture.md#parts), including Cricut slots marked `unsupported`;
 `machine_capabilities` returns one. Force/speed are in the machine's own units
 (`force.unit` / `speed.unit`). `machine_dry_run` encodes the
 current document for one model and returns the transcript (first 5000 commands; `truncated`
@@ -506,6 +506,10 @@ JPEG at `dpi` (render capped at 64 million pixels).
 
 ### Explicit hardware engine commands
 
+On the desktop control socket, send each hardware command as a standalone request. Hardware commands inside a JSON-RPC batch return an error. Other batch entries keep their usual behavior.
+
+The editor must accept a job before the frame timeout. A request that times out before acceptance cannot start later. An accepted job uses the document as it appeared at acceptance and runs on the connection thread. Wait for its final reply, which can take longer than the frame timeout. The editor checks for cancellation before dispatch and again before submitting the job to the driver. Once submitted, cancellation can stop the wait but cannot guarantee that the cutter will stop moving. If the client disconnects, check the cutter before retrying. Linux paired-device inventory needs no editor frame.
+
 `hardware.devices` enumerates connected cutter-vendor USB descriptors.
 `hardware.cut` takes `model` (catalog id), `location` (from discovery), `mat`,
 `force`, `speed`, optional AutoBlade `depth` (0–10), `tool`, `draw`, `holder`, `passes`, `mirror`, optional `bluetooth` ({`address`, `channel`, `ble`}, BLE on Linux and macOS, or experimental Classic RFCOMM on Linux), and `send` (defaults false). Matless jobs are bounded by the document board size. False validates visible document
@@ -514,4 +518,6 @@ history. USB requires the engine `usb` feature (enabled by the desktop).
 
 With a Bluetooth-enabled Linux desktop running `--control`, use the MCP bridge to that desktop. The standalone CLI lacks the Bluetooth backend. On the desktop, `hardware.bluetooth_classic_devices` lists recognized paired cutters with a serial port service. Each entry in `bluetooth_devices` contains `location`, `model` and `name`. Use the location as the Classic address. Discovery does not open a port or determine the RFCOMM channel.
 
-A BLE send on macOS returns after the cutter stops reporting busy, with `finished` true, or false if the cutter did not confirm that (it reported no media, the link failed, or 30 seconds passed after its last busy answer without a steady ready one). `hardware.bluetooth_devices` lists recognized BLE cutters without sending a job: the paired ones on Linux, the ones advertising nearby on macOS (a scan of about five seconds).
+On macOS and the Windows preview, a BLE send returns `finished: true` only after seeing a busy or paused cutter followed by three consecutive ready replies. A very short job can finish between polls and remain unconfirmed. If the link fails, media unloads, the wait is cancelled or the status stays unsettled for 30 seconds since the last activity, the reply includes `finished: false` and a reason in `completion_error`. Windows also limits the wait to 15 minutes. The bytes have already been sent. Check the cutter before retrying. Cancelling the wait does not guarantee that the cutter has stopped.
+
+`hardware.bluetooth_devices` lists recognized BLE cutters without sending a job: the paired ones on Linux, the ones advertising nearby on macOS (a scan of about five seconds).

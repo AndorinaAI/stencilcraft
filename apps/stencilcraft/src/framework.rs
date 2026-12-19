@@ -104,12 +104,19 @@ fn ui_fonts_for(lang: Lang) -> UiFonts<'static> {
     UiFonts::new(&I18nScripts).ui_language(crate::i18n::code(lang))
 }
 
+/// Workers have no current UI pass. Wake the root window that owns the
+/// document even if a different viewport is rendering when a job finishes.
+pub(crate) fn root_wake(ctx: &egui::Context) -> craft_host::Wake {
+    let ctx = ctx.clone();
+    craft_host::Wake::new(move || ctx.request_repaint_of(egui::ViewportId::ROOT))
+}
+
 /// Installs the runtime on the native app's context, with the platform's windows and the
 /// window frame `frame` decided at start, then the interface fonts. Call once, from eframe's
 /// creator.
 pub fn install(ctx: &egui::Context, frame: craft_window::policy::Decision) -> Result<(), String> {
-    let repaint = ctx.clone();
-    let system = SystemReader::start(move || repaint.request_repaint());
+    let wake = root_wake(ctx);
+    let system = SystemReader::start(move || wake.wake());
     let spec = spec(
         ShellInfo::default().backend(Backend::from_env()),
         Arc::new(SystemWindows),
@@ -195,26 +202,27 @@ pub fn close_path(ctx: &egui::Context) {
     embed::logic(ctx, || CloseDecision::Close);
 }
 
-/// ⌘/Ctrl+Alt with a key.
-const fn cmd_alt(key: Key) -> Chord {
-    Chord::new(
-        Mods {
-            cmd: true,
-            ctrl: false,
-            alt: true,
-            shift: false,
-        },
-        key,
-    )
-}
+// Menu labels, platform key equivalents and editor dispatch share these modifiers.
+pub(crate) const CMD_ALT: Mods = Mods {
+    alt: true,
+    ..Mods::CMD
+};
+pub(crate) const CMD_SHIFT: Mods = Mods {
+    shift: true,
+    ..Mods::CMD
+};
+pub(crate) const SHIFT_ALT: Mods = Mods {
+    alt: true,
+    ..Mods::SHIFT
+};
 
 /// The app's ⌘/Ctrl+Alt+digit shortcuts (Unlock All, Show All, Zoom to Selection, Release
 /// Guides). Claimed, so Alt+numpad code entry on Windows and Linux leaves them to the app.
 const CANVAS_CLAIMS: &[Chord] = &[
-    cmd_alt(Key::Num0),
-    cmd_alt(Key::Num2),
-    cmd_alt(Key::Num3),
-    cmd_alt(Key::Num5),
+    Chord::new(CMD_ALT, Key::Num0),
+    Chord::new(CMD_ALT, Key::Num2),
+    Chord::new(CMD_ALT, Key::Num3),
+    Chord::new(CMD_ALT, Key::Num5),
 ];
 
 /// Declares the app's own canvas widget `id` the window's document canvas for this pass. The
@@ -239,4 +247,166 @@ pub fn take_window_cancel(ctx: &egui::Context) -> bool {
 /// dock, which would otherwise lay the app's code out in the dock's spacing.
 pub fn app_style(ui: &mut egui::Ui) {
     ui.set_style(ui.ctx().global_style());
+}
+
+/// Respect both registered text stops and native edits hosted by the application.
+pub(crate) fn editing_text(ctx: &egui::Context) -> bool {
+    use craft_ui::runtime::focus;
+    focus::focused_rec(ctx).is_some_and(|rec| focus::takes_letters(&rec.stop.keys))
+        || ctx.text_edit_focused()
+}
+
+/// Consume only presses of this chord. A simultaneous shifted or alternate chord,
+/// releases and text events must remain available to the next handler.
+pub(crate) fn take_shortcut(ctx: &egui::Context, mods: Mods, key: Key) -> bool {
+    let platform = craft_keymap::egui::platform(ctx);
+    let binding = Chord::new(mods, key);
+    ctx.input_mut(|input| {
+        let before = input.events.len();
+        input.events.retain(|event| {
+            !matches!(event,
+                egui::Event::Key {key, modifiers, pressed:true, ..}
+                if craft_keymap::egui::matches(&binding,*key,modifiers,platform)
+            )
+        });
+        input.events.len() != before
+    })
+}
+
+/// A drag can start several frames after the initiating press. The framework
+/// reports this pass's press and the native pointer retains its origin.
+pub(crate) fn press_origin(
+    ui: &egui::Ui,
+    pointer: &craft_ui::runtime::pointer::PointerFrame,
+) -> Option<egui::Pos2> {
+    pointer
+        .press
+        .map(|press| press.origin)
+        .or_else(|| ui.input(|input| input.pointer.press_origin()))
+}
+
+/// Take clipboard commands together so that a same-frame cut and paste retain
+/// the editor's cut-before-paste ordering.
+pub(crate) fn clipboard_commands(ctx: &egui::Context) -> (bool, bool, bool) {
+    ctx.input_mut(|input| {
+        let mut seen = (false, false, false);
+        input.events.retain(|event| match event {
+            egui::Event::Cut => {
+                seen.0 = true;
+                false
+            }
+            egui::Event::Copy => {
+                seen.1 = true;
+                false
+            }
+            egui::Event::Paste(_) => {
+                seen.2 = true;
+                false
+            }
+            _ => true,
+        });
+        seen
+    })
+}
+
+/// Text and key events for the on-canvas editor in arrival order.
+pub(crate) enum CanvasText {
+    Typed(String),
+    Paste(String),
+    Press(Key, Mods),
+    Consumed,
+}
+
+pub(crate) fn canvas_text(ctx: &egui::Context) -> Vec<CanvasText> {
+    let platform = craft_keymap::egui::platform(ctx);
+    ctx.input_mut(|input| {
+        let mut taken = Vec::new();
+        input.events.retain(|event| {
+            let action = match event {
+                egui::Event::Text(text) => CanvasText::Typed(text.clone()),
+                egui::Event::Paste(text) => CanvasText::Paste(text.clone()),
+                egui::Event::Copy | egui::Event::Cut => CanvasText::Consumed,
+                egui::Event::Key {
+                    key,
+                    modifiers,
+                    pressed,
+                    ..
+                } => {
+                    let mods = Mods::from_egui(modifiers, platform);
+                    let key = Key::from_egui(*key);
+                    if mods.cmd && !matches!(key, Some(Key::Z | Key::Y)) {
+                        return true;
+                    }
+                    match key {
+                        Some(key) if *pressed => CanvasText::Press(key, mods),
+                        _ => CanvasText::Consumed,
+                    }
+                }
+                _ => return true,
+            };
+            taken.push(action);
+            false
+        });
+        taken
+    })
+}
+
+/// One snapshot for all tools in a canvas pass. The shared frame supplies
+/// position, movement and modifiers. Only the canvas hit region may grant a
+/// click or drag, so an overlay's press cannot also start a drawing gesture.
+pub(crate) struct CanvasInput {
+    pub pointer: craft_ui::runtime::pointer::PointerFrame,
+    pub origin: Option<egui::Pos2>,
+    pub at: Option<egui::Pos2>,
+    pub hover: Option<egui::Pos2>,
+    pub click: Option<egui::Pos2>,
+    pub double_click: Option<egui::Pos2>,
+    pub started: bool,
+    pub dragging: bool,
+    pub stopped: bool,
+}
+
+impl CanvasInput {
+    pub fn new(
+        response: &egui::Response,
+        pointer: craft_ui::runtime::pointer::PointerFrame,
+        origin: Option<egui::Pos2>,
+        hover_only: bool,
+    ) -> Self {
+        let at = response.interact_pointer_pos();
+        // Selection handles claim drags but let the document handle a double click.
+        let double_click = if response.double_clicked() {
+            at
+        } else if hover_only {
+            response
+                .ctx
+                .input(|input| {
+                    input
+                        .pointer
+                        .button_double_clicked(egui::PointerButton::Primary)
+                        .then(|| input.pointer.interact_pos())
+                        .flatten()
+                })
+                .filter(|at| response.rect.contains(*at))
+        } else {
+            None
+        };
+        Self {
+            origin,
+            at,
+            hover: response.hover_pos(),
+            // The document hit region also receives secondary clicks for its menu.
+            // Only primary clicks with canvas coordinates belong to drawing tools.
+            click: if response.clicked_by(egui::PointerButton::Primary) {
+                at
+            } else {
+                None
+            },
+            double_click,
+            started: response.drag_started(),
+            dragging: response.dragged(),
+            stopped: response.drag_stopped(),
+            pointer,
+        }
+    }
 }

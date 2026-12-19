@@ -175,14 +175,12 @@ pub fn starter() -> Document {
                     shape(2, rect_path(70.0, 20.0, 15.0, 40.0), CutStyle::Cut),
                 ],
             ),
-            // Engrave defaults to Fill, which needs a closed region; the starter's
-            // engrave is a closed band so the default document emits a filled pass.
             layer(
                 "engrave",
                 CutStyle::Engrave,
                 vec![shape(
                     3,
-                    rect_path(10.0, 85.0, 80.0, 10.0),
+                    line_path(10.0, 90.0, 90.0, 90.0),
                     CutStyle::Engrave,
                 )],
             ),

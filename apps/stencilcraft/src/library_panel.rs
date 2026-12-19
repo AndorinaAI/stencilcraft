@@ -231,11 +231,13 @@ impl StencilApp {
                 }
             }
         };
-        let path = std::env::temp_dir().join(name);
-        if let Err(e) = std::fs::write(&path, bytes) {
-            self.status = format!("print: {e}");
-            return;
-        }
+        let path = match write_print_file(&std::env::temp_dir(), name, &bytes) {
+            Ok(path) => path,
+            Err(e) => {
+                self.status = format!("print: {e}");
+                return;
+            }
+        };
         self.status = match open_with_system(&path) {
             Ok(()) => "opened the page to print (print at 100 %)".to_string(),
             Err(e) => format!("print: {e}; the PDF is at {}", path.display()),
@@ -360,7 +362,7 @@ impl StencilApp {
                     // The name on its own line, so a narrow dock never clips the buttons.
                     for (id, label) in &recovered {
                         let _ = Text::new(label.clone()).show(ui);
-                        ui.horizontal(|ui| {
+                        Row::new().show(ui, |ui, _| {
                             if button(ui, "Open", true) {
                                 open_recovered = Some(id.clone());
                             }
@@ -385,7 +387,7 @@ impl StencilApp {
                 if !favourites.is_empty() {
                     hint(ui, "Favourites");
                     for item in &favourites {
-                        ui.horizontal(|ui| {
+                        Row::new().show(ui, |ui, _| {
                             let _ = Text::new(item_title(item)).show(ui);
                             if button(ui, "Open", !item.damaged) {
                                 open_item = Some(item.path.clone());
@@ -439,7 +441,7 @@ impl StencilApp {
                     hint(ui, "No designs here yet: save one below.");
                 }
                 for item in &items {
-                    ui.horizontal(|ui| {
+                    Row::new().show(ui, |ui, _| {
                         let _ = Text::new(item_title(item)).show(ui);
                         if button(ui, "Open", !item.damaged) {
                             open_item = Some(item.path.clone());
@@ -470,7 +472,7 @@ impl StencilApp {
                     Divider::horizontal().show(ui);
                     hint(ui, &format!("Recycle Bin ({})", bin.len()));
                     for entry in &bin {
-                        ui.horizontal(|ui| {
+                        Row::new().show(ui, |ui, _| {
                             let _ = Text::new(entry.original.clone()).show(ui);
                             if button(ui, "Restore", true) {
                                 action = Some(LibraryAction::Restore(entry.name.clone()));
@@ -547,6 +549,64 @@ fn item_title(item: &stencilcraft_doc::library::LibraryItem) -> String {
     }
 }
 
+/// Write `bytes` into `dir` under a unique name built from `name` (pid, clock and a counter
+/// before the extension). The file is created exclusively, so a file or symlink someone planted
+/// in a shared temp dir is never followed or overwritten; on unix it is private (0600).
+fn write_print_file(
+    dir: &std::path::Path,
+    name: &str,
+    bytes: &[u8],
+) -> std::io::Result<std::path::PathBuf> {
+    use std::io::Write;
+    create_print_file(dir, name, |file| file.write_all(bytes))
+}
+
+fn create_print_file(
+    dir: &std::path::Path,
+    name: &str,
+    write: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
+) -> std::io::Result<std::path::PathBuf> {
+    let name_path = std::path::Path::new(name);
+    let stem = name_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("stencilcraft-print");
+    let ext = name_path.extension().and_then(|s| s.to_str());
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let mut attempt = 0u32;
+    loop {
+        let unique = format!("{stem}-{}-{nanos}-{attempt}", std::process::id());
+        let path = match ext {
+            Some(ext) => dir.join(format!("{unique}.{ext}")),
+            None => dir.join(unique),
+        };
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        match options.open(&path) {
+            Ok(mut file) => {
+                if let Err(error) = write(&mut file) {
+                    drop(file);
+                    let _ = std::fs::remove_file(&path);
+                    return Err(error);
+                }
+                return Ok(path);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && attempt < 100 => {
+                attempt += 1;
+            }
+            Err(e) => return Err(e),
+        }
+    }
+}
+
 /// Open `path` with the system's default application.
 fn open_with_system(path: &std::path::Path) -> Result<(), String> {
     #[cfg(target_os = "windows")]
@@ -574,6 +634,37 @@ fn open_with_system(path: &std::path::Path) -> Result<(), String> {
 mod tests {
     use super::*;
     use stencilcraft_engine::Command;
+
+    #[test]
+    fn failed_print_does_not_leave_a_partial_document() {
+        use std::io::Write;
+        let dir = std::env::temp_dir().join(format!("sc-print-failure-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let error = create_print_file(&dir, "page.svg", |file| {
+            file.write_all(b"partial")?;
+            Err(std::io::Error::other("write failed"))
+        })
+        .unwrap_err();
+        assert_eq!(error.to_string(), "write failed");
+        std::fs::remove_dir(dir).expect("failed print directory should be empty");
+    }
+
+    #[test]
+    fn print_file_is_new_and_never_overwrites_a_planted_file() {
+        let dir = std::env::temp_dir().join(format!("sc-print-file-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let planted = dir.join("stencilcraft-print.pdf");
+        std::fs::write(&planted, b"victim").unwrap();
+        let a = write_print_file(&dir, "stencilcraft-print.pdf", b"one").unwrap();
+        let b = write_print_file(&dir, "stencilcraft-print.pdf", b"two").unwrap();
+        assert_ne!(a, planted);
+        assert_ne!(a, b);
+        assert_eq!(a.extension().and_then(|e| e.to_str()), Some("pdf"));
+        assert_eq!(std::fs::read(&planted).unwrap(), b"victim");
+        assert_eq!(std::fs::read(&a).unwrap(), b"one");
+        assert_eq!(std::fs::read(&b).unwrap(), b"two");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn recovered_designs_read_by_age_not_file_id() {

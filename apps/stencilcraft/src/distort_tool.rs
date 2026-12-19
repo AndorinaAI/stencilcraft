@@ -5,6 +5,7 @@
 use craft_theme::{ControlSize, Variant};
 use craft_ui::buttons::Button;
 use craft_ui::contract::{Props as _, Show as _, ShowContainer as _};
+use craft_ui::layout_components::Row;
 use craft_ui::sections::Panel;
 use eframe::egui;
 use stencilcraft_engine::Command;
@@ -81,12 +82,14 @@ impl StencilApp {
 
     /// Enter applies and Esc cancels a distort in progress. Returns whether a key was used.
     pub fn handle_distort_keys(&mut self, ctx: &egui::Context) -> bool {
-        if self.distort.is_none() || ctx.text_edit_focused() {
+        if self.distort.is_none() || crate::framework::editing_text(ctx) {
             return false;
         }
-        let apply = ctx.input_mut(|input| {
-            crate::consume_exact(input, egui::Modifiers::NONE, egui::Key::Enter)
-        });
+        let apply = crate::framework::take_shortcut(
+            ctx,
+            craft_keymap::Mods::NONE,
+            craft_keymap::Key::Enter,
+        );
         let cancel = crate::take_escape(ctx);
         if apply {
             self.apply_distort();
@@ -99,20 +102,17 @@ impl StencilApp {
 
     /// Handles, lattice lines and the bent shapes on the canvas; dragging moves a handle.
     /// Returns true while a distort is in progress (it owns the pointer).
-    pub fn distort_canvas(
+    pub(crate) fn distort_canvas(
         &mut self,
-        ui: &egui::Ui,
-        response: &egui::Response,
-        painter: &egui::Painter,
+        gesture: &crate::framework::CanvasInput,
+        painter: &craft_ui::primitives::ContentPainterCx<'_>,
     ) -> bool {
         let view = self.view;
         let Some(draft) = self.distort.as_mut() else {
             return false;
         };
-        if response.drag_started()
-            && let Some(press) = ui
-                .input(|input| input.pointer.press_origin())
-                .or(response.interact_pointer_pos())
+        if gesture.started
+            && let Some(press) = gesture.origin.or(gesture.at)
         {
             draft.active = draft
                 .points
@@ -128,8 +128,8 @@ impl StencilApp {
                 .min_by(|a, b| a.1.total_cmp(&b.1))
                 .map(|(i, _)| i);
         }
-        if response.dragged()
-            && let (Some(i), Some(pos)) = (draft.active, response.interact_pointer_pos())
+        if gesture.dragging
+            && let (Some(i), Some(pos)) = (draft.active, gesture.at)
             && let Some(slot) = draft.points.get_mut(i)
         {
             let p = view.screen_to_world(pos.to_vec2());
@@ -137,7 +137,7 @@ impl StencilApp {
                 *slot = [p.x, p.y];
             }
         }
-        if response.drag_stopped() {
+        if gesture.stopped {
             draft.active = None;
         }
         let draft = draft.clone();
@@ -166,23 +166,24 @@ impl StencilApp {
                 .get((row * (draft.columns + 1) + col) as usize)?;
             Some(view.world_to_screen(Point::new(p[0], p[1])))
         };
-        let stroke = egui::Stroke::new(1.0, colour);
-        for row in 0..=draft.rows {
-            for col in 0..=draft.columns {
-                let Some(here) = at(row, col) else { continue };
-                if let Some(right) = (col < draft.columns).then(|| at(row, col + 1)).flatten() {
-                    painter.line_segment([here, right], stroke);
+        painter.with_draw(|draw| {
+            use craft_ui::primitives::{DataWidth, PaintShape};
+            let ink = craft_ui::style::DataColor::from(colour);
+            for row in 0..=draft.rows {
+                for col in 0..=draft.columns {
+                    let Some(here) = at(row, col) else { continue };
+                    let neighbors = [
+                        (col < draft.columns).then(|| at(row, col + 1)).flatten(),
+                        (row < draft.rows).then(|| at(row + 1, col)).flatten(),
+                    ];
+                    for neighbor in neighbors.into_iter().flatten() {
+                        draw.stroke_path(vec![here, neighbor], DataWidth::points(1.0), ink);
+                    }
+                    let handle = egui::Rect::from_center_size(here, egui::vec2(7., 7.));
+                    draw.data_fill(&PaintShape::Rect(handle, 1.into()), ink);
                 }
-                if let Some(below) = (row < draft.rows).then(|| at(row + 1, col)).flatten() {
-                    painter.line_segment([here, below], stroke);
-                }
-                painter.rect_filled(
-                    egui::Rect::from_center_size(here, egui::vec2(7.0, 7.0)),
-                    1.0,
-                    colour,
-                );
             }
-        }
+        });
         true
     }
 
@@ -199,7 +200,7 @@ impl StencilApp {
                         ui,
                         "Select shapes, then choose Free Distort or Lattice Distort.",
                     );
-                    ui.horizontal(|ui| {
+                    Row::new().show(ui, |ui, _| {
                         if button(ui, "Free Distort", !self.selected_shapes.is_empty()) {
                             start = Some((1, 1));
                         }
@@ -242,7 +243,7 @@ impl StencilApp {
                         draft.columns = columns;
                         draft.reset();
                     }
-                    ui.horizontal(|ui| {
+                    Row::new().show(ui, |ui, _| {
                         if button(ui, "Reset", true) {
                             draft.reset();
                         }

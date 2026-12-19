@@ -37,6 +37,29 @@ complete every-panel visual audit. Filenames and user-defined preset names are k
 
 The desktop app is `apps/stencilcraft/src`. `main.rs` keeps the shell (`StencilApp`, dock,
 canvas, menus); the Geometry, Operations and Profiles features live in their own modules.
+From the first frame, `StencilApp::editor_shell` uses `craft_ui::shell::AppShell` to place the
+title, options, status and tool rail around `DockArea`. Home uses `StartScreen`. New Document
+uses the shared `TabStrip` and `TileGrid` with StencilCraft's machine filters, preset data
+and cutting settings. Use craft-ui components for new controls and layout. Keep document
+geometry, tool overlays and preview artwork in content painters or the canvas.
+
+Use craft-ui menus and tooltips for canvas actions. Define shortcuts with
+`craft_keymap::Chord` so menu hints and key handling agree. Canvas tools take one
+`framework::CanvasInput` snapshot per pass. It combines the shared pointer frame
+with the canvas response so a click on an overlay cannot start a drawing gesture.
+
+Read activation from each Craft component's output. Reserve raw pointer
+responses for canvas gestures that need the button, position or drag owner.
+Use `craft_ui::runtime::cursor` for tool and drag cursors, `runtime::frame`
+for in-frame repaints and `ClipboardHandle` for clipboard writes. Give workers
+a `craft_host::Wake` from `framework::root_wake` before leaving the UI thread.
+The workspace Clippy check enforces the method list in `clippy.toml`, including
+stock controls, row layouts and direct runtime calls.
+
+Use `ContentPainterCx::with_draw` for lines, handles, text and textures. The
+renderer can pass batches of document paths and meshes through `data_shapes`
+to avoid rebuilding them one primitive at a time.
+
 The reasoning and what stays in `main.rs` are in
 [`adr/0002-ui-module-structure.md`](adr/0002-ui-module-structure.md).
 
@@ -70,6 +93,30 @@ By default it reports `gherkin: 53 passed, 0 failed, 0 gaps open, 2 skipped`. Th
 skipped scenarios are the Inspector `@gap` cases listed in
 [`apps/stencilcraft/specs/GAPS.md`](../apps/stencilcraft/specs/GAPS.md); setting
 `SPEC_INCLUDE_GAPS=1` opens those two gaps, which is not the default baseline.
+
+### Running the end-to-end gate (real window on Weston)
+
+```sh
+cargo xtask e2e
+```
+
+Needs `weston` and a software Vulkan driver (Arch: `pacman -S weston vulkan-swrast`; Debian/Ubuntu:
+`apt install weston mesa-vulkan-drivers`). It builds the app, starts a headless Weston in a private
+runtime directory, opens each scenario's document in the real window and drives it with pointer and key
+events through `--control`. A failure saves `target/e2e-artifacts/<scenario>.png`. A machine without
+Weston fails the gate. Which tests belong here and which stay on `egui_kittest`: [ADR 0004](adr/0004-weston-end-to-end-gate.md).
+
+To drive the app by hand on the same setup: start `weston --backend=headless --renderer=pixman
+--no-config --socket=wl-e2e` with `XDG_RUNTIME_DIR` set to a private directory, then run the app with
+that `XDG_RUNTIME_DIR`, `WAYLAND_DISPLAY=wl-e2e`, `WGPU_BACKEND=vulkan`, `VK_ICD_FILENAMES` set to a
+lavapipe ICD that exists on your machine (`/usr/share/vulkan/icd.d/lvp_icd.json`,
+`/usr/share/vulkan/icd.d/lvp_icd.x86_64.json` or `/etc/vulkan/icd.d/lvp_icd.json`), `DISPLAY` unset,
+`STENCILCRAFT_CONFIG_DIR` and `XDG_CONFIG_HOME`/`XDG_DATA_HOME`/`XDG_STATE_HOME`/`XDG_CACHE_HOME`
+under that private directory (`STENCILCRAFT_CONFIG_DIR` wins over `XDG_CONFIG_HOME`, so both must
+point there), and `--control PORT`. Send it `{"method":"ui.state"}`,
+`{"method":"ui.input","params":{"events":[...]}}`, `{"method":"ui.find","params":{"name":"…"}}` and
+`{"method":"app.screenshot","params":{"path":"/tmp/shot.png"}}` lines.
+Do not `pkill -f` a pattern that appears in your own command line: it kills your shell; use `pkill -x`.
 
 ## Toolchain
 
@@ -129,7 +176,7 @@ into `x, y`). `flow` may also be `{"kind": "on-path", "path": <a path, as a shap
 ## Exports
 
 - **SVG**: one `<g>` per layer, `data-kind` records cut/engrave, viewBox in millimetres.
-- **DXF**: ASCII R14 subset, `LWPOLYLINE` entities in modelspace, `$INSUNITS` = mm.
+- **DXF**: ASCII R2000 subset, `LWPOLYLINE` entities in modelspace, `$INSUNITS` = mm.
 - **G-code**: `G21`/`G90` modality, one subpath at a time (`G0` travel, `G1` cut with a
   configured feed rate and power). Machine profiles with the same output shape come later.
 

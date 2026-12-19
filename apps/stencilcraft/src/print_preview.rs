@@ -76,47 +76,73 @@ impl StencilApp {
         let mut open = true;
         let shown = Dialog::new("Print Preview")
             .id_salt("print-preview")
+            .resizable(true)
+            .overlay(|overlay| overlay.size(egui::vec2(580.0, 680.0)))
             .opened(Bind::bound(&mut open))
             .buttons([
                 FooterButton::new("Print", DialogRole::Accept),
                 FooterButton::new("Cancel", DialogRole::Cancel),
             ])
-            .show(ui, |ui, _| {
-                let size = texture.size_vec2();
-                let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
-                let painter = ui.painter_at(rect);
-                painter.rect_filled(rect, 0.0, egui::Color32::WHITE);
-                painter.image(
-                    texture.id(),
-                    rect,
-                    egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-                    egui::Color32::WHITE,
-                );
-                // The marks, in page millimetres scaled to the picture.
-                if let Some(rects) = &marks {
-                    let (sx, sy) = (
-                        rect.width() / page_mm.0 as f32,
-                        rect.height() / page_mm.1 as f32,
-                    );
-                    for [x, y, w, h] in rects {
-                        let mark = egui::Rect::from_min_size(
-                            rect.min + egui::vec2(*x as f32 * sx, *y as f32 * sy),
-                            egui::vec2(*w as f32 * sx, *h as f32 * sy),
-                        );
-                        painter.rect_filled(mark, 0.0, egui::Color32::BLACK);
-                    }
-                }
-                painter.rect_stroke(
-                    rect,
-                    0.0,
-                    egui::Stroke::new(1.0, egui::Color32::GRAY),
-                    egui::StrokeKind::Outside,
-                );
-                let _ = craft_ui::display::Text::new(format!(
+            .footer(|ui, _| {
+                craft_ui::display::Text::new(format!(
                     "{} dpi · print at 100 % (no fit to page)",
                     self.prefs.print_dpi
                 ))
                 .show(ui);
+            })
+            .show(ui, |ui, _| {
+                // Bound the picture to the viewport inside the dialog's scrollable body.
+                craft_ui::layout_components::Stack::new()
+                    .fill()
+                    .show(ui, |ui, _| {
+                        let size = texture.size_vec2();
+                        craft_ui::display::Picture::painter(
+                            crate::i18n::t("Print Preview"),
+                            craft_ui::list::ThumbAspect::from_ratio(size.x / size.y),
+                            |cx, rect| {
+                                use craft_ui::primitives::{DataWidth, PaintShape, StrokePlace};
+                                use craft_ui::style::DataColor;
+                                cx.with_draw(|draw| {
+                                    let page = PaintShape::Rect(rect, Default::default());
+                                    draw.data_fill(&page, egui::Color32::WHITE.into());
+                                    draw.texture(
+                                        rect,
+                                        texture.id(),
+                                        egui::Rect::from_min_max(
+                                            egui::Pos2::ZERO,
+                                            egui::pos2(1.0, 1.0),
+                                        ),
+                                    );
+                                    // The marks, in page millimetres scaled to the picture.
+                                    if let Some(rects) = &marks {
+                                        let (sx, sy) = (
+                                            rect.width() / page_mm.0 as f32,
+                                            rect.height() / page_mm.1 as f32,
+                                        );
+                                        for [x, y, w, h] in rects {
+                                            let mark = egui::Rect::from_min_size(
+                                                rect.min
+                                                    + egui::vec2(*x as f32 * sx, *y as f32 * sy),
+                                                egui::vec2(*w as f32 * sx, *h as f32 * sy),
+                                            );
+                                            draw.data_fill(
+                                                &PaintShape::Rect(mark, Default::default()),
+                                                egui::Color32::BLACK.into(),
+                                            );
+                                        }
+                                    }
+                                    draw.stroke_placed(
+                                        &page,
+                                        StrokePlace::Inside,
+                                        DataWidth::points(1.0),
+                                        DataColor::from(egui::Color32::GRAY),
+                                    );
+                                });
+                            },
+                        )
+                        .extent(craft_ui::display::PictureSize::FitCentred)
+                        .show(ui);
+                    });
             });
         if shown.output.picked == Some(0) {
             self.print_preview = None;
@@ -130,6 +156,54 @@ impl StencilApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preview_page_is_visible_above_the_print_controls() {
+        use egui_kittest::{Harness, kittest::Queryable as _};
+        for size in [[1024.0, 768.0], [800.0, 600.0]] {
+            let mut app = StencilApp::new(None);
+            app.prefs.show_print_preview = true;
+            let mut h = Harness::builder()
+                .with_size(size)
+                .with_context_setup(|ctx| crate::framework::install_headless(ctx).unwrap())
+                .build_ui_state(
+                    |ui, app| {
+                        if app.print_preview.is_none() {
+                            app.request_print(ui.ctx());
+                        }
+                        app.print_preview_dialog(ui);
+                    },
+                    app,
+                );
+            h.run_steps(8);
+            let texture = h.state().print_preview.as_ref().unwrap().texture.id();
+            let page = h
+                .output()
+                .shapes
+                .iter()
+                .find(|s| s.shape.texture_id() == texture)
+                .expect("the preview paints the page texture");
+            let bounds = page.shape.visual_bounding_rect();
+            let print = h
+                .get_by_role_and_label(egui::accesskit::Role::Button, "Print")
+                .rect();
+            assert!(
+                bounds.is_positive()
+                    && bounds.is_finite()
+                    && page.clip_rect.expand(1.0).contains_rect(bounds),
+                "page {bounds:?} outside preview {:?}",
+                page.clip_rect
+            );
+            let caption = h.get_by_label_contains("dpi · print").rect();
+            assert!(
+                caption.bottom() <= size[1]
+                    && !caption.intersects(print)
+                    && bounds.bottom() <= caption.top(),
+                "{caption:?} {print:?} {bounds:?}"
+            );
+            assert!(bounds.bottom() <= print.top() && bounds.height() > print.height());
+        }
+    }
 
     #[test]
     fn the_preview_fits_its_picture_and_survives_bad_sizes() {

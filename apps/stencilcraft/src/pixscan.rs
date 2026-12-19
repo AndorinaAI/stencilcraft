@@ -7,6 +7,7 @@ use craft_theme::{ControlSize, Variant};
 use craft_ui::buttons::Button;
 use craft_ui::contract::{Props as _, Show as _, ShowContainer as _};
 use craft_ui::display::Text;
+use craft_ui::layout_components::Row;
 use craft_ui::sections::Panel;
 use eframe::egui;
 use stencilcraft_engine::Command;
@@ -102,20 +103,22 @@ impl StencilApp {
 
     /// Corner clicks while picking, and the corners and their outline on the canvas.
     /// Returns true while picking (it owns the clicks).
-    pub fn pixscan_canvas(
+    pub(crate) fn pixscan_canvas(
         &mut self,
         ui: &egui::Ui,
-        response: &egui::Response,
-        painter: &egui::Painter,
+        gesture: &crate::framework::CanvasInput,
+        painter: &craft_ui::primitives::ContentPainterCx<'_>,
     ) -> bool {
         let view = self.view;
         if self.pixscan.picking {
-            if response.hovered() {
-                ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
+            if gesture.hover.is_some() {
+                craft_ui::runtime::cursor::request(
+                    ui.ctx(),
+                    craft_behavior::CursorIcon::Crosshair.into(),
+                    craft_behavior::CursorPriority::Tool,
+                );
             }
-            if response.clicked()
-                && let Some(pos) = response.interact_pointer_pos()
-            {
+            if let Some(pos) = gesture.click {
                 let p = view.screen_to_world(pos.to_vec2());
                 if p.x.is_finite() && p.y.is_finite() && self.pixscan.corners.len() < 4 {
                     self.pixscan.corners.push(p);
@@ -132,17 +135,21 @@ impl StencilApp {
             .iter()
             .map(|p| view.world_to_screen(*p))
             .collect();
-        for pair in screen.windows(2) {
-            if let [a, b] = pair {
-                painter.line_segment([*a, *b], egui::Stroke::new(1.5, colour));
+        painter.with_draw(|draw| {
+            use craft_ui::primitives::{DataWidth, PaintShape};
+            let ink = craft_ui::style::DataColor::from(colour);
+            if screen.len() >= 2 {
+                let width = DataWidth::points(1.5);
+                if screen.len() == 4 {
+                    draw.stroke(&PaintShape::Polygon(screen.clone()), width, ink);
+                } else {
+                    draw.stroke_path(screen.clone(), width, ink);
+                }
             }
-        }
-        if let (4, Some(first), Some(last)) = (screen.len(), screen.first(), screen.last()) {
-            painter.line_segment([*last, *first], egui::Stroke::new(1.5, colour));
-        }
-        for at in &screen {
-            painter.circle_stroke(*at, 6.0, egui::Stroke::new(2.0, colour));
-        }
+            for at in screen {
+                draw.stroke(&PaintShape::Circle(at, 6.0), DataWidth::points(2.0), ink);
+            }
+        });
         self.pixscan.picking
     }
 
@@ -159,7 +166,7 @@ impl StencilApp {
                 "Import a photo of the page or mat (File › Import › Image), pick it, then click \
                  its four corners: top left, top right, bottom right, bottom left.",
             );
-            ui.horizontal(|ui| {
+            Row::new().show(ui, |ui, _| {
                 detect = button(ui, "Detect Corners", has_image && !picking);
                 pick = button(ui, "Pick Corners", has_image && !picking);
                 reset = button(ui, "Reset", picked > 0 || picking);

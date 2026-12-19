@@ -25,7 +25,7 @@ struct Upload {
 #[derive(Default)]
 pub(crate) struct Files {
     pending: Option<Receiver<Result<Option<Upload>, String>>>,
-    ctx: Option<eframe::egui::Context>,
+    wake: Option<craft_host::Wake>,
     /// Changes when a tab loads or creates a different document without changing its ID.
     pub(crate) document_epoch: u64,
 }
@@ -91,7 +91,7 @@ async fn run() -> Result<(), JsValue> {
             Box::new(|cc| {
                 crate::framework::install_headless(&cc.egui_ctx)?;
                 let mut app = StencilApp::new(None).with_egui(cc);
-                app.web_files.ctx = Some(cc.egui_ctx.clone());
+                app.web_files.wake = Some(crate::framework::root_wake(&cc.egui_ctx));
                 Ok(Box::new(app))
             }),
         )
@@ -217,19 +217,18 @@ impl StencilApp {
         }
         let (send, receive) = channel();
         let destination = (self.tabs.active, self.web_files.document_epoch);
-        let ctx = self.web_files.ctx.clone();
+        let wake = self.web_files.wake.clone();
         self.web_files.pending = Some(receive);
         spawn_local(async move {
             let _ = send.send(pick(kind, destination).await);
-            if let Some(ctx) = ctx {
-                ctx.request_repaint();
+            if let Some(wake) = wake {
+                wake.wake();
             }
         });
     }
 
     pub(crate) fn web_shortcuts(&mut self, ctx: &eframe::egui::Context) {
-        use eframe::egui::{Key, Modifiers};
-        if ctx.input_mut(|input| crate::consume_exact(input, Modifiers::COMMAND, Key::S)) {
+        if crate::framework::take_shortcut(ctx, craft_keymap::Mods::CMD, craft_keymap::Key::S) {
             self.web_download_document(false);
         }
     }

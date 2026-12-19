@@ -1,6 +1,7 @@
 //! Explicit hardware commands, separate from document history.
 use crate::{Effect, EngineError};
 use serde::{Deserialize, Serialize};
+use std::sync::atomic::AtomicBool;
 use stencilcraft_machine as machine;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -100,15 +101,36 @@ pub fn run(
     doc: &stencilcraft_doc::Document,
     command: &HardwareCommand,
 ) -> Result<Effect, EngineError> {
-    execute(doc, command)
+    run_cancellable(doc, command, &AtomicBool::new(false))
+}
+
+/// Check cancellation before starting work and before handing the program to the
+/// driver. Once sent, cancellation stops the wait without promising a physical stop.
+pub fn run_cancellable(
+    doc: &stencilcraft_doc::Document,
+    command: &HardwareCommand,
+    cancel: &AtomicBool,
+) -> Result<Effect, EngineError> {
+    execute(doc, command, cancel)
         .map(Effect::Hardware)
         .map_err(|e| EngineError::Invalid(e.to_string()))
+}
+
+fn check_cancellation(cancel: &AtomicBool) -> Result<(), machine::MachineError> {
+    if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+        return Err(machine::MachineError::Transport(
+            "Cutter request cancelled before sending.".into(),
+        ));
+    }
+    Ok(())
 }
 
 fn execute(
     doc: &stencilcraft_doc::Document,
     command: &HardwareCommand,
+    cancel: &AtomicBool,
 ) -> Result<serde_json::Value, machine::MachineError> {
+    check_cancellation(cancel)?;
     if matches!(command, HardwareCommand::BluetoothDevices) {
         return bluetooth_devices();
     }
@@ -264,13 +286,14 @@ fn execute(
         );
     }
     if let Some(target) = bluetooth {
-        send_bluetooth(caps, target, &job)
+        send_bluetooth(caps, target, &job, cancel)
     } else {
         send_usb(
             caps,
             location,
             &job,
             packet_bytes.unwrap_or(machine::AUTO_PACKET_BYTES),
+            cancel,
         )
     }
 }
@@ -430,6 +453,7 @@ fn send_usb(
     location: &str,
     job: &machine::CutJob,
     packet: usize,
+    cancel: &AtomicBool,
 ) -> Result<serde_json::Value, machine::MachineError> {
     let devices = machine::list_usb_devices()?;
     let device = devices
@@ -447,6 +471,7 @@ fn send_usb(
     let transport =
         machine::PacketTransport::new(machine::UsbTransport::open(Some(location))?, packet);
     let mut driver = machine::MachineDriver::new(caps.clone(), Box::new(transport));
+    check_cancellation(cancel)?;
     let report = driver.send(job, &mut machine::NoHooks)?;
     Ok(serde_json::json!({"sent":true,"bytes":report.bytes,"firmware":report.version}))
 }
@@ -459,6 +484,7 @@ fn send_usb(
     _: &str,
     _: &machine::CutJob,
     _: usize,
+    _: &AtomicBool,
 ) -> Result<serde_json::Value, machine::MachineError> {
     devices()
 }
@@ -497,6 +523,7 @@ fn send_bluetooth(
     caps: &machine::Capabilities,
     target: &BluetoothTarget,
     job: &machine::CutJob,
+    cancel: &AtomicBool,
 ) -> Result<serde_json::Value, machine::MachineError> {
     if target.ble {
         check_ble_preview()?;
@@ -520,6 +547,7 @@ fn send_bluetooth(
         )));
     }
     let mut driver = machine::MachineDriver::new(caps.clone(), transport);
+    check_cancellation(cancel)?;
     let report = driver.send(job, &mut machine::NoHooks)?;
     let mut result =
         serde_json::json!({"sent":true,"bytes":report.bytes,"firmware":report.version});
@@ -531,8 +559,12 @@ fn send_bluetooth(
     {
         let hard_limit =
             cfg!(target_os = "windows").then_some(std::time::Duration::from_secs(15 * 60));
-        let finished = wait_until_idle(&mut driver, JOB_POLL, UNSETTLED_LIMIT, hard_limit);
-        fields.insert("finished".into(), finished.into());
+        let completion =
+            wait_until_idle(&mut driver, JOB_POLL, UNSETTLED_LIMIT, hard_limit, cancel);
+        fields.insert("finished".into(), completion.is_ok().into());
+        if let Err(reason) = completion {
+            fields.insert("completion_error".into(), reason.into());
+        }
     }
     Ok(result)
 }
@@ -559,22 +591,8 @@ const UNSETTLED_LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
     )
 ))]
 const SETTLED_POLLS: u32 = 3;
-/// Consecutive ready answers that mean finished when the cutter was never seen busy: a
-/// short job may be over before the first poll, but so may a cutter not yet under way.
-#[cfg(any(
-    test,
-    all(
-        feature = "bluetooth",
-        any(target_os = "linux", target_os = "macos", target_os = "windows")
-    )
-))]
-const UNSEEN_BUSY_POLLS: u32 = 10;
-
-/// Poll the cutter until it has worked through its job, for as long as it says it is busy.
-/// True only for ready that lasts. False when the cutter reported no media, the link
-/// failed, or `unsettled` passed since its last busy answer without a settled one (a
-/// cutter that is silent or unclear gets that long, since giving up drops the link and
-/// with it a job that may still be running), so the caller cannot say the job finished.
+/// Require motion before sustained Ready replies can confirm completion. A short
+/// job may finish between polls, but its replies cannot prove it ever started.
 #[cfg(any(
     test,
     all(
@@ -587,7 +605,8 @@ fn wait_until_idle(
     poll: std::time::Duration,
     unsettled: std::time::Duration,
     hard_limit: Option<std::time::Duration>,
-) -> bool {
+    cancel: &AtomicBool,
+) -> Result<(), String> {
     let started = std::time::Instant::now();
     let mut last_busy = started;
     let mut seen_busy = false;
@@ -596,17 +615,17 @@ fn wait_until_idle(
         && hard_limit.is_none_or(|limit| started.elapsed() < limit)
     {
         std::thread::sleep(poll);
+        if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err("Stopped waiting. Check the cutter before sending again.".into());
+        }
         match driver.status() {
             Ok(machine::MachineStatus::Ready) => {
-                ready += 1;
                 unloaded = 0;
-                let enough = if seen_busy {
-                    SETTLED_POLLS
-                } else {
-                    UNSEEN_BUSY_POLLS
-                };
-                if ready >= enough && (seen_busy || hard_limit.is_none()) {
-                    return true;
+                if seen_busy {
+                    ready += 1;
+                    if ready >= SETTLED_POLLS {
+                        return Ok(());
+                    }
                 }
             }
             // Not busy, so the link can go, but a job that ends without media did not finish.
@@ -614,7 +633,7 @@ fn wait_until_idle(
                 unloaded += 1;
                 ready = 0;
                 if unloaded >= SETTLED_POLLS {
-                    return false;
+                    return Err("Media unloaded before completion was confirmed.".into());
                 }
             }
             Ok(machine::MachineStatus::Busy | machine::MachineStatus::Paused) => {
@@ -624,13 +643,14 @@ fn wait_until_idle(
             }
             // No reply, or one that does not say: it counts towards nothing, and the wait
             // goes on until `unsettled` runs out.
-            Ok(machine::MachineStatus::Unknown(_) | machine::MachineStatus::Error(_)) => {
+            Ok(machine::MachineStatus::Unknown(_)) => {
                 (ready, unloaded) = (0, 0);
             }
-            Err(_) => return false,
+            Ok(machine::MachineStatus::Error(message)) => return Err(message),
+            Err(error) => return Err(error.to_string()),
         }
     }
-    false
+    Err("Timed out waiting for cutter activity or completion.".into())
 }
 #[cfg(all(feature = "bluetooth", target_os = "linux"))]
 fn classic_transport(
@@ -657,6 +677,7 @@ fn send_bluetooth(
     _: &machine::Capabilities,
     _: &BluetoothTarget,
     _: &machine::CutJob,
+    _: &AtomicBool,
 ) -> Result<serde_json::Value, machine::MachineError> {
     Err(machine::MachineError::Config(
         "Bluetooth requires a Linux, macOS, or Windows build with Bluetooth enabled".into(),
@@ -893,21 +914,21 @@ mod tests {
             packet_bytes: None,
             clip_inset_mm: None,
         };
-        let first = execute(&engine.doc, &command)?;
+        let first = execute(&engine.doc, &command, &AtomicBool::new(false))?;
         if let HardwareCommand::Cut { passes, .. } = &mut command {
             *passes = 2;
         }
-        let second = execute(&engine.doc, &command)?;
+        let second = execute(&engine.doc, &command, &AtomicBool::new(false))?;
         assert!(second["bytes"].as_u64() > first["bytes"].as_u64());
         if let HardwareCommand::Cut { draw, .. } = &mut command {
             *draw = false;
         }
-        assert!(execute(&engine.doc, &command).is_err());
+        assert!(execute(&engine.doc, &command, &AtomicBool::new(false)).is_err());
         if let HardwareCommand::Cut { draw, passes, .. } = &mut command {
             *draw = true;
             *passes = 11;
         }
-        assert!(execute(&engine.doc, &command).is_err());
+        assert!(execute(&engine.doc, &command, &AtomicBool::new(false)).is_err());
         Ok(())
     }
 
@@ -920,7 +941,13 @@ mod tests {
                 .expect("cameo-5 is in the catalog");
             let transport = machine::MockTransport::with_replies(replies);
             let mut driver = machine::MachineDriver::new(caps, Box::new(transport));
-            super::wait_until_idle(&mut driver, std::time::Duration::ZERO, unsettled, None)
+            super::wait_until_idle(
+                &mut driver,
+                std::time::Duration::ZERO,
+                unsettled,
+                None,
+                &AtomicBool::new(false),
+            )
         };
         // A script the cutter's answers settle gets a limit no slow machine reaches; only
         // the scripts that must run out of answers get one short enough to wait for.
@@ -928,18 +955,22 @@ mod tests {
         let runs_out = |replies: &[&[u8]]| wait(replies, std::time::Duration::from_millis(40));
         let (busy, ready): (&[u8], &[u8]) = (b"1\x03", b"0\x03");
         // Ready between two moves is not the end; ready that lasts is.
-        assert!(settles(&[busy, ready, busy, ready, ready, ready]));
+        assert!(settles(&[busy, ready, busy, ready, ready, ready]).is_ok());
         // A cutter that goes quiet while busy has not finished, and a few unclear answers
         // followed by ready that lasts are not the end of the wait.
-        assert!(!runs_out(&[busy, busy]));
-        assert!(settles(&[busy, b"", b"", b"", ready, ready, ready]));
+        assert!(runs_out(&[busy, busy]).is_err());
+        assert!(settles(&[busy, b"", b"", b"", ready, ready, ready]).is_ok());
         // Ready answers with unreadable ones between them are not ready that lasts.
-        assert!(!runs_out(&[busy, ready, b"", ready, b"", ready]));
+        assert!(runs_out(&[busy, ready, b"", ready, b"", ready]).is_err());
         // A cutter never seen busy may not have started: a few ready answers are not enough.
-        assert!(!runs_out(&[ready, ready, ready]));
-        assert!(settles(&[ready; 12]));
+        assert!(runs_out(&[ready, ready, ready]).is_err());
+        assert!(runs_out(&[ready; 12]).is_err());
         // A job that ends with no media loaded did not finish.
-        assert!(!settles(&[busy, b"2\x03", b"2\x03", b"2\x03"]));
+        assert!(
+            settles(&[busy, b"2\x03", b"2\x03", b"2\x03"])
+                .unwrap_err()
+                .contains("Media unloaded")
+        );
     }
 
     #[test]
@@ -956,6 +987,49 @@ mod tests {
                     .contains("STENCILCRAFT_WINDOWS_BLE_PREVIEW=1")
             );
         }
+    }
+
+    #[test]
+    fn cancel_interrupts_the_completion_wait() {
+        use std::time::Duration;
+        let caps = machine::DeviceRegistry::builtin()
+            .by_id("cameo-5")
+            .cloned()
+            .unwrap();
+        let mut driver = machine::MachineDriver::new(
+            caps,
+            Box::new(machine::MockTransport::with_replies(&[b"1\x03"])),
+        );
+        let result = super::wait_until_idle(
+            &mut driver,
+            Duration::ZERO,
+            Duration::from_secs(1),
+            None,
+            &AtomicBool::new(true),
+        );
+        assert!(result.unwrap_err().contains("Stopped waiting"));
+    }
+
+    #[test]
+    fn completion_wait_reports_a_lost_link() {
+        use std::time::Duration;
+        let caps = machine::DeviceRegistry::builtin()
+            .by_id("cameo-5")
+            .cloned()
+            .unwrap();
+        let link = machine::MockTransport {
+            closed: true,
+            ..Default::default()
+        };
+        let mut driver = machine::MachineDriver::new(caps, Box::new(link));
+        let result = super::wait_until_idle(
+            &mut driver,
+            Duration::ZERO,
+            Duration::from_secs(1),
+            None,
+            &AtomicBool::new(false),
+        );
+        assert!(result.unwrap_err().contains("mock: closed"));
     }
 
     #[test]
@@ -977,7 +1051,9 @@ mod tests {
                 Duration::ZERO,
                 Duration::from_secs(1),
                 Some(limit),
+                &AtomicBool::new(false),
             )
+            .is_ok()
         };
         assert!(!wait(&[ready; 12], Duration::from_millis(40)));
         assert!(wait(&[busy, ready, ready, ready], Duration::from_secs(600)));

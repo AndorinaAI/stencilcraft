@@ -2,8 +2,14 @@
 //! whose labels match the Operations row, and the overlay paths the canvas paints.
 
 use craft_theme::TypeRole;
-use craft_ui::contract::Show as _;
+use craft_ui::buttons::Button;
+use craft_ui::contract::{
+    Bind, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _,
+};
 use craft_ui::display::Text;
+use craft_ui::layout_components::Row;
+use craft_ui::list::{List, ListRow};
+use craft_ui::value_drag::Slider;
 use eframe::egui;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
@@ -95,8 +101,40 @@ const LINE_CHUNK: usize = 256;
 /// A chunked index into the emitted program, so the line list formats only the rows in
 /// view instead of building a String for each of millions.
 pub struct GcodeLineIndex {
+    revision: u64,
+    #[cfg(test)]
+    key_reads: std::cell::Cell<usize>,
     starts: Vec<usize>,
     total: usize,
+}
+
+// A line number is its own key. The Craft list asks for rows in view only.
+impl craft_behavior::DisplayOrder<usize> for GcodeLineIndex {
+    fn len(&self) -> usize {
+        self.len()
+    }
+
+    fn revision(&self) -> Option<u64> {
+        Some(self.revision)
+    }
+
+    fn key(&self, at: usize) -> usize {
+        #[cfg(test)]
+        self.key_reads.set(self.key_reads.get() + 1);
+        at
+    }
+
+    fn index_of(&self, key: &usize) -> Option<usize> {
+        (*key < self.len()).then_some(*key)
+    }
+}
+
+impl craft_behavior::ItemSource<usize> for GcodeLineIndex {
+    // The keys are unique and looked up in constant time. This lets Craft
+    // restore measured heights without visiting every line on each frame.
+    fn indexed_auto_rows(&self) -> bool {
+        true
+    }
 }
 
 impl GcodeLineIndex {
@@ -115,7 +153,27 @@ impl GcodeLineIndex {
         if !text.is_empty() && !text.ends_with('\n') {
             total += 1;
         }
-        Self { starts, total }
+        static NEXT_REVISION: AtomicU64 = AtomicU64::new(1);
+        Self {
+            starts,
+            total,
+            revision: NEXT_REVISION.fetch_add(1, Ordering::Relaxed),
+            #[cfg(test)]
+            key_reads: std::cell::Cell::default(),
+        }
+    }
+
+    fn show_lines(&self, ui: &mut egui::Ui, text: &str) {
+        // A scrolling dock can offer infinite height. Bound the list's own
+        // viewport so Craft only measures visible rows, even in that dock.
+        let _ = List::new(i18n::t("G-code lines"))
+            .id_salt("gcode-preview-rows")
+            .select(SelectMode::None)
+            .max_rows(32)
+            .show_items(ui, self, &mut |row, _| {
+                let line = self.line(text, *row).unwrap_or_default();
+                ListRow::new(format!("{:>5}  {line}", row + 1))
+            });
     }
 
     /// The number of lines in the indexed program.
@@ -650,22 +708,39 @@ pub fn preview_line_width_mm(kerf_mm: f64) -> f32 {
 
 impl StencilApp {
     pub fn gcode_preview_panel(&mut self, ui: &mut egui::Ui) {
-        let now = ui.input(|input| input.time);
+        let now = craft_ui::runtime::pointer::frame(ui.ctx()).time;
         self.refresh_gcode_preview(now);
         // Only the real app needs the repaint tick: a test harness has no wall clock to
         // wait on and would spin forever while a worker thread finishes.
         #[cfg(not(test))]
         if self.gcode_preview_cache.is_pending() {
-            ui.ctx()
-                .request_repaint_after(std::time::Duration::from_millis(50));
+            craft_ui::runtime::frame::request_repaint_after(ui.ctx(), 0.050);
         }
-        let mut dim = self.prefs.gcode_preview_dim;
-        let response = ui.add(egui::Slider::new(&mut dim, 0.0..=0.7).text(i18n::t("Canvas dim")));
-        if response.changed() {
-            self.prefs.gcode_preview_dim = dim;
-        }
-        if response.drag_stopped() || (response.changed() && !response.dragged()) {
-            self.save_prefs();
+        let mut dim = f64::from(self.prefs.gcode_preview_dim);
+        let label = i18n::t("Canvas dim");
+        Text::new(label.clone()).role(TypeRole::Label).show(ui);
+        let mut changed = false;
+        Row::new().wrap(true).show(ui, |ui, _| {
+            let edit = Slider::new(Bind::given(dim), 0.0..=0.7)
+                .label(label.clone())
+                .step(0.01)
+                .show(ui);
+            changed |= crate::apply_edit(&mut dim, &mut self.preview_dim_before, &edit.events);
+            changed |= crate::panels::number_enabled(
+                ui,
+                "preview-dim-value",
+                &label,
+                &mut dim,
+                0.0..=0.7,
+                "{n}",
+                true,
+            );
+        });
+        if changed {
+            self.prefs.gcode_preview_dim = dim as f32;
+            if self.preview_dim_before.is_none() {
+                self.save_prefs();
+            }
         }
         let mut cancel_requested = false;
         let mut refresh_requested = false;
@@ -679,9 +754,11 @@ impl StencilApp {
                 let elapsed = self.gcode_preview_cache.elapsed(now);
                 let strokes = self.gcode_preview_cache.strokes();
                 let stage = self.gcode_preview_cache.stage();
-                ui.horizontal(|ui| {
-                    indeterminate_progress(ui);
-                    if ui.button(i18n::t("Cancel")).clicked() {
+                Row::new().show(ui, |ui, _| {
+                    craft_ui::display::Progress::indeterminate()
+                        .label(i18n::t("Preview updating…"))
+                        .show(ui);
+                    if Button::new(i18n::t("Cancel")).show(ui).clicked() {
                         cancel_requested = true;
                     }
                 });
@@ -698,7 +775,7 @@ impl StencilApp {
                 let _ = Text::new(i18n::t("Preview cancelled"))
                     .role(TypeRole::Label)
                     .show(ui);
-                if ui.button(i18n::t("Refresh preview")).clicked() {
+                if Button::new(i18n::t("Refresh preview")).show(ui).clicked() {
                     refresh_requested = true;
                 }
             }
@@ -731,25 +808,14 @@ impl StencilApp {
                         let _ = Text::new(warning.clone()).show(ui);
                     }
                 }
-                if let Some((text, index)) = self.gcode_preview_cache.lines() {
-                    let row_height = ui.text_style_height(&egui::TextStyle::Body);
-                    egui::CollapsingHeader::new(i18n::t("G-code lines"))
+                if let Some((text, index)) = self.gcode_preview_cache.lines()
+                    && !index.is_empty()
+                {
+                    craft_ui::sections::Section::new(i18n::t("G-code lines"))
                         .id_salt("gcode-preview-lines")
-                        .default_open(report.warnings.is_empty())
-                        .show(ui, |ui| {
-                            // Only the rows in view are formatted; a dense raster program
-                            // has millions and building them all froze the panel.
-                            egui::ScrollArea::vertical()
-                                .max_height(ui.available_height().max(120.0))
-                                .auto_shrink([false, false])
-                                .show_rows(ui, row_height, index.len(), |ui, range| {
-                                    for row in range {
-                                        if let Some(line) = index.line(text, row) {
-                                            let _ = Text::new(format!("{:>5}  {line}", row + 1))
-                                                .show(ui);
-                                        }
-                                    }
-                                });
+                        .initially_open(report.warnings.is_empty())
+                        .show(ui, |ui, _| {
+                            index.show_lines(ui, text);
                         });
                 }
             }
@@ -817,39 +883,9 @@ impl StencilApp {
     }
 }
 
-/// A progress bar for work with no known fraction: a stripe slides across the track. It asks
-/// for a repaint while it is on screen, so the bar moves instead of freezing with the job.
-fn indeterminate_progress(ui: &mut egui::Ui) {
-    let width = ui.available_width().clamp(96.0, 260.0);
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, 6.0), egui::Sense::hover());
-    response.widget_info(|| {
-        egui::WidgetInfo::labeled(
-            egui::Role::ProgressIndicator,
-            ui.is_enabled(),
-            i18n::t("Preview updating…"),
-        )
-    });
-    let visuals = ui.style().visuals.clone();
-    ui.painter()
-        .rect_filled(rect, 3.0, visuals.extreme_bg_color);
-    let stripe = rect.width() * 0.28;
-    let travel = rect.width() + stripe;
-    let time = ui.input(|input| input.time) as f32;
-    let left = rect.left() - stripe + (time * 140.0) % travel;
-    let inner = egui::Rect::from_min_size(
-        egui::pos2(left, rect.top()),
-        egui::vec2(stripe, rect.height()),
-    )
-    .intersect(rect);
-    ui.painter()
-        .rect_filled(inner, 3.0, visuals.selection.bg_fill);
-    ui.ctx().request_repaint();
-}
-
 fn draw_legend_row(ui: &mut egui::Ui, row: &GcodeLegendRow) {
-    ui.horizontal(|ui| {
-        let (rect, _) = ui.allocate_exact_size(egui::vec2(12.0, 12.0), egui::Sense::hover());
-        ui.painter().rect_filled(rect, 2.0, row.colour);
+    Row::new().show(ui, |ui, _| {
+        crate::panels::colour_sample(ui, row.colour);
         let _ = Text::new(format!("{} · {}", row.name, row.label))
             .role(TypeRole::Label)
             .show(ui);
@@ -940,6 +976,28 @@ mod tests {
     }
 
     #[test]
+    fn canvas_dim_accepts_a_precise_value_alongside_the_slider() {
+        use egui::accesskit::Role;
+        use egui_kittest::{Harness, kittest::Queryable as _};
+        let mut h = Harness::builder()
+            .with_size([320.0, 450.0])
+            .with_context_setup(|ctx| crate::framework::install_headless(ctx).unwrap())
+            .build_ui_state(|ui, app| app.gcode_preview_panel(ui), StencilApp::new(None));
+        h.run_steps(6);
+        h.get_by_role_and_label(Role::SpinButton, "Canvas dim")
+            .set_value_accesskit(0.42);
+        h.run_steps(4);
+        assert_eq!(h.state().prefs.gcode_preview_dim, 0.42);
+        let slider = h.get_by_role_and_label(Role::Slider, "Canvas dim");
+        assert!(
+            !slider.rect().intersects(
+                h.get_by_role_and_label(Role::SpinButton, "Canvas dim")
+                    .rect()
+            )
+        );
+    }
+
+    #[test]
     fn cache_computes_once_per_key_after_the_debounce() {
         let doc = Document::default();
         let settings = GcodeSettings::default();
@@ -1002,6 +1060,40 @@ mod tests {
             matches!(cache.state(), GcodePreviewState::Cancelled),
             "the abandoned job's result never replaces the cancelled state"
         );
+    }
+
+    #[test]
+    fn a_scrolling_panel_does_not_expand_to_the_entire_program() {
+        use craft_ui::{contract::Scroll, layout_components::Stack};
+        let text = "G1 X10 Y20 S300\n".repeat(2048);
+        let index = GcodeLineIndex::build(&text);
+        let lines = index.len();
+        let mut h = egui_kittest::Harness::builder()
+            .with_size([320.0, 450.0])
+            .with_context_setup(|ctx| crate::framework::install_headless(ctx).unwrap())
+            .build_ui_state(
+                move |ui, frame: &mut (f32, usize)| {
+                    index.key_reads.set(0);
+                    Stack::new()
+                        .fill()
+                        .scroll(Scroll::vertical())
+                        .show(ui, |ui, _| {
+                            index.show_lines(ui, &text);
+                            frame.0 = ui.min_rect().height();
+                        });
+                    frame.1 = index.key_reads.get();
+                },
+                (0.0, 0),
+            );
+        // Craft indexes all keys on a new revision. Repainting that same
+        // program must reuse the index and only look up the visible rows.
+        h.run_steps(3);
+        let (height, reads) = *h.state();
+        assert!(
+            reads > 0 && reads < lines,
+            "{reads} keys read for {lines} lines"
+        );
+        assert!(height > 0.0 && height < 2048.0, "list height {height}");
     }
 
     #[test]

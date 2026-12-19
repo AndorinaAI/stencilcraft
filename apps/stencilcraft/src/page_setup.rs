@@ -7,6 +7,7 @@ use craft_theme::TypeRole;
 use craft_ui::choice::{Checkbox, Segmented};
 use craft_ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _};
 use craft_ui::display::Text;
+use craft_ui::layout_components::Row;
 use craft_ui::pickers::Select;
 use craft_ui::sections::{Panel, Section};
 use eframe::egui;
@@ -190,7 +191,7 @@ impl StencilApp {
                         .id_salt("page-orientation")
                         .show(ui);
                         let _ = Text::new("Page colour").role(TypeRole::Label).show(ui);
-                        ui.horizontal_wrapped(|ui| {
+                        Row::new().wrap(true).show(ui, |ui, _| {
                             use craft_ui::choice::Swatch;
                             for (i, colour) in crate::colour_panels::PALETTE.iter().enumerate() {
                                 let Some(c) = stencilcraft_ui_egui::parse_hex_colour(colour) else {
@@ -239,7 +240,7 @@ impl StencilApp {
                         };
                         check(ui, "Show Print Border", &mut prefs.show_print_border);
                         check(ui, "Show Cut Border", &mut prefs.show_cut_border);
-                        ui.horizontal(|ui| {
+                        Row::new().show(ui, |ui, _| {
                             check(ui, "Show Grid", &mut prefs.show_grid);
                             check(ui, "Snap to Grid", &mut snap_grid);
                         });

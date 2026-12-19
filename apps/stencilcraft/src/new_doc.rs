@@ -1,24 +1,28 @@
-//! File › New: the New Document dialog. Category tabs (Recent, Cut Mats, Vinyl, Paper &
-//! Card, Print & Cut, Laser, Stamps) over a grid of preset cards drawn in code, and a Preset Details
-//! column (name, width, height, units, orientation, mat, machine, kerf) with Create and Close.
-//! The layout follows the suite's New Document (craft-ui `NewDocumentDialog`: same card and
-//! width tokens); that dialog's details are raster settings (ppi, colour mode, depth), so this
-//! one keeps the shape and swaps the fields for cutting ones. Create runs `document.new` and
-//! `kerf.set` through the engine; mat and machine are app state, as on the Send tab.
+//! File › New uses the suite's TabStrip and TileGrid for machine-specific presets.
+//! StencilCraft supplies the thumbnail artwork and settings for each cutting surface.
+//! Create runs `document.new` and `kerf.set` through the engine.
 
-use craft_behavior::IconId;
+use craft_behavior::{ColumnWidth, IconId, Selection, SelectionChange, keyed};
 use craft_theme::{ControlSize, TypeRole};
 use craft_ui::buttons::Button;
 use craft_ui::choice::Segmented;
-use craft_ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _};
+use craft_ui::contract::{
+    Bind, CollectionEvent, Entry, Gap, Pad, Props as _, Scroll, SelectMode, Show as _,
+    ShowCollection as _, ShowContainer as _,
+};
 use craft_ui::dialog::Dialog;
 use craft_ui::display::{Divider, Shade, Text};
+use craft_ui::layout_components::{Grid, Row, Stack};
+use craft_ui::list::ThumbAspect;
 use craft_ui::pickers::Select;
 use craft_ui::sections::{DialogRole, FooterButton};
+use craft_ui::style::SurfaceKind;
+use craft_ui::tabs::{Tab, TabKind, TabStrip};
 use craft_ui::text::{NumberField, TextField};
-use eframe::egui::{
-    self, Align, Color32, Id, Rect, ScrollArea, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2,
-};
+use craft_ui::tile_grid::{CardText, ColumnRule, Tile, TileGrid};
+#[cfg(test)]
+use eframe::egui;
+use eframe::egui::{Rect, Ui, Vec2, pos2, vec2};
 use serde::{Deserialize, Serialize};
 use stencilcraft_engine::Command;
 use stencilcraft_geom::{inches_to_mm, mm_to_inches};
@@ -701,54 +705,7 @@ pub fn push_recent(recent: &mut Vec<RecentDoc>, doc: RecentDoc, max: usize) {
     recent.truncate(max);
 }
 
-/// The New Document layout. The pin's theme has no New Document tokens, so these are the values
-/// of the old `component.new_document` tokens (craft-libs 8504e84, `theme/src/values.rs`).
-struct NewDocMetrics {
-    card: [f32; 2],
-    card_columns: usize,
-    card_rows: usize,
-    page_icon: f32,
-    page_box: f32,
-    card_icon_center: f32,
-    card_title_center: f32,
-    card_line_center: f32,
-    scroll_room: f32,
-    details_width: f32,
-}
-
-const ND: NewDocMetrics = NewDocMetrics {
-    card: [164.0, 112.0],
-    card_columns: 3,
-    card_rows: 3,
-    page_icon: 30.0,
-    page_box: 40.0,
-    card_icon_center: 34.0,
-    card_title_center: 70.0,
-    card_line_center: 97.0,
-    scroll_room: 16.0,
-    // Roughly one third of the two-column layout, like the shared New Document dialog.
-    details_width: 280.0,
-};
-
-/// The old `Gap::Row`, `Gap::Section`, `Pad::Control` and `Corner::Control` measures.
-const GAP_ROW: f32 = 8.0;
-const GAP_SECTION: f32 = 16.0;
-const PAD_CONTROL: f32 = 6.0;
-const RADIUS_CONTROL: f32 = 4.0;
-
-/// A text format of the old `Text::format(role, content)`: `role` picks the egui text style.
-fn text_format(ui: &Ui, role: TypeRole, color: Color32) -> egui::TextFormat {
-    let style = match role {
-        TypeRole::Caption => egui::TextStyle::Small,
-        _ => egui::TextStyle::Body,
-    };
-    egui::TextFormat::simple(style.resolve(ui.style()), color)
-}
-
-/// The accent ink (the old `Content::Accent`): the theme's selection stroke as installed into egui.
-fn accent(ui: &Ui) -> Color32 {
-    ui.visuals().selection.stroke.color
-}
+const COLUMNS: [ColumnWidth; 2] = [ColumnWidth::fill(1.0), ColumnWidth::Fixed(280.0)];
 
 /// The dialog's state between frames.
 #[derive(Debug, Default)]
@@ -758,7 +715,7 @@ pub struct NewDocState {
     pub tab: usize,
     pub selected: Option<usize>,
     pub choice: Choice,
-    /// A double-click on a card asked for Create.
+    /// Enter or a double-click on a card requested creation.
     create_now: bool,
     /// The person's saved presets (from the preferences), listed first under Recent.
     pub saved: Vec<RecentDoc>,
@@ -883,6 +840,12 @@ impl NewDocState {
         let mut open = true;
         let shown = Dialog::new("New Document")
             .id_salt("new-document")
+            .resizable(true)
+            .overlay(|overlay| {
+                overlay
+                    .size(vec2(880.0, 660.0))
+                    .min_size(vec2(640.0, 440.0))
+            })
             .opened(Bind::bound(&mut open))
             .buttons([
                 FooterButton::new("Create", DialogRole::Accept).enabled(valid),
@@ -914,32 +877,24 @@ impl NewDocState {
             self.choice.preparation_surface.clear();
             self.selected = None;
         }
-        let nd = &ND;
-        let row = GAP_ROW;
-        let grid_width = nd.card_columns as f32 * nd.card[0]
-            + nd.card_columns.saturating_sub(1) as f32 * row
-            + nd.scroll_room;
-        ui.horizontal_top(|ui| {
-            ui.vertical(|ui| {
-                ui.set_width(grid_width);
-                self.tab_strip(ui);
-                ui.add_space(row);
-                let _ = Divider::horizontal().show(ui);
-                ui.add_space(row);
-                self.card_grid(ui, recent);
+        self.tab_strip(ui);
+        Divider::horizontal().show(ui);
+        Grid::new(&COLUMNS)
+            .fill()
+            .gap(Gap::Section)
+            .show(ui, |ui, _| {
+                Stack::new()
+                    .fill()
+                    .surface(SurfaceKind::Sunken)
+                    .pad(Pad::Roomy)
+                    .show(ui, |ui, _| self.card_grid(ui, recent));
+                Stack::new()
+                    .fill()
+                    .scroll(Scroll::vertical())
+                    .show(ui, |ui, _| self.details(ui));
             });
-            ui.add_space(GAP_SECTION);
-            ui.vertical(|ui| {
-                // The dialog measures its body before choosing its final size. Consuming the
-                // entire available width here makes it grow to the viewport instead of its content.
-                ui.set_width(nd.details_width);
-                self.details(ui);
-            });
-        });
     }
 
-    /// The category tabs. The old `Interactive` roving stop is gone at the pin, so each tab is
-    /// a plain focusable egui response (Tab moves between them; no arrow-key roving).
     fn tab_strip(&mut self, ui: &mut Ui) {
         let hidden_tab = CATEGORIES
             .iter()
@@ -962,58 +917,28 @@ impl NewDocState {
                 }
             }))
             .collect();
-        let ids: Vec<Id> = (0..titles.len())
-            .map(|i| ui.scope_id().with(("new-document-tab", i)))
+        // Keep the original category keys when the selected machine hides Print & Cut.
+        let tabs: Vec<_> = (0..titles.len())
+            .filter(|i| Some(*i) != hidden_tab)
             .collect();
-        let pad = PAD_CONTROL;
-        let mut picked = None;
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing.x = GAP_SECTION;
-            for (i, (title, id)) in titles.iter().zip(&ids).enumerate() {
-                if hidden_tab == Some(i) {
-                    continue;
-                }
-                let on = i == self.tab;
-                let color = if on {
-                    ui.visuals().text_color()
-                } else {
-                    ui.visuals().weak_text_color()
-                };
-                let format = text_format(ui, TypeRole::Label, color);
-                let title = crate::i18n::t(title);
-                let galley = ui
-                    .painter()
-                    .layout_job(egui::text::LayoutJob::single_section(
-                        title.clone(),
-                        format.clone(),
-                    ));
-                let (_, rect) =
-                    ui.allocate_space(vec2(galley.size().x, galley.size().y + 2.0 * pad));
-                if ui.is_sizing_pass() || craft_ui::runtime::measure::active(ui.ctx()) {
-                    continue;
-                }
-                let response = ui.interact(rect, *id, Sense::click());
-                response
-                    .widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, on, &title));
-                if ui.is_rect_visible(rect) {
-                    ui.painter()
-                        .galley(pos2(rect.left(), rect.top() + pad), galley, format.color);
-                    if on {
-                        let y = rect.bottom();
-                        ui.painter().line_segment(
-                            [pos2(rect.left(), y), pos2(rect.right(), y)],
-                            Stroke::new(2.0, accent(ui)),
-                        );
-                    }
-                }
-                if response.clicked() || response.gained_focus() {
-                    picked = Some(i);
-                }
+        let source = keyed(&tabs, |i| *i);
+        let strip = TabStrip::new(crate::i18n::t("New Document"))
+            .kind(TabKind::Text)
+            .shown(self.tab)
+            .show_items(ui, &source, &mut |i, _| {
+                Tab::new(crate::i18n::t(titles[*i]))
+            });
+        for event in strip.response.events {
+            if let CollectionEvent::Selection {
+                change: SelectionChange::Set(keys),
+                ..
+            } = event
+                && let Some(&tab) = keys.last()
+                && tab != self.tab
+            {
+                self.tab = tab;
+                self.selected = None;
             }
-        });
-        if let Some(i) = picked.filter(|i| *i != self.tab) {
-            self.tab = i;
-            self.selected = None;
         }
     }
 
@@ -1028,120 +953,54 @@ impl NewDocState {
             },
             &[("count", &count)],
         );
-        let _ = Text::new(heading)
-            .role(TypeRole::Label)
+        Text::new(heading.clone())
+            .role(TypeRole::SectionCaption)
             .shade(Shade::Muted)
             .show(ui);
-        let gap = GAP_ROW;
-        ui.add_space(gap);
-        let nd = &ND;
-        let card_size = Vec2::from(nd.card);
-        let columns = nd.card_columns.max(1);
-        let rows = cards.len().div_ceil(columns);
-        let width = columns as f32 * card_size.x + (columns - 1) as f32 * gap;
-        let height = rows as f32 * card_size.y + rows.saturating_sub(1) as f32 * gap;
-        let max_height =
-            nd.card_rows as f32 * card_size.y + nd.card_rows.saturating_sub(1) as f32 * gap;
-        // Match the visible scroll area's measure without registering its persistent id
-        // or card interactions in the framework's invisible measurement sweep.
-        if ui.is_sizing_pass() || craft_ui::runtime::measure::active(ui.ctx()) {
-            ui.allocate_space(vec2(width + nd.scroll_room, height.min(max_height)));
-            return;
-        }
-        let inset = PAD_CONTROL;
-        let title_format = text_format(ui, TypeRole::Body, ui.visuals().text_color());
-        let faint = ui.visuals().weak_text_color().gamma_multiply(0.8);
-        let line_format = text_format(ui, TypeRole::Caption, faint);
-        let outline = ui.visuals().weak_text_color();
-        let accent = accent(ui);
-        let surface = ui.visuals().faint_bg_color;
-        let hovered_surface = ui.visuals().widgets.hovered.weak_bg_fill;
-        let ids: Vec<Id> = (0..cards.len())
-            .map(|i| ui.scope_id().with(("new-document-card", self.tab, i)))
-            .collect();
-        let mut clicked = None;
-        let mut double = false;
+        let selection = self
+            .selected
+            .map_or_else(|| Selection::new(Vec::new(), None, None), Selection::single);
+        let indices: Vec<_> = (0..cards.len()).collect();
+        let source = keyed(&indices, |i| *i);
         let units = self.choice.units;
-        ScrollArea::vertical()
+        let shown = TileGrid::<usize>::new(heading)
             .id_salt(("new-document-cards", self.tab))
-            .max_height(max_height)
-            .auto_shrink([false, true])
-            .show(ui, |ui| {
-                let (_, area) = ui.allocate_space(vec2(width, height));
-                for (i, (card, id)) in cards.iter().zip(&ids).enumerate() {
-                    let (r, c) = (i / columns, i % columns);
-                    let rect = Rect::from_min_size(
-                        area.min
-                            + vec2(
-                                c as f32 * (card_size.x + gap),
-                                r as f32 * (card_size.y + gap),
-                            ),
-                        card_size,
-                    );
-                    let on = self.selected == Some(i);
-                    let line = size_line(card.width_mm, card.height_mm, units);
-                    let response = ui.interact(rect, *id, Sense::click());
-                    let title = card.title.clone();
-                    response.widget_info(|| {
-                        egui::WidgetInfo::selected(egui::Role::Button, true, on, &title)
-                    });
-                    if response.gained_focus() {
-                        ui.scroll_to_rect(rect, None);
-                    }
-                    if ui.is_rect_visible(rect) {
-                        // The old raised surface, painted by the app.
-                        let fill = if response.hovered() {
-                            hovered_surface
-                        } else {
-                            surface
-                        };
-                        ui.painter().rect_filled(rect, RADIUS_CONTROL, fill);
-                        if on {
-                            ui.painter().rect_stroke(
-                                rect,
-                                RADIUS_CONTROL,
-                                Stroke::new(1.5, accent),
-                                StrokeKind::Inside,
-                            );
-                        }
-                        let center = pos2(rect.center().x, rect.top() + nd.card_icon_center);
-                        paint_thumb(
-                            ui.painter(),
-                            Rect::from_center_size(center, Vec2::splat(nd.page_box)),
-                            card,
-                            nd.page_icon,
-                            outline,
-                            accent,
-                        );
-                        for (text, format, max_rows, y) in [
-                            (card.title.clone(), &title_format, 2, nd.card_title_center),
-                            (line.clone(), &line_format, 1, nd.card_line_center),
-                        ] {
-                            let mut job =
-                                egui::text::LayoutJob::single_section(text, format.clone());
-                            job.wrap.max_width = card_size.x - 2.0 * inset;
-                            job.wrap.max_rows = max_rows;
-                            job.halign = Align::Center;
-                            let galley = ui.painter().layout_job(job);
-                            let top = rect.top() + y - galley.size().y / 2.0;
-                            ui.painter()
-                                .galley(pos2(rect.center().x, top), galley, format.color);
-                        }
-                    }
-                    let response = response.on_hover_text(format!("{} · {line}", card.title));
-                    if response.clicked() || response.gained_focus() {
-                        clicked = Some(i);
-                    }
-                    double |= response.double_clicked();
-                }
+            .card_columns(3)
+            .card()
+            .card_text(CardText::Preset)
+            .column_rule(ColumnRule::FillRow)
+            .aspect(2.0)
+            .select(SelectMode::Single)
+            .detail_line()
+            .selection(Bind::given(selection))
+            .show_items(ui, &source, &mut |i, _| {
+                let card = &cards[*i];
+                let line = size_line(card.width_mm, card.height_mm, units);
+                Tile::new(card.title.clone())
+                    .tooltip(format!("{} · {line}", card.title))
+                    .detail(line)
+                    .flat_thumbnail()
+                    .thumb(ThumbAspect::new(2, 1), move |cx, rect| {
+                        cx.with_draw(|draw| paint_thumb(draw, rect, card));
+                    })
             });
-        if let Some(i) = clicked
-            && let Some(card) = cards.get(i)
-        {
-            if self.selected != Some(i) {
-                self.pick(i, card);
+        for event in shown.response.events {
+            let (index, activate) = match event {
+                CollectionEvent::Selection {
+                    change: SelectionChange::Set(keys),
+                    ..
+                } => (keys.last().copied(), false),
+                CollectionEvent::Activate(i) => (Some(i), true),
+                _ => continue,
+            };
+            if let Some(i) = index
+                && let Some(card) = cards.get(i)
+            {
+                if self.selected != Some(i) {
+                    self.pick(i, card);
+                }
+                self.create_now |= activate;
             }
-            self.create_now |= double;
         }
     }
 
@@ -1156,7 +1015,6 @@ impl NewDocState {
             .role(TypeRole::Label)
             .shade(Shade::Muted)
             .show(ui);
-        ui.add_space(GAP_ROW);
         // The field writes the name as it is typed, as the old field's every event did.
         let _ = TextField::new("Name", Bind::bound(&mut choice.name))
             .id_salt("new-document-name")
@@ -1263,8 +1121,7 @@ impl NewDocState {
             choice.kerf_mm = (value / per).clamp(0.0, MAX_KERF_MM);
         }
 
-        ui.add_space(GAP_ROW);
-        ui.horizontal(|ui| {
+        Row::new().show(ui, |ui, _| {
             if Button::new("Save as Preset")
                 .size(ControlSize::Sm)
                 .id_salt("new-doc-save-preset")
@@ -1286,7 +1143,6 @@ impl NewDocState {
             }
         });
         if !choice.is_valid() {
-            ui.add_space(GAP_ROW);
             let _ = Text::new("Enter a name, sides up to 10 m and a kerf of 0–2 mm.")
                 .role(TypeRole::Caption)
                 .shade(Shade::Muted)
@@ -1334,93 +1190,98 @@ pub fn size_line(width_mm: f64, height_mm: f64, units: Units) -> String {
 }
 
 /// The page outline at the card's aspect (longer side `longer` points) plus the kind's mark.
-fn paint_thumb(
-    painter: &egui::Painter,
-    rect: Rect,
-    card: &Card,
-    longer: f32,
-    color: Color32,
-    accent: Color32,
-) {
+fn paint_thumb(draw: &craft_ui::primitives::Draw<'_>, rect: Rect, card: &Card) {
+    use craft_ui::primitives::{Dashes, DataWidth, PaintShape, StrokePlace};
+    let outline = draw.role(|colors| colors.text.muted);
+    let accent = draw.role(|colors| colors.accent.indicator);
+    let longer = rect.height().min(30.0);
     let (w, h) = (card.width_mm as f32, card.height_mm as f32);
     let scale = longer / w.max(h).max(f32::EPSILON);
     let size = vec2((w * scale).max(4.0), (h * scale).max(4.0));
     let page = Rect::from_center_size(rect.center(), size);
-    let thin = Stroke::new(1.0, color);
-    painter.rect_stroke(page, 1.0, Stroke::new(1.2, color), StrokeKind::Inside);
+    let thin = DataWidth::points(1.0);
+    let normal = DataWidth::points(1.2);
+    draw.stroke_placed(
+        &PaintShape::Rect(page, 1.into()),
+        StrokePlace::Inside,
+        normal,
+        outline,
+    );
     let lerp = |fx: f32, fy: f32| {
         pos2(
             page.left() + page.width() * fx,
             page.top() + page.height() * fy,
         )
     };
+    let line =
+        |a, b, width, ink: craft_ui::style::StyleColor| draw.stroke_path(vec![a, b], width, ink);
     match card.thumb {
         Thumb::Blank => {}
         Thumb::Mat => {
             for f in [0.25, 0.5, 0.75] {
-                painter.line_segment([lerp(f, 0.0), lerp(f, 1.0)], Stroke::new(0.5, color));
-                painter.line_segment([lerp(0.0, f), lerp(1.0, f)], Stroke::new(0.5, color));
+                line(lerp(f, 0.0), lerp(f, 1.0), DataWidth::points(0.5), outline);
+                line(lerp(0.0, f), lerp(1.0, f), DataWidth::points(0.5), outline);
             }
         }
         Thumb::Vinyl => {
-            painter.line_segment([lerp(0.6, 1.0), lerp(1.0, 0.6)], Stroke::new(1.2, accent));
-            painter.line_segment([lerp(0.6, 1.0), lerp(0.75, 0.75)], thin);
-            painter.line_segment([lerp(1.0, 0.6), lerp(0.75, 0.75)], thin);
+            let (a, b) = (lerp(0.6, 1.0), lerp(1.0, 0.6));
+            line(a, b, normal, accent);
+            for end in [a, b] {
+                line(end, lerp(0.75, 0.75), thin, outline);
+            }
         }
         Thumb::Transfer => {
-            painter.arrow(
-                lerp(0.45, 0.5),
-                vec2(-page.width() * 0.3, 0.0),
-                Stroke::new(1.2, accent),
-            );
-            painter.arrow(
-                lerp(0.55, 0.5),
-                vec2(page.width() * 0.3, 0.0),
-                Stroke::new(1.2, accent),
-            );
+            for side in [-1.0, 1.0] {
+                let tip = lerp(0.5 + side * 0.35, 0.5);
+                line(lerp(0.5 + side * 0.05, 0.5), tip, normal, accent);
+                let head = page.width() * 0.075;
+                for dy in [-head, head] {
+                    line(tip, tip + vec2(-side * head, dy), normal, accent);
+                }
+            }
         }
-        Thumb::Card => {
-            let (top, bottom) = (lerp(0.5, 0.0), lerp(0.5, 1.0));
-            painter.extend(egui::Shape::dashed_line(
-                &[top, bottom],
-                Stroke::new(1.0, accent),
-                3.0,
-                2.0,
-            ));
-        }
-        Thumb::Tag => {
-            painter.circle_stroke(
-                lerp(0.5, 0.15),
-                page.width().min(page.height()) * 0.1,
-                Stroke::new(1.2, accent),
-            );
-        }
+        Thumb::Card => draw.dashed(
+            &[lerp(0.5, 0.0), lerp(0.5, 1.0)],
+            Dashes::new(3.0, 2.0),
+            thin,
+            accent,
+        ),
+        Thumb::Tag => draw.stroke(
+            &PaintShape::Circle(lerp(0.5, 0.15), size.x.min(size.y) * 0.1),
+            normal,
+            accent,
+        ),
         Thumb::PrintCut => {
-            let s = page.width().min(page.height()) * 0.15;
-            let mark = lerp(0.1, 0.1);
-            painter.rect_filled(Rect::from_min_size(mark, Vec2::splat(s)), 0.0, accent);
+            let s = size.x.min(size.y) * 0.15;
+            draw.fill(
+                &PaintShape::Rect(
+                    Rect::from_min_size(lerp(0.1, 0.1), Vec2::splat(s)),
+                    Default::default(),
+                ),
+                accent,
+            );
             for (fx, fy, dx, dy) in [(0.9, 0.1, -1.0, 1.0), (0.1, 0.9, 1.0, -1.0)] {
                 let corner = lerp(fx, fy);
-                painter.line_segment(
-                    [corner, corner + vec2(dx * s, 0.0)],
-                    Stroke::new(1.2, accent),
-                );
-                painter.line_segment(
-                    [corner, corner + vec2(0.0, dy * s)],
-                    Stroke::new(1.2, accent),
-                );
+                line(corner, corner + vec2(dx * s, 0.0), normal, accent);
+                line(corner, corner + vec2(0.0, dy * s), normal, accent);
             }
         }
         Thumb::Stencil => {
             let window = Rect::from_min_max(lerp(0.3, 0.35), lerp(0.7, 0.65));
-            painter.rect_stroke(window, 2.0, Stroke::new(1.2, accent), StrokeKind::Inside);
+            draw.stroke_placed(
+                &PaintShape::Rect(window, 2.into()),
+                StrokePlace::Inside,
+                normal,
+                accent,
+            );
         }
         Thumb::Laser => {
             let c = page.center();
-            let r = page.width().min(page.height()) * 0.3;
-            painter.circle_stroke(c, r * 0.6, Stroke::new(1.2, accent));
-            painter.line_segment([c - vec2(r, 0.0), c + vec2(r, 0.0)], thin);
-            painter.line_segment([c - vec2(0.0, r), c + vec2(0.0, r)], thin);
+            let r = size.x.min(size.y) * 0.3;
+            draw.stroke(&PaintShape::Circle(c, r * 0.6), normal, accent);
+            for arm in [vec2(r, 0.0), vec2(0.0, r)] {
+                line(c - arm, c + arm, thin, outline);
+            }
         }
     }
 }
@@ -1457,6 +1318,38 @@ mod tests {
             (normal - wide).abs() < 8.0,
             "dialog grew from {normal} to {wide}"
         );
+    }
+
+    #[test]
+    fn picking_a_preset_in_the_dialog_updates_the_board_without_creating_it() {
+        use egui_kittest::{Harness, kittest::Queryable as _};
+        let mut app = crate::StencilApp::new(None);
+        app.open_new_document(0);
+        let mut h = Harness::builder()
+            .with_size([1200.0, 900.0])
+            .with_step_dt(0.05)
+            .with_max_steps(40)
+            .with_context_setup(|ctx| crate::framework::install_headless(ctx).unwrap())
+            .build_ui_state(|ui, app| app.new_document_dialog(ui), app);
+        h.run();
+        h.get_by_label("Vinyl").click();
+        h.run();
+        let state = &h.state().new_doc;
+        assert_eq!(
+            Some(state.tab),
+            CATEGORIES
+                .iter()
+                .position(|c| c.id == "vinyl")
+                .map(|index| index + 1)
+        );
+        let card = state.cards(&[])[0].clone();
+        h.get_by_label_contains(&card.title).click();
+        h.run();
+        let state = &h.state().new_doc;
+        assert!(state.open);
+        assert_eq!(state.selected, Some(0));
+        assert_eq!(state.choice.width_mm, card.width_mm);
+        assert_eq!(state.choice.height_mm, card.height_mm);
     }
 
     #[test]
@@ -1701,7 +1594,14 @@ mod tests {
             .build_ui_state(|ui, app| app.new_document_dialog(ui), app);
         h.run();
 
-        h.get_by_role_and_label(Role::Button, "12 × 24 in").click();
+        let card = &h.state().new_doc.cards(&[])[1];
+        let dimensions = size_line(
+            card.width_mm,
+            card.height_mm,
+            h.state().new_doc.choice.units,
+        );
+        let mat_label = format!("12 × 24 in, {dimensions}");
+        h.get_by_role_and_label(Role::ListItem, &mat_label).click();
         h.run();
         assert_eq!(h.state().new_doc.selected, Some(1));
         assert_eq!(h.state().new_doc.choice.preparation_surface, "12x24");
@@ -1732,7 +1632,7 @@ mod tests {
             "changing the preparation surface must clear card selection"
         );
 
-        h.get_by_role_and_label(Role::Button, "12 × 24 in").click();
+        h.get_by_role_and_label(Role::ListItem, &mat_label).click();
         h.run();
         assert_eq!(h.state().new_doc.selected, Some(1));
         assert_eq!(h.state().new_doc.choice.preparation_surface, "12x24");

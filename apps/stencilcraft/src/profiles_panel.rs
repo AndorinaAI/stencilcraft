@@ -24,59 +24,59 @@ impl StencilApp {
         let mut extract = false;
         let mut import = false;
         let mut export = false;
-        let open_id = egui::Id::unique("stencilcraft-new-profile-open");
-        let mut new_profile_open = ui.data(|data| data.get_temp::<bool>(open_id).unwrap_or(false));
+        use craft_ui::runtime::memory::{SaveKey, run_value, set_run_value};
+        const OPEN: SaveKey = SaveKey::new("stencilcraft.new_profile_open");
+        let was_open: bool = run_value(ui.ctx(), &OPEN);
+        let mut new_profile_open = was_open;
         let mut new_profile_anchor: Option<egui::Response> = None;
         let mut toggle_new_profile = false;
 
         Panel::new("Profiles")
             .footer(|ui, _| {
-                // Right to left, as the former panel footer: Extract sits at the edge.
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if IconButton::new(IconId::new("eyedropper"))
-                        .label("Extract profiles")
-                        .size(ControlSize::Sm)
-                        .show(ui)
-                        .response
-                        .on_hover_text("Add a profile for each operation whose settings it lacks")
-                        .clicked()
-                    {
-                        extract = true;
-                    }
-                    let new_profile = IconButton::new(IconId::new("plus"))
-                        .label("New profile")
-                        .size(ControlSize::Sm)
-                        .show(ui)
-                        .response
-                        .on_hover_text("Create a profile from a tool and strategy");
-                    if new_profile.clicked() {
-                        toggle_new_profile = true;
-                    }
-                    new_profile_anchor = Some(new_profile);
-                    #[cfg(not(target_arch = "wasm32"))]
-                    {
-                        if IconButton::new(IconId::new("folder_open"))
-                            .label("Import profiles")
+                craft_ui::layout_components::Row::new()
+                    .fill_width()
+                    .align(craft_ui::layout::RowAlign::End)
+                    .show(ui, |ui, _| {
+                        #[cfg(not(target_arch = "wasm32"))]
+                        {
+                            if IconButton::new(IconId::new("open"))
+                                .label("Export profiles")
+                                .size(ControlSize::Sm)
+                                .tooltip("Save the profile library to a JSON file")
+                                .show(ui)
+                                .clicked()
+                            {
+                                export = true;
+                            }
+                            if IconButton::new(IconId::new("folder_open"))
+                                .label("Import profiles")
+                                .size(ControlSize::Sm)
+                                .tooltip("Load profiles from a JSON file")
+                                .show(ui)
+                                .clicked()
+                            {
+                                import = true;
+                            }
+                        }
+                        let new_profile = IconButton::new(IconId::new("plus"))
+                            .label("New profile")
                             .size(ControlSize::Sm)
+                            .tooltip("Create a profile from a tool and strategy")
+                            .show(ui);
+                        if new_profile.clicked() {
+                            toggle_new_profile = true;
+                        }
+                        new_profile_anchor = Some(new_profile.response);
+                        if IconButton::new(IconId::new("eyedropper"))
+                            .label("Extract profiles")
+                            .size(ControlSize::Sm)
+                            .tooltip("Add a profile for each operation whose settings it lacks")
                             .show(ui)
-                            .response
-                            .on_hover_text("Load profiles from a JSON file")
                             .clicked()
                         {
-                            import = true;
+                            extract = true;
                         }
-                        if IconButton::new(IconId::new("open"))
-                            .label("Export profiles")
-                            .size(ControlSize::Sm)
-                            .show(ui)
-                            .response
-                            .on_hover_text("Save the profile library to a JSON file")
-                            .clicked()
-                        {
-                            export = true;
-                        }
-                    }
-                });
+                    });
             })
             .show(ui, |ui, _| {
                 let _ = Section::fixed("Profiles")
@@ -91,70 +91,63 @@ impl StencilApp {
                             );
                             let color = operations::profile_color(profile);
                             let summary = profile_row_summary(profile, &self.prefs.definitions);
-                            ui.horizontal(|ui| {
-                                let linked_label = if count == 0 {
-                                    format!("No operations linked to Profile {name}")
-                                } else {
-                                    format!("{count} linked to Profile {name}")
-                                };
-                                // A mark, not a button: a dimly lit link while some operation
-                                // uses the profile, and nothing (the room is kept) when none does.
-                                ui.scope(|ui| {
+                            craft_ui::layout_components::Row::new()
+                                .id_salt(("profile", index))
+                                .fill_width()
+                                .show(ui, |ui, _| {
+                                    let linked_label = if count == 0 {
+                                        format!("No operations linked to Profile {name}")
+                                    } else {
+                                        format!("{count} linked to Profile {name}")
+                                    };
+                                    // A mark, not a button: a dimly lit link while some operation
+                                    // uses the profile, and nothing (the room is kept) when none does.
+                                    let mut icon = IconSpec::svg(IconId::new("link"));
                                     if count == 0 {
-                                        ui.set_opacity(0.0);
+                                        icon = icon.data_color(egui::Color32::TRANSPARENT.into());
                                     }
-                                    let _ = craft_ui::display::Icon::new(IconSpec::svg(
-                                        IconId::new("link"),
-                                    ))
-                                    .label(linked_label)
-                                    .enabled(false)
+                                    craft_ui::display::Icon::new(icon)
+                                        .label(linked_label)
+                                        .enabled(false)
+                                        .show(ui);
+                                    let swatch = Swatch::new(
+                                        format!("Profile colour {name}"),
+                                        Srgba::from(color),
+                                    )
                                     .show(ui);
+                                    if swatch.clicked {
+                                        recolor_click = Some((index, swatch.response));
+                                    }
+                                    // Visible text is the bare name; the accessible name starts
+                                    // with it and names the control's role after.
+                                    if Button::new(format!("{name} profile"))
+                                        .painted(name.clone())
+                                        .variant(Variant::GHOST)
+                                        .size(ControlSize::Sm)
+                                        .room_for("Engrave")
+                                        .tooltip(format!(
+                                            "Apply the {name} profile to the selected operations"
+                                        ))
+                                        .show(ui)
+                                        .clicked()
+                                    {
+                                        link = Some(index);
+                                    }
+                                    // Only the summary flexes, leaving the settings button at the trailing edge.
+                                    Text::new(summary.clone())
+                                        .sizing(craft_ui::contract::Sizing::FillWidth)
+                                        .shade(Shade::Muted)
+                                        .elide(craft_ui::display::Elide::End)
+                                        .show(ui);
+                                    let cog = IconButton::new(IconId::new("settings"))
+                                        .label(format!("Profile settings {name}"))
+                                        .size(ControlSize::Sm)
+                                        .tooltip("Edit this profile's parameters")
+                                        .show(ui);
+                                    if cog.clicked() {
+                                        edit = Some((index, cog.response));
+                                    }
                                 });
-                                let swatch = Swatch::new(
-                                    format!("Profile colour {name}"),
-                                    Srgba::from(color),
-                                )
-                                .show(ui);
-                                if swatch.clicked {
-                                    recolor_click = Some((index, swatch.response));
-                                }
-                                // Visible text is the bare name; the accessible name starts
-                                // with it and names the control's role after.
-                                if Button::new(format!("{name} profile"))
-                                    .painted(name.clone())
-                                    .variant(Variant::GHOST)
-                                    .size(ControlSize::Sm)
-                                    .room_for("Engrave")
-                                    .show(ui)
-                                    .response
-                                    .on_hover_text(format!(
-                                        "Apply the {name} profile to the selected operations"
-                                    ))
-                                    .clicked()
-                                {
-                                    link = Some(index);
-                                }
-                                // The cog keeps the right edge; the description takes the
-                                // room left and is cut to one line, as in the former panel.
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| {
-                                        let cog = IconButton::new(IconId::new("settings"))
-                                            .label(format!("Profile settings {name}"))
-                                            .size(ControlSize::Sm)
-                                            .show(ui)
-                                            .response
-                                            .on_hover_text("Edit this profile's parameters");
-                                        if cog.clicked() {
-                                            edit = Some((index, cog));
-                                        }
-                                        Text::new(summary)
-                                            .shade(Shade::Muted)
-                                            .elide(craft_ui::display::Elide::End)
-                                            .show(ui);
-                                    },
-                                );
-                            });
                         }
                     });
             });
@@ -169,7 +162,9 @@ impl StencilApp {
                 new_profile_open = false;
             }
         }
-        ui.data_mut(|data| data.insert_temp(open_id, new_profile_open));
+        if was_open != new_profile_open {
+            set_run_value(ui.ctx(), &OPEN, new_profile_open);
+        }
 
         if let Some((index, anchor)) = recolor_click {
             self.toggle_profile_colour_popup(index, anchor);
@@ -233,14 +228,13 @@ impl StencilApp {
             .show(ui, |ui, _| {
                 Text::new("In use").shade(Shade::Muted).show(ui);
                 for (id, label) in &definitions {
-                    let response = Button::new(format!("{label} profile"))
+                    let button = Button::new(format!("{label} profile"))
                         .painted(label.clone())
                         .variant(Variant::GHOST)
                         .size(ControlSize::Sm)
-                        .show(ui)
-                        .response;
-                    entry_ids.push(response.id);
-                    if response.clicked() {
+                        .show(ui);
+                    entry_ids.push(button.response.id);
+                    if button.clicked() {
                         choice = Some(operations::DefinitionChoice::Existing(*id));
                     }
                 }
@@ -251,26 +245,30 @@ impl StencilApp {
                         .show(ui);
                 }
                 for (process, strategy, label) in &other {
-                    let response = Button::new(format!("{label} profile"))
+                    let button = Button::new(format!("{label} profile"))
                         .painted(label.clone())
                         .variant(Variant::GHOST)
                         .size(ControlSize::Sm)
-                        .show(ui)
-                        .response;
-                    entry_ids.push(response.id);
-                    if response.clicked() {
+                        .show(ui);
+                    entry_ids.push(button.response.id);
+                    if button.clicked() {
                         choice = Some(operations::DefinitionChoice::Pair(*process, *strategy));
                     }
                 }
             });
 
-        if let Some(focused) = ui.memory(|memory| memory.focused())
-            && let Some(index) = entry_ids.iter().position(|id| *id == focused)
-        {
-            let down = ui
-                .input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown));
-            let up =
-                ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp));
+        use craft_ui::runtime::focus::{self, FocusTarget};
+        if let Some(index) = entry_ids.iter().position(|id| focus::has(ui.ctx(), *id)) {
+            let down = crate::framework::take_shortcut(
+                ui.ctx(),
+                craft_keymap::Mods::NONE,
+                craft_keymap::Key::Down,
+            );
+            let up = crate::framework::take_shortcut(
+                ui.ctx(),
+                craft_keymap::Mods::NONE,
+                craft_keymap::Key::Up,
+            );
             if down || up {
                 let len = entry_ids.len();
                 let next = if down {
@@ -279,7 +277,7 @@ impl StencilApp {
                     (index + len - 1) % len
                 };
                 if let Some(id) = entry_ids.get(next) {
-                    ui.memory_mut(|memory| memory.request_focus(*id));
+                    focus::request(ui.ctx(), FocusTarget::Id(*id));
                 }
             }
         }
@@ -287,7 +285,7 @@ impl StencilApp {
         if let Some(choice) = choice {
             self.status = self.create_profile_from_choice(choice);
             *open = false;
-            anchor.request_focus();
+            focus::request(ui.ctx(), FocusTarget::Id(anchor.id));
         }
     }
 
@@ -382,14 +380,10 @@ impl StencilApp {
             let Some(op) = self.engine.doc.operations.iter().find(|op| op.id == *id) else {
                 continue;
             };
-            // The kind goes first: a strategy override is only legal on an engrave, so
-            // setting the profile's settings on a Cut is refused. Two cases keep the kind
-            // as it is: an operation already running Raster (the engine would not move it
-            // to a vector kind) and one whose kind already is the profile's.
-            let already_raster = op.settings.strategy == Some(stencilcraft_doc::Strategy::Raster);
-            let keeps_kind = already_raster || op.kind == profile.kind;
+            // The engine keeps all geometry when the kind changes and clears any
+            // obsolete strategy override before we apply the new profile settings.
             let mut commands = Vec::with_capacity(3);
-            if !keeps_kind {
+            if op.kind != profile.kind {
                 commands.push(DocumentCommand::OperationSetKind {
                     id: *id,
                     kind: profile.kind,
@@ -739,7 +733,7 @@ pub(crate) mod tests {
         let mut app = StencilApp::new(None);
         let mut then = Some(then);
         let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-            let anchor = ui.label("anchor");
+            let anchor = Text::new("anchor").show(ui);
             app.profile_color_popup = Some((0, anchor.clone()));
             app.color_popup_value = RED;
             app.color_popup_dirty = true;
@@ -857,6 +851,49 @@ pub(crate) mod tests {
             Some(0.3)
         );
         assert!(app.status.contains("linked"), "status: {}", app.status);
+    }
+
+    #[test]
+    fn linking_a_cut_profile_replaces_raster_without_losing_geometry() {
+        use stencilcraft_doc::{OperationKind, OperationSettings, Strategy};
+
+        let mut app = StencilApp::new(None);
+        app.run_command_result(Command::ShapeAddRect {
+            x: 0.0,
+            y: 0.0,
+            width: 5.0,
+            height: 5.0,
+        })
+        .unwrap();
+        let shape = app.engine.doc.shapes[0].id;
+        app.run_command_result(Command::Document(DocumentCommand::OperationCreate {
+            name: "Raster shape".into(),
+            kind: OperationKind::Engrave,
+            settings: OperationSettings {
+                strategy: Some(Strategy::Raster),
+                raster: Some(Default::default()),
+                ..Default::default()
+            },
+            color: None,
+            icon: None,
+            members: vec![shape],
+        }))
+        .unwrap();
+        let id = app.engine.doc.operations[0].id;
+        let index = app.prefs.profiles.len();
+        app.prefs.profiles.push(operations::Profile::new(
+            9,
+            0,
+            "Outline",
+            OperationKind::Cut,
+            "#9aa0a6",
+        ));
+        app.apply_profile_to_selection(index, &[id]);
+        let op = &app.engine.doc.operations[0];
+        assert_eq!(op.members, vec![shape]);
+        assert_eq!(op.kind, OperationKind::Cut);
+        assert!(op.settings.strategy.is_none() && op.settings.raster.is_none());
+        assert!(!operations::profile_differs(op, &app.prefs.profiles[index]));
     }
 
     #[test]

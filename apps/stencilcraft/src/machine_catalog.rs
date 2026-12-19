@@ -2,7 +2,8 @@
 use crate::i18n;
 use crate::{StencilApp, TopMenuAction};
 use craft_theme::TypeRole;
-use craft_ui::contract::{Bind, Entry, Props as _, Show as _};
+use craft_ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _};
+use craft_ui::layout_components::Row;
 use craft_ui::text::NumberField;
 use craft_ui::{buttons::Button, display::Text, pickers::Select};
 use eframe::egui;
@@ -295,7 +296,7 @@ impl StencilApp {
             self.engine.doc.board.width_mm,
             self.engine.doc.board.height_mm,
         );
-        ui.horizontal(|ui| {
+        Row::new().show(ui, |ui, _| {
             let width_label = i18n::t("Width");
             let _ = Text::new(width_label.clone())
                 .role(TypeRole::Label)
