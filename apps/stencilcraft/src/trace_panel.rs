@@ -515,8 +515,8 @@ impl StencilApp {
                 let arm = CLOSE_RADIUS_PX * 0.45;
                 for y in [-arm, arm] {
                     let delta = egui::vec2(arm, y);
-                    draw.stroke(
-                        &PaintShape::Path(vec![at - delta, at + delta]),
+                    draw.stroke_path(
+                        vec![at - delta, at + delta],
                         DataWidth::points(1.6),
                         craft_ui::style::DataColor::from(egui::Color32::WHITE),
                     );

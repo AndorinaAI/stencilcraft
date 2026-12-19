@@ -124,6 +124,7 @@ pub fn place(pixels: &RgbaImage, name: &str, dpi: f64) -> Result<RasterImage, Ra
         name: name.to_string(),
         x_mm: 0.0,
         y_mm: 0.0,
+        rotation_deg: 0.0,
         width_mm: f64::from(pixels.width()) * mm_per_px,
         height_mm: f64::from(pixels.height()) * mm_per_px,
         width_px: pixels.width(),

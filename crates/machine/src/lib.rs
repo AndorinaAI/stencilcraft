@@ -693,6 +693,7 @@ impl CutSettings {
                 settings: OpSettings {
                     force: self.pressure.map(u32::from),
                     speed: self.speed.map(u32::from),
+                    acceleration: None,
                     passes: self.passes,
                     depth: self.depth,
                     overcut_mm: self.overcut_mm,

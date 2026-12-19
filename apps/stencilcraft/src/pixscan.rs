@@ -138,12 +138,12 @@ impl StencilApp {
             use craft_ui::primitives::{DataWidth, PaintShape};
             let ink = craft_ui::style::DataColor::from(colour);
             if screen.len() >= 2 {
-                let perimeter = if screen.len() == 4 {
-                    PaintShape::Polygon(screen.clone())
+                let width = DataWidth::points(1.5);
+                if screen.len() == 4 {
+                    draw.stroke(&PaintShape::Polygon(screen.clone()), width, ink);
                 } else {
-                    PaintShape::Path(screen.clone())
-                };
-                draw.stroke(&perimeter, DataWidth::points(1.5), ink);
+                    draw.stroke_path(screen.clone(), width, ink);
+                }
             }
             for at in screen {
                 draw.stroke(&PaintShape::Circle(at, 6.0), DataWidth::points(2.0), ink);

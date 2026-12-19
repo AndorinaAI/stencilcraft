@@ -143,8 +143,8 @@ impl StencilApp {
             use craft_ui::style::DataColor;
             if let Some((_, points)) = &self.erase_colour.stroke {
                 let screen = points.iter().map(|p| view.world_to_screen(*p)).collect();
-                draw.stroke(
-                    &PaintShape::Path(screen),
+                draw.stroke_path(
+                    screen,
                     DataWidth::points(radius * 2.0),
                     DataColor::from(colour.gamma_multiply(0.35)),
                 );

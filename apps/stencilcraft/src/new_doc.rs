@@ -1193,7 +1193,7 @@ pub fn size_line(width_mm: f64, height_mm: f64, units: Units) -> String {
 fn paint_thumb(draw: &craft_ui::primitives::Draw<'_>, rect: Rect, card: &Card) {
     use craft_ui::primitives::{Dashes, DataWidth, PaintShape, StrokePlace};
     let outline = draw.role(|colors| colors.text.muted);
-    let accent = draw.role(|colors| colors.accent.solid);
+    let accent = draw.role(|colors| colors.accent.indicator);
     let longer = rect.height().min(30.0);
     let (w, h) = (card.width_mm as f32, card.height_mm as f32);
     let scale = longer / w.max(h).max(f32::EPSILON);
@@ -1213,9 +1213,8 @@ fn paint_thumb(draw: &craft_ui::primitives::Draw<'_>, rect: Rect, card: &Card) {
             page.top() + page.height() * fy,
         )
     };
-    let line = |a, b, width, ink: craft_ui::style::StyleColor| {
-        draw.stroke(&PaintShape::Path(vec![a, b]), width, ink)
-    };
+    let line =
+        |a, b, width, ink: craft_ui::style::StyleColor| draw.stroke_path(vec![a, b], width, ink);
     match card.thumb {
         Thumb::Blank => {}
         Thumb::Mat => {

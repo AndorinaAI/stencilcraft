@@ -954,10 +954,13 @@ pub fn paint_document(
     if options.cut_border
         && let Some(points) = board_inset_screen(doc, view, cut_border_inset(&options))
     {
-        painter.data_shapes([egui::Shape::line(
-            points,
-            egui::Stroke::new(1.0, palette.cut_line.linear_multiply(0.6)),
-        )]);
+        painter.with_draw(|draw| {
+            draw.stroke_path(
+                points,
+                DataWidth::points(1.0),
+                DataColor::from(palette.cut_line.linear_multiply(0.6)),
+            )
+        });
     }
     if options.print_border
         && let Some(points) = board_inset_screen(doc, view, PRINT_BORDER_INSET_MM)
@@ -1084,7 +1087,9 @@ pub fn paint_document(
                         )
                     });
                 } else {
-                    painter.data_shapes([egui::Shape::line(screen, (width, color))]);
+                    painter.with_draw(|draw| {
+                        draw.stroke_path(screen, DataWidth::points(width), DataColor::from(color))
+                    });
                 }
             }
         }
@@ -1160,10 +1165,13 @@ pub fn paint_document(
                 });
             }
             SelectionOverlay::Lasso(points) if points.len() >= 2 => {
-                painter.data_shapes([egui::Shape::line(
-                    points.clone(),
-                    egui::Stroke::new(1.0, palette.selection),
-                )]);
+                painter.with_draw(|draw| {
+                    draw.stroke_path(
+                        points.clone(),
+                        DataWidth::points(1.0),
+                        DataColor::from(palette.selection),
+                    )
+                });
             }
             SelectionOverlay::Lasso(_) => {}
         }
@@ -2013,7 +2021,9 @@ pub fn paint_preview_paths(
                 screen.push(first);
             }
             if screen.len() >= 2 {
-                painter.data_shapes([egui::Shape::line(screen, (width, color))]);
+                painter.with_draw(|draw| {
+                    draw.stroke_path(screen, DataWidth::points(width), DataColor::from(color))
+                });
             }
         }
     }
@@ -2051,12 +2061,17 @@ pub fn paint_gcode_preview(
             .iter()
             .map(|point| view.world_to_screen(*point))
             .collect();
-        let shape = if path.closed {
-            egui::Shape::closed_line(points, (width, path.colour))
+        if path.closed {
+            painter.data_shapes([egui::Shape::closed_line(points, (width, path.colour))]);
         } else {
-            egui::Shape::line(points, (width, path.colour))
-        };
-        painter.data_shapes([shape]);
+            painter.with_draw(|draw| {
+                draw.stroke_path(
+                    points,
+                    DataWidth::points(width),
+                    DataColor::from(path.colour),
+                )
+            });
+        }
     }
 }
 
@@ -2752,6 +2767,49 @@ mod tests {
     }
 
     #[test]
+    fn lasso_is_an_open_screen_space_path_in_each_themes_selection_colour() {
+        let points = vec![
+            egui::pos2(21., 23.),
+            egui::pos2(72., 31.),
+            egui::pos2(42., 66.),
+        ];
+        for theme in [super::ColorTheme::Light, super::ColorTheme::Dark] {
+            let shapes = painted(|painter| {
+                super::paint_document(
+                    painter,
+                    egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400., 500.)),
+                    &stencilcraft_doc::Document::default(),
+                    &View::default(),
+                    super::CanvasLayers {
+                        backdrop: None,
+                        image_textures: &Default::default(),
+                    },
+                    super::CanvasOptions {
+                        theme,
+                        ..Default::default()
+                    },
+                    &super::SelectionState {
+                        overlay: Some(super::SelectionOverlay::Lasso(points.clone())),
+                        ..Default::default()
+                    },
+                );
+            });
+            let path = shapes
+                .iter()
+                .find_map(|shape| match shape {
+                    egui::Shape::Path(path) if path.points == points => Some(path),
+                    _ => None,
+                })
+                .expect("the lasso should follow the pointer without applying view zoom");
+            assert!(!path.closed);
+            assert_eq!(
+                path.stroke.color,
+                egui::epaint::ColorMode::Solid(super::Palette::for_theme(theme).selection)
+            );
+        }
+    }
+
+    #[test]
     fn gcode_preview_draws_only_paths_with_two_points() {
         use super::{GcodePreviewPath, paint_gcode_preview};
         let colour = egui::Color32::from_rgb(10, 20, 30);
@@ -2790,6 +2848,7 @@ mod tests {
         );
         let line = paths[0];
         assert_eq!(line.points.len(), 2);
+        assert!(!line.closed, "an open toolpath stays open");
         assert_eq!(
             line.stroke.color,
             egui::epaint::ColorMode::Solid(colour),
