@@ -47,7 +47,7 @@ pub struct HardwareWork {
 pub struct Job {
     pub line: String,
     pub reply: Sender<String>,
-    pub hardware: Option<mpsc::SyncSender<Result<HardwareWork, String>>>,
+    pub hardware: Option<Sender<Result<HardwareWork, String>>>,
     /// After this the socket thread has already answered with a timeout.
     deadline: Instant,
 }
@@ -221,8 +221,8 @@ fn handle_connection(
                 continue;
             }
             let hardware = value.as_ref().and_then(hardware_command).is_some();
-            // A zero-capacity handoff cannot deliver work after the client was told it timed out.
-            let (offer, accepted) = mpsc::sync_channel(0);
+            // The UI must never wait for notify() to finish on the socket thread.
+            let (offer, accepted) = mpsc::channel();
             if jobs
                 .send(Job {
                     hardware: hardware.then_some(offer),
@@ -251,10 +251,13 @@ fn handle_connection(
                         }
                     }
                     Ok(Err(error)) => error,
-                    Err(mpsc::RecvTimeoutError::Timeout) => {
+                    Err(_) => {
+                        // Discard even a racing snapshot before answering the caller.
+                        // Wake the editor to release its busy flag if it already sent one.
+                        drop(accepted);
+                        notify();
                         no_frame_answer(value.as_ref(), &snapshot)
                     }
-                    Err(mpsc::RecvTimeoutError::Disconnected) => return,
                 }
             } else {
                 match answered.recv_timeout(timeout) {
@@ -274,6 +277,33 @@ fn handle_connection(
             }
         }
     });
+}
+
+fn rpc_error(value: &serde_json::Value, message: &str) -> String {
+    craft_jsonrpc::process(
+        value,
+        stencilcraft_mcp::rpc_limits(),
+        |_| Err(craft_jsonrpc::RpcError::new(-32000, message)),
+        |_| {},
+    )
+    .unwrap_or_else(|_| {
+        Some(craft_jsonrpc::error_response(
+            serde_json::Value::Null,
+            craft_jsonrpc::RpcError::new(-32600, "Invalid Request"),
+        ))
+    })
+    .map(|reply| reply.to_string())
+    .unwrap_or_default()
+}
+
+pub(super) fn hardware_busy(line: &str) -> String {
+    let message = "A cutter job is in progress.";
+    if let Ok(value) = serde_json::from_str::<serde_json::Value>(line)
+        && value.get("jsonrpc").is_some()
+    {
+        return rpc_error(&value, message);
+    }
+    super::control_document_error(line, message)
 }
 
 /// The answer to a request the UI thread did not pick up in time: `app.screenshot`
@@ -297,20 +327,7 @@ fn no_frame_answer(request: Option<&serde_json::Value>, snapshot: &Mutex<Documen
         && (value.is_array() || value.get("jsonrpc").is_some())
         && screenshot.is_none()
     {
-        return craft_jsonrpc::process(
-            value,
-            stencilcraft_mcp::rpc_limits(),
-            |_| Err(craft_jsonrpc::RpcError::new(-32000, NO_FRAMES_ERROR)),
-            |_| {},
-        )
-        .unwrap_or_else(|_| {
-            Some(craft_jsonrpc::error_response(
-                serde_json::Value::Null,
-                craft_jsonrpc::RpcError::new(-32600, "Invalid Request"),
-            ))
-        })
-        .map(|reply| reply.to_string())
-        .unwrap_or_default();
+        return rpc_error(value, NO_FRAMES_ERROR);
     }
     let id = request
         .and_then(|v| v.get("id"))
@@ -394,6 +411,32 @@ mod tests {
     }
 
     #[test]
+    fn editor_reserves_the_cutter_until_the_connection_finishes() {
+        let (notice, queued) = mpsc::channel();
+        let jobs = serve(0, move || {
+            let _ = notice.send(());
+        })
+        .unwrap();
+        let port = jobs.port();
+        let mut app = crate::StencilApp::new(None);
+        app.control_jobs = Some(jobs);
+        app.send.model = "cameo-5";
+        app.mat = stencilcraft_machine::Mat::Cameo12x24;
+        app.engine.doc = crate::machine_menu::test_cut_document((304.8, 304.8)).unwrap();
+        let request =
+            serde_json::json!({"id":42,"method":"command.execute","params":app.cut_command(false)});
+        let client = std::thread::spawn(move || ask(port, &request.to_string()));
+        queued.recv_timeout(Duration::from_secs(5)).unwrap();
+        let ctx = crate::egui::Context::default();
+        app.drain_control_requests(&ctx);
+        assert!(app.send.busy);
+        let reply: serde_json::Value = serde_json::from_str(&client.join().unwrap()).unwrap();
+        assert_eq!(reply["result"]["Hardware"]["sent"], false, "{reply}");
+        app.drain_control_requests(&ctx);
+        assert!(!app.send.busy);
+    }
+
+    #[test]
     fn mcp_cut_uses_the_worker_and_is_rejected_inside_an_editor_batch() {
         let mut app = crate::StencilApp::new(None);
         app.send.model = "cameo-5";
@@ -425,6 +468,18 @@ mod tests {
             "{reply}"
         );
         assert_eq!(result[1]["result"], serde_json::json!({}));
+    }
+
+    #[test]
+    fn busy_cutter_rejects_calls_but_keeps_notifications_silent() {
+        let mut request = serde_json::json!({"jsonrpc":"2.0", "method":"tools/call",
+            "params":{"name":"command_execute","arguments":{"command":"hardware.cut"}}});
+        assert!(hardware_busy(&request.to_string()).is_empty());
+        request["id"] = serde_json::json!(87);
+        let reply: serde_json::Value =
+            serde_json::from_str(&hardware_busy(&request.to_string())).unwrap();
+        assert_eq!(reply["id"], 87);
+        assert!(reply["error"]["message"].is_string());
     }
 
     #[test]

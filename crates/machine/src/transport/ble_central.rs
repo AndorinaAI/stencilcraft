@@ -14,7 +14,7 @@ use btleplug::platform::{Adapter, Manager, Peripheral};
 use futures_util::{FutureExt, StreamExt, stream::BoxStream};
 use std::{
     collections::{HashSet, VecDeque},
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, OnceLock},
     time::{Duration, Instant},
 };
 
@@ -32,10 +32,16 @@ fn error(context: &str, err: impl std::fmt::Display) -> MachineError {
     MachineError::Transport(format!("Bluetooth LE {context}: {err}"))
 }
 
-/// The process's one link to the system Bluetooth stack. `btleplug` starts a thread and
-/// a CoreBluetooth manager for every adapter it hands out and never stops them, so the
-/// adapter is made once and kept. Its events arrive on tasks of the runtime, which has
-/// a worker thread of its own to keep them moving between our calls.
+fn adapter_error(err: btleplug::Error) -> MachineError {
+    if matches!(err, btleplug::Error::PermissionDenied) {
+        return MachineError::Transport(
+            "Bluetooth access denied. Allow this app to use Bluetooth in system privacy settings and try again.".into(),
+        );
+    }
+    error("adapter", err)
+}
+
+/// Share an adapter across discovery and active connections.
 struct Central {
     runtime: tokio::runtime::Runtime,
     adapter: Adapter,
@@ -85,14 +91,24 @@ fn unusable() -> MachineError {
     MachineError::Transport("Bluetooth LE state is unusable".into())
 }
 
-static CENTRAL: Mutex<Option<Arc<Central>>> = Mutex::new(None);
+static CENTRAL: OnceLock<Arc<Central>> = OnceLock::new();
+static INITIALIZING: Mutex<()> = Mutex::new(());
 
 /// The shared central, made on first use. A failure (Bluetooth not allowed yet, no
 /// adapter) is not kept, so the next call tries again.
 fn central() -> Result<Arc<Central>, MachineError> {
     super::ensure_blocking_context()?;
-    let mut slot = CENTRAL.lock().map_err(|_| unusable())?;
-    if let Some(central) = slot.as_ref() {
+    if let Some(central) = CENTRAL.get() {
+        return Ok(Arc::clone(central));
+    }
+    let _initializing = INITIALIZING.try_lock().map_err(|err| match err {
+        std::sync::TryLockError::WouldBlock => MachineError::Transport(
+            "Bluetooth initialization is in progress. Try again shortly.".into(),
+        ),
+        std::sync::TryLockError::Poisoned(_) => unusable(),
+    })?;
+    // Another caller may have finished between the first check and the lock.
+    if let Some(central) = CENTRAL.get() {
         return Ok(Arc::clone(central));
     }
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -101,12 +117,15 @@ fn central() -> Result<Arc<Central>, MachineError> {
         .build()
         .map_err(|e| error("runtime", e))?;
     let adapter = runtime.block_on(async {
-        Manager::new()
-            .await
-            .map_err(|e| error("manager", e))?
-            .adapters()
-            .await
-            .map_err(|e| error("adapter", e))?
+        // CoreBluetooth may wait for the first state event before returning an adapter.
+        tokio::time::timeout(ADAPTER_WAIT, async {
+            Manager::new().await?.adapters().await
+        })
+        .await
+        .map_err(|_| MachineError::Transport(
+            "Bluetooth initialization timed out. Check Bluetooth and app permissions, then try again.".into(),
+        ))?
+        .map_err(adapter_error)?
             .into_iter()
             .next()
             .ok_or_else(|| MachineError::Transport("No Bluetooth adapter found".into()))
@@ -117,8 +136,7 @@ fn central() -> Result<Arc<Central>, MachineError> {
         scan: Mutex::new(()),
         open: Mutex::new(HashSet::new()),
     });
-    *slot = Some(Arc::clone(&central));
-    Ok(central)
+    Ok(Arc::clone(CENTRAL.get_or_init(|| central)))
 }
 
 /// Wait for the adapter to be powered on.
@@ -290,6 +308,7 @@ pub struct BleTransport {
     peripheral: Peripheral,
     writer: Characteristic,
     notifications: BoxStream<'static, Vec<u8>>,
+    reply: super::ble_reply::Reply,
     pending: VecDeque<u8>,
     name: String,
 }
@@ -328,6 +347,7 @@ impl BleTransport {
             peripheral,
             writer,
             notifications,
+            reply: Default::default(),
             pending: VecDeque::new(),
             name: format!("Bluetooth LE {id}"),
         })
@@ -354,12 +374,16 @@ impl Drop for BleTransport {
 }
 
 impl Transport for BleTransport {
+    fn status_pending(&self) -> bool {
+        self.reply.status_pending()
+    }
+
     fn write(&mut self, data: &[u8]) -> Result<usize, MachineError> {
         super::ensure_blocking_context()?;
-        // Commands are answered one at a time: anything still unread is the late answer
-        // to an earlier one, and would be taken for the answer to this one.
+        self.reply.start(data)?;
+        let notifications = &mut self.notifications;
         self.pending.clear();
-        while self.notifications.next().now_or_never().flatten().is_some() {}
+        while notifications.next().now_or_never().flatten().is_some() {}
         for chunk in data.chunks(PACKET) {
             self.central
                 .runtime
@@ -386,10 +410,11 @@ impl Transport for BleTransport {
     fn read_timeout(&mut self, buf: &mut [u8], timeout: Duration) -> Result<usize, MachineError> {
         super::ensure_blocking_context()?;
         if self.pending.is_empty() && !buf.is_empty() {
+            let notifications = &mut self.notifications;
             let next = self
                 .central
                 .runtime
-                .block_on(async { tokio::time::timeout(timeout, self.notifications.next()).await });
+                .block_on(async { tokio::time::timeout(timeout, notifications.next()).await });
             match next {
                 Ok(Some(bytes)) if bytes.len() <= MAX_REPLY => self.pending.extend(bytes),
                 Ok(Some(_)) => {
@@ -402,18 +427,16 @@ impl Transport for BleTransport {
                         "Bluetooth LE notification stream closed".into(),
                     ));
                 }
-                #[cfg(target_os = "windows")]
                 Err(_) => {
-                    return Err(MachineError::Transport(
-                        "Bluetooth LE cutter reply timed out; check the cutter before retrying."
-                            .into(),
-                    ));
+                    self.reply.received(0)?;
+                    return Ok(0);
                 }
-                #[cfg(not(target_os = "windows"))]
-                Err(_) => return Ok(0),
             }
         }
         let n = buf.len().min(self.pending.len());
+        if !buf.is_empty() {
+            self.reply.received(n)?;
+        }
         for byte in buf.iter_mut().take(n) {
             if let Some(value) = self.pending.pop_front() {
                 *byte = value;
@@ -431,13 +454,30 @@ mod tests {
     use super::cutter_model;
 
     #[test]
+    fn denied_adapter_access_suggests_a_remedy() {
+        let message = super::adapter_error(btleplug::Error::PermissionDenied).to_string();
+        assert!(message.contains("privacy settings"));
+        assert!(
+            !super::adapter_error(btleplug::Error::DeviceNotFound)
+                .to_string()
+                .contains("privacy settings")
+        );
+    }
+
+    #[test]
     fn only_bluetooth_capable_cutters_are_offered() {
         // An advertised name carries more than the model, and the longest match wins.
         assert_eq!(
             cutter_model("CAMEO 5 PLUS-1A2B").as_deref(),
             Some("cameo-5-plus")
         );
-        // The first Portrait has no radio; an unrelated device is not a cutter.
+        // A recognized model without confirmed Bluetooth must be filtered after lookup.
+        assert!(
+            super::DeviceRegistry::builtin()
+                .by_firmware("PORTRAIT2")
+                .is_some()
+        );
+        assert_eq!(cutter_model("PORTRAIT2"), None);
         assert_eq!(cutter_model("Portrait"), None);
         assert_eq!(cutter_model("Kitchen speaker"), None);
     }
