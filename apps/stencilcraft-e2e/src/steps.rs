@@ -149,8 +149,6 @@ impl World {
         match step {
             "I click inside the image" => {
                 let at = inside(image(&state)?)?;
-                // A click is one request: a press and release on consecutive frames, as a real one is.
-                // (Down and up in separate requests, 100 ms apart, is not read as a click.)
                 session.input(json!([{"t": "click", "x": at.0, "y": at.1}]))
             }
             "the image is picked" => {
@@ -251,6 +249,25 @@ impl World {
                     return Err(format!("`{s}` needs two numbers"));
                 };
                 drag(session, inside(image(&state)?)?, (*dx, *dy))
+            }
+            s if s.starts_with("I drag the rotate knob by ") => {
+                let by = numbers(&s["I drag the rotate knob by ".len()..]);
+                let [dx, dy] = by.as_slice() else {
+                    return Err(format!("`{s}` needs two numbers"));
+                };
+                let knob = session.call(
+                    "ui.find",
+                    json!({"name": "Rotate", "role": "Button", "within": "Image box"}),
+                )?;
+                drag(session, centre(&knob)?, (*dx, *dy))
+            }
+            "the image is turned" => {
+                let turned = image(&state)?["rotation_deg"].as_f64().unwrap_or(0.0);
+                if turned.abs() > 1.0 {
+                    Ok(())
+                } else {
+                    Err(format!("the image turned {turned} degrees"))
+                }
             }
             other => Err(format!("no step matches `{other}`")),
         }

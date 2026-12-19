@@ -1,7 +1,7 @@
 //! The `--control` methods an end-to-end run needs to drive the real window like a user.
 //!
 //! `ui.input` queues pointer and key events that reach egui through [`StencilApp::feed_synthetic_event`]
-//! one per frame, so the canvas, the selection box and every widget do their own hit-testing. `ui.state`
+//! in gesture order, so the canvas, the selection box and every widget do their own hit-testing. `ui.state`
 //! reports what is on screen in window points, so a test aims at a handle it was told about rather
 //! than at a guess. See `docs/adr/0004-weston-end-to-end-gate.md`.
 
@@ -13,12 +13,19 @@ use crate::StencilApp;
 /// The most events one `ui.input` request may queue.
 const MAX_EVENTS: usize = 512;
 
-/// The most events that may wait for egui at once across requests: the app removes one per frame,
+/// The most events that may wait for egui at once across requests: the app removes at least one per frame,
 /// so a client that sends faster than it draws must be refused rather than grow the queue.
 const MAX_PENDING: usize = 4096;
 
 /// Frames drawn after the last queued event reached egui.
 const SETTLE_FRAMES: u8 = 4;
+
+/// Only the release of an explicit click has a synthetic interval. A
+/// client's separate down, motion and up events keep the window clock.
+pub enum QueuedInput {
+    Event(egui::Event),
+    ClickRelease(egui::Event),
+}
 
 fn reply(id: &Value, result: Result<Value, String>) -> String {
     match result {
@@ -95,13 +102,13 @@ impl StencilApp {
                 "move" | "click" => {
                     let at = egui::pos2(number(event, "x")?, number(event, "y")?);
                     pos = Some(at);
-                    queued.push(egui::Event::PointerMoved(at));
+                    queued.push(QueuedInput::Event(egui::Event::PointerMoved(at)));
                     if kind == "click" {
-                        queued.push(button(pos, true)?);
-                        queued.push(button(pos, false)?);
+                        queued.push(QueuedInput::Event(button(pos, true)?));
+                        queued.push(QueuedInput::ClickRelease(button(pos, false)?));
                     }
                 }
-                "down" | "up" => queued.push(button(pos, kind == "down")?),
+                "down" | "up" => queued.push(QueuedInput::Event(button(pos, kind == "down")?)),
                 "key" => {
                     let name = event
                         .get("key")
@@ -116,13 +123,13 @@ impl StencilApp {
                         ..Default::default()
                     };
                     for pressed in [true, false] {
-                        queued.push(egui::Event::Key {
+                        queued.push(QueuedInput::Event(egui::Event::Key {
                             key,
                             physical_key: Some(key),
                             pressed,
                             repeat: false,
                             modifiers,
-                        });
+                        }));
                     }
                 }
                 other => return Err(format!("unknown event type `{other}`")),
@@ -139,14 +146,22 @@ impl StencilApp {
         Ok(json!({"queued": count}))
     }
 
-    /// One queued event into egui's input for this frame.
+    /// Feed one queued event into egui for this frame.
     pub(crate) fn feed_synthetic_event(
         &mut self,
         ctx: &egui::Context,
         raw_input: &mut egui::RawInput,
     ) {
         if let Some(event) = self.synthetic_events.pop_front() {
-            raw_input.events.push(event);
+            raw_input.events.push(match event {
+                QueuedInput::Event(event) => event,
+                QueuedInput::ClickRelease(event) => {
+                    // Use egui's predicted frame interval after the press.
+                    // Drawing a frame in software can outlast the click timeout.
+                    raw_input.time = None;
+                    event
+                }
+            });
             self.synthetic_settle = SETTLE_FRAMES;
             craft_ui::runtime::frame::request_repaint(ctx);
         } else if self.synthetic_settle > 0 {
@@ -179,17 +194,14 @@ impl StencilApp {
             .images
             .iter()
             .map(|image| {
-                let (x, y) = (image.x_mm, image.y_mm);
-                let (w, h) = (image.width_mm, image.height_mm);
-                let corners = [(x, y), (x + w, y), (x + w, y + h), (x, y + h)]
-                    .map(|(x, y)| corner(craft_behavior::kurbo::Point::new(x, y)));
                 json!({
                     "id": image.id,
                     "x_mm": image.x_mm,
                     "y_mm": image.y_mm,
                     "width_mm": image.width_mm,
                     "height_mm": image.height_mm,
-                    "corners": corners,
+                    "rotation_deg": image.rotation_deg,
+                    "corners": image.corners().map(corner),
                 })
             })
             .collect();
@@ -212,6 +224,38 @@ fn is_notification(value: &Value) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_slow_renderer_does_not_turn_a_synthetic_click_into_a_long_press() {
+        let mut app = StencilApp::new(None);
+        let ctx = egui::Context::default();
+        app.queue_input(Some(&json!([
+            {"t":"click","x":10,"y":12},
+            {"t":"down"}, {"t":"move","x":25,"y":27}, {"t":"up"}
+        ])))
+        .unwrap();
+        let mut window_time = 0.0;
+        let mut feed = || {
+            window_time += 2.0;
+            let mut input = egui::RawInput {
+                time: Some(window_time),
+                ..Default::default()
+            };
+            app.feed_synthetic_event(&ctx, &mut input);
+            let mut result = (false, false);
+            let mut output = ctx.run_ui(input, |ui| {
+                result = ui.input(|i| (i.pointer.primary_clicked(), i.pointer.primary_down()));
+            });
+            output.textures_delta.clear();
+            result
+        };
+        feed(); // hover
+        assert!(feed().1, "the click presses first");
+        assert!(feed().0, "the next frame releases as a click");
+        assert!(feed().1, "the drag starts with a separate press");
+        assert!(feed().1, "the button stays down during motion");
+        assert_eq!(feed(), (false, false), "a drag ends without a click");
+    }
 
     #[test]
     fn a_point_past_f32_is_refused() {

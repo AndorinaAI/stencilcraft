@@ -36,7 +36,9 @@ through its queue, its token — is a separate change with its own risk, not a p
 2. **The app is driven through `--control`, with `ui.input` and `ui.state` added in `e2e_bridge.rs`
    and `ui.find` taken from `craft-automation`:**
    - `ui.input` queues pointer and key events (`move`, `down`, `up`, `click`, `key`) in window points.
-     They reach egui one per frame from `raw_input_hook`, so every widget and the canvas do their own
+     Events reach egui one per frame through `raw_input_hook`. The release of an explicit
+     click uses egui’s predicted frame interval so slow rendering cannot turn it into a long
+     press. Separate down, move and up events retain the window clock. Widgets do their own
      hit-testing, exactly as for a real pointer. After the last event the window keeps drawing a few
      frames, because egui hands a widget's click and drag results back a frame late and an idle
      window draws nothing.
@@ -73,12 +75,9 @@ through its queue, its token — is a separate change with its own risk, not a p
 
 ## Consequences
 
-- The first scenarios, run against the placed-image box, found a defect no
-  kittest scenario could: dragging a corner handle scaled the image freely, not in proportion,
-  because the app read the part under the pointer (`hovered`), empty once the pointer leaves the
-  handle, and not the part held through the drag (`held`). That scenario and its fix ship with the
-  image box, in the branch that adds it. The shapes' selection box on `main` reads its part
-  the same way (`hovered.or(picked)`); whether it shares the defect is not checked here.
+- The placed-image scenarios caught a corner handle losing its proportional constraint
+  as the pointer moved. The image box now tracks the handle held throughout the drag.
+  The same scenarios check moving, rotating and undoing a resize in the real window.
 - Writing the first scenarios showed what a driver for egui must do: hover before a press, send a
   press and its release on consecutive frames, wait for the view to stop moving after start-up, keep
   drawing after the last event. `session.rs` and `e2e_bridge.rs` carry those rules.

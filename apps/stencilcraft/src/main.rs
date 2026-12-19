@@ -2074,8 +2074,8 @@ pub struct StencilApp {
     /// Queued control requests, handled on the UI thread against `engine`.
     pub control_jobs: Option<control::Jobs>,
     control_hardware: Option<std::sync::mpsc::Receiver<()>>,
-    /// Events a `ui.input` request queued, fed to egui one per frame (see `e2e_bridge`).
-    pub synthetic_events: std::collections::VecDeque<egui::Event>,
+    /// Events a `ui.input` request queued, fed to egui in gesture order (see `e2e_bridge`).
+    pub synthetic_events: std::collections::VecDeque<e2e_bridge::QueuedInput>,
     pub synthetic_pos: Option<egui::Pos2>,
     /// Frames still to draw after the last queued event, so egui's one-frame-late widget results land.
     pub synthetic_settle: u8,
@@ -7664,7 +7664,10 @@ impl StencilApp {
                         self.image_box_preview = None;
                     }
                     if self.image_box_preview.is_none() {
-                        self.box_part = r.hovered.or(r.picked);
+                        // The part held through a drag first: `hovered` is where a press would land
+                        // and is empty once the pointer leaves the handle, which would drop the
+                        // corners' proportional rule a frame into the drag.
+                        self.box_part = r.held.or(r.hovered).or(r.picked);
                     }
                     if let Some(corners) = self.image_box_preview
                         && let Some((_, texture)) = self.image_textures.get(&id)
