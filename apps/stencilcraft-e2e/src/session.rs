@@ -329,31 +329,36 @@ mod tests {
     }
 
     #[cfg(unix)]
-    fn fake_app(name: &str, version: &str) -> PathBuf {
+    fn probe_fake_app(name: &str, version: &str) -> Result<(), Unavailable> {
         use std::os::unix::fs::PermissionsExt;
-        let dir = std::env::temp_dir().join(format!("{name}-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        // A concurrent fork can inherit the other script's open writer until
+        // exec, making that script fail to launch with ETXTBSY on Linux.
+        static PROBE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _guard = PROBE.lock().unwrap();
+        let dir = std::env::temp_dir().join(format!("{name}-{}-probe", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
         let bin = dir.join("app");
         std::fs::write(&bin, format!("#!/bin/sh\necho '{version}'\n")).unwrap();
         std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
-        bin
+        let result = refuse_nightly(&bin);
+        std::fs::remove_dir_all(&dir).unwrap();
+        result
     }
 
     #[test]
     #[cfg(unix)]
     fn a_nightly_binary_is_refused_before_launch() {
-        let nightly = fake_app("e2e-nightly", "StencilCraft 0.1.0 (nightly-v1)");
-        let Err(Unavailable::Failed(message)) = refuse_nightly(&nightly) else {
+        let nightly = probe_fake_app("e2e-nightly", "StencilCraft 0.1.0 (nightly-v1)");
+        let Err(Unavailable::Failed(message)) = nightly else {
             panic!("a nightly build must be refused");
         };
-        assert!(message.contains("nightly"), "{message}");
+        assert!(message.contains("is a nightly build"), "{message}");
     }
 
     #[test]
     #[cfg(unix)]
     fn a_stable_binary_is_not_refused() {
-        let stable = fake_app("e2e-stable", "StencilCraft 0.1.0");
-        assert!(refuse_nightly(&stable).is_ok());
+        probe_fake_app("e2e-stable", "StencilCraft 0.1.0").expect("stable version probe");
         assert!(!is_nightly_version_line("StencilCraft 0.1.0"));
     }
 
