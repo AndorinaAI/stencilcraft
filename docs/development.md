@@ -176,7 +176,7 @@ into `x, y`). `flow` may also be `{"kind": "on-path", "path": <a path, as a shap
 ## Exports
 
 - **SVG**: one `<g>` per layer, `data-kind` records cut/engrave, viewBox in millimetres.
-- **DXF**: ASCII R14 subset, `LWPOLYLINE` entities in modelspace, `$INSUNITS` = mm.
+- **DXF**: ASCII R2000 subset, `LWPOLYLINE` entities in modelspace, `$INSUNITS` = mm.
 - **G-code**: `G21`/`G90` modality, one subpath at a time (`G0` travel, `G1` cut with a
   configured feed rate and power). Machine profiles with the same output shape come later.
 

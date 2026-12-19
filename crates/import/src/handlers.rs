@@ -229,3 +229,6 @@ mod tests {
         assert!(craft_file_import::write::writer_format_for_extension("eps").is_none());
     }
 }
+
+#[cfg(test)]
+mod dxf_tests;

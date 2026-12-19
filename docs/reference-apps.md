@@ -338,7 +338,7 @@ Sources: [Cricut, *How to Print Then Cut*](https://help.cricut.com/hc/en-us/arti
 | Native `.studio`/`.studio3` | SS | The vendor's own formats: Basic saves `.studio3`, `.studio` and GSP and opens those plus GSD | partial: File › Open reads `.studio` and `.studio3` (every outline, the page size) upright, as a new unsaved document; no writer yet (decoded from scratch, see docs/observations), GSD or GSP | reimagine: import needs a public spec or a clean-room study of files users own (owner decision); until then users export DXF | 2026-11-02, SS 5.0.539: Basic's save types: Studio V3 (.studio3), V2 (.studio), GSP; GSD open options: as-is, convert white lines to black, join lines into polylines |
 | SVG export | SS (Business) | Save as SVG | have | replicate | 2026-11-02, SS 5.0.539: Basic has no SVG export (and no DXF, PDF or PNG) |
 | PDF/PNG/JPG export | SS (Business) | Save as PDF or image | partial: File › Export › PDF…, PNG…, JPEG… (and CLI/MCP); PNG and JPEG render fills and placed images; PDF has the lines only (placed images: craft-libs #3655; fills to do) | replicate (PDF first) | 2026-11-02, SS 5.0.539: not present in Basic |
-| DXF export | — | StencilCraft's own | have (R14, flattened) | — | — |
+| DXF export | — | craft-file-import | have (R2000, flattened) | — | — |
 | G-code export | — | StencilCraft's own | have | — | — |
 | Plugins for external design tools | SS (Silhouette Connect) | Send straight from Illustrator/CorelDRAW to the cutter | have (reimagined): `stencilcraft-cli cut` and the MCP server take SVG, PDF, DXF and AI/EPS from any design tool and send them to the cutter; no plug-in inside proprietary apps, by design | reimagine: CLI/MCP and SVG/PDF interchange; never tie the core to proprietary software | pending |
 | Cloud-only save | DS | Projects saved to the vendor cloud | out of scope | won't do: account system; we save open, local files | docs only (sign-in required) |
@@ -384,8 +384,8 @@ Owner goal: support every format the source apps support.
 | `.studio` (Studio V2) | SS Basic+ | open, save (observed 5.0.539) | partial: lossy reader (all outlines incl. text and compound paths, page size); no writer | reimagine: bounded import of unprotected documents; writing remains open |
 | GSP | SS Basic+ | save (observed 5.0.539) | missing: layout mapped (header, XOR 0xA9 body, GP-GL program with binary BE/BD draws, see docs/observations/silhouette-studio.md); the vertical half of the binary step is not decoded yet | reimagine: needs a public spec or a clean-room study of files users own (owner decision); until then users export DXF/SVG |
 | GSD (older Graphtec Studio) | SS Basic+ | open (observed 5.0.539) | missing | reimagine: needs a public spec or a clean-room study of files users own (owner decision); until then users export DXF/SVG |
-| DXF | SS Basic+ | open (observed 5.0.539) | partial: import supported entities; R14 flattened export | replicate |
-| DXF | DS desktop | upload (not on iOS/Android) | partial: import supported entities; R14 flattened export | replicate |
+| DXF | SS Basic+ | open (observed 5.0.539) | partial: import supported entities; R2000 flattened export | replicate |
+| DXF | DS desktop | upload (not on iOS/Android) | partial: import supported entities; R2000 flattened export | replicate |
 | SVG | SS Designer+ | open | import partial (subset) | replicate |
 | SVG | SS Business | export | have | replicate |
 | SVG | DS | upload | import partial (subset) | replicate |

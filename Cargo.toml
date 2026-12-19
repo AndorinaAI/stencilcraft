@@ -67,7 +67,6 @@ stencilcraft-kerf = { path = "crates/kerf" }
 stencilcraft-tiling = { path = "crates/tiling" }
 stencilcraft-layout = { path = "crates/layout" }
 stencilcraft-svg = { path = "crates/svg" }
-stencilcraft-dxf = { path = "crates/dxf" }
 stencilcraft-raster = { path = "crates/raster" }
 stencilcraft-import = { path = "crates/import" }
 stencilcraft-pdf = { path = "crates/pdf" }

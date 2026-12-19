@@ -6595,7 +6595,6 @@ dependencies = [
  "serde",
  "serde_json",
  "stencilcraft-doc",
- "stencilcraft-dxf",
  "stencilcraft-engine",
  "stencilcraft-gcode",
  "stencilcraft-generate",
@@ -6629,7 +6628,6 @@ dependencies = [
  "kurbo",
  "serde_json",
  "stencilcraft-doc",
- "stencilcraft-dxf",
  "stencilcraft-engine",
  "stencilcraft-gcode",
  "stencilcraft-geom",
@@ -6661,17 +6659,6 @@ dependencies = [
  "kurbo",
  "serde",
  "serde_json",
-]
-
-[[package]]
-name = "stencilcraft-dxf"
-version = "0.1.0"
-dependencies = [
- "craft-dxf",
- "kurbo",
- "stencilcraft-doc",
- "stencilcraft-geom",
- "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -6742,11 +6729,11 @@ dependencies = [
 name = "stencilcraft-import"
 version = "0.1.0"
 dependencies = [
+ "craft-dxf",
  "craft-file-import",
  "craft-raster-codecs",
  "kurbo",
  "stencilcraft-doc",
- "stencilcraft-dxf",
  "stencilcraft-geom",
  "stencilcraft-pdf",
  "stencilcraft-raster",
@@ -6808,7 +6795,6 @@ dependencies = [
  "craft-raster-codecs",
  "serde_json",
  "stencilcraft-doc",
- "stencilcraft-dxf",
  "stencilcraft-engine",
  "stencilcraft-gcode",
  "stencilcraft-geom",
