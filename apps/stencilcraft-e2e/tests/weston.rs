@@ -1,6 +1,6 @@
 //! Runs the `@weston` scenarios of `apps/stencilcraft/specs/weston` on a headless Weston.
-//! Not a libtest harness: `cargo xtask e2e` sets `E2E_WESTON=1` (and `E2E_REQUIRE=1`, so a machine
-//! without Weston fails the gate instead of passing it). Otherwise this exits 0 and says it skipped.
+//! `cargo xtask e2e` sets `E2E_WESTON=1` (and `E2E_REQUIRE=1`, so a machine
+//! without Weston fails the gate instead of passing it). Ordinary test runs check the scenario inventory.
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -13,11 +13,8 @@ fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
-fn main() -> ExitCode {
-    if std::env::var_os("E2E_WESTON").is_none() {
-        println!("weston e2e: skipped (run `cargo xtask e2e`)");
-        return ExitCode::SUCCESS;
-    }
+#[test]
+fn weston_scenarios() -> ExitCode {
     let require = std::env::var_os("E2E_REQUIRE").is_some();
     let root = root();
     let features = match gherkin::load_dir(&root.join("apps/stencilcraft/specs/weston")) {
@@ -27,6 +24,17 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    if std::env::var_os("E2E_WESTON").is_none() {
+        assert!(
+            features
+                .iter()
+                .flat_map(|f| &f.scenarios)
+                .any(|s| s.tags.iter().any(|t| t == "weston")),
+            "no @weston scenarios found"
+        );
+        println!("Weston scenarios loaded. Run cargo xtask e2e to drive the window.");
+        return ExitCode::SUCCESS;
+    }
     let bin = std::env::var_os("STENCILCRAFT_BIN")
         .map(PathBuf::from)
         .unwrap_or_else(|| {

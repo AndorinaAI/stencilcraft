@@ -148,12 +148,12 @@ impl StencilApp {
         if let Some(event) = self.synthetic_events.pop_front() {
             raw_input.events.push(event);
             self.synthetic_settle = SETTLE_FRAMES;
-            ctx.request_repaint();
+            craft_ui::runtime::frame::request_repaint(ctx);
         } else if self.synthetic_settle > 0 {
             // egui hands a widget's click and drag results back a frame late and an idle window draws
             // nothing: keep drawing a few frames so the last event's effect is on screen and in `ui.state`.
             self.synthetic_settle -= 1;
-            ctx.request_repaint();
+            craft_ui::runtime::frame::request_repaint(ctx);
         }
     }
 
