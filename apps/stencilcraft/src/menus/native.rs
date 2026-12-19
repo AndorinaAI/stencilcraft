@@ -1,7 +1,7 @@
 //! The shared Craft menu model and native macOS driver, backed by the same actions as the
 //! in-window bar. AppKit key equivalents return through the framework's window input filter.
 
-use craft_keymap::{Chord, CommandRef, Key, Mods, Platform};
+use craft_keymap::CommandRef;
 use craft_menu::{
     Gate, Item, ItemRole, Layout, LayoutOptions, Menu, MenuBar, MenuRole, NativeMenu, Node, mac,
     mac_layout,
@@ -43,7 +43,7 @@ impl State {
             let Some((_, action)) = actions.iter().find(|(key, _)| key == &command) else {
                 continue;
             };
-            if (ctx.text_edit_focused() || app.text_session.is_some())
+            if (crate::framework::editing_text(ctx) || app.text_session.is_some())
                 && text_edit(*action, ctx, input)
             {
                 continue;
@@ -74,7 +74,7 @@ impl State {
 }
 
 fn text_active(app: &StencilApp, ctx: &egui::Context) -> bool {
-    ctx.text_edit_focused() || app.text_session.is_some()
+    crate::framework::editing_text(ctx) || app.text_session.is_some()
 }
 
 fn gate(app: &StencilApp, ctx: &egui::Context) -> Gate {
@@ -84,6 +84,7 @@ fn gate(app: &StencilApp, ctx: &egui::Context) -> Gate {
                 || app.tabs.pending_close.is_some()
                 || app.spelling.is_some()
                 || app.confirm_restore_defaults
+                || app.import_error.is_some()
                 || app.print_preview.is_some(),
         )
         .text_editing(text_active(app, ctx))
@@ -117,7 +118,7 @@ fn text_edit(action: A, ctx: &egui::Context, input: &mut egui::RawInput) -> bool
         }
         A::Undo => (Key::Z, Modifiers::COMMAND),
         A::Redo => (Key::Z, Modifiers::COMMAND | Modifiers::SHIFT),
-        A::SelectAll if ctx.text_edit_focused() => (Key::A, Modifiers::COMMAND),
+        A::SelectAll if crate::framework::editing_text(ctx) => (Key::A, Modifiers::COMMAND),
         A::Delete => (Key::Delete, Modifiers::NONE),
         _ => return false,
     };
@@ -208,13 +209,8 @@ fn nodes(
                 actions.push((command.clone(), action));
             }
             let mut item = Item::new(command, label(row)).enabled(enabled);
-            if let Some(shortcut) = &row.shortcut
-                && let Some(key) = Key::from_egui(shortcut.logical_key)
-            {
-                item = item.shortcut(Chord::new(
-                    Mods::from_egui(&shortcut.modifiers, Platform::Mac),
-                    key,
-                ));
+            if let Some(shortcut) = row.shortcut {
+                item = item.shortcut(shortcut);
             }
             item = match row.mark {
                 Some(Mark::Check(on)) => item.check(on),

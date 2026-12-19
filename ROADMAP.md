@@ -12,13 +12,13 @@ edits shapes, previews kerf, saves/opens `.stencilcraft`.
 | Import (SVG) | working subset | paths + common basic shapes; groups/transforms/styles; physical units/viewBox; CSS selectors incl. :not/siblings; stroke-colour layers; clip paths; text/masks/filters warned; unsupported drawable elements fail closed |
 | Kerf compensation | working | polygon offsetting with miter join; convex shapes exact |
 | Tiling | working | sheet grid with overlap; geometry clipped per sheet, empty sheets skipped, 4096-sheet cap |
-| Exports | working | SVG, DXF R14, G-code: structure renders in browsers/plotter tools (SVG `<svg>` tag bug fixed) |
+| Exports | working | SVG, DXF R2000, G-code: structure renders in browsers/plotter tools (SVG `<svg>` tag bug fixed) |
 | Editing tools | working foundation | VectorCraft-backed ellipse, polygon, star, transforms, Pathfinder, alignment/distribution and journal-based undo/redo; StencilCraft retains its millimetre document metadata |
-| UI | working | Craft-suite desktop shell (`TitleBar`, `MenuBar`, `OptionsBar`, `ToolRail`, `Rulers`, `BezierOverlay`, `PenDraft`), canvas pan/zoom with Fit (F) and Center (C), layers & objects panel, click/box/lasso multi-select, Pathfinder, cached compensated kerf preview, persisted settings |
+| UI | working | Craft-suite desktop shell (`AppShell`, `TitleBar`, `MenuBar`, `OptionsBar`, `ToolRail`, `Rulers`, `BezierOverlay`, `PenDraft`), canvas pan/zoom with Fit (F) and Center (C), layers & objects panel, click/box/lasso multi-select, Pathfinder, cached compensated kerf preview, persisted settings |
 | Agent surface | working | CLI `run`/MCP tools and legacy JSON-lines control; desktop `--control` drives the visible document; shared bounded JSON-RPC and MCP session envelopes |
 | Machine control | preliminary | 32-model catalog (Silhouette/Graphtec, Graphtec CE, generic GP-GL/HP-GL/DMPL), limit-checked encoders, `nusb` USB, Bluetooth LE on Linux (BlueZ) and macOS (CoreBluetooth) and Linux Bluetooth Classic; Cameo 4 BLE firmware/status and blade-up movement verified on Linux, Cameo 5 BLE queries and a completed Test Cut verified on macOS, cut scale and origin wrong (#211) (docs/machine.md) |
 | Craft-libs & parity | integrated | `craft-ui`, `craft-theme`, `craft-window`, `craft-settings`, `craft-atomic` integrated across desktop app; design aligns with VectorCraft and laser/vinyl prep suites |
-| Platforms | preliminary | desktop native OK; wasm planned |
+| Platforms | preliminary | desktop native OK; WASM editor preview with browser file import and download |
 
 ## Milestones
 
@@ -102,10 +102,40 @@ Completed items should be marked here only when behavior is usable end-to-end.
 
 ## Progress log
 
+- 2026-12-18 — The shared AppShell places the editor bars, tool rail and workspace.
+  New Document uses the suite's category tabs and preset grid. Profiles, Send,
+  About and preview controls use shared layouts and widgets.
+
+- 2026-12-16 — Linux Make lists paired Bluetooth Classic cutters by name and
+  keeps manual address entry available. Verified discovery on a Cameo 4.
+
+- 2026-12-16 — M5: [browser cutter check](docs/machine-architecture.md#check-a-cutter-in-the-browser)
+  for USB interface access and Bluetooth LE firmware and readiness. Hardware validation is pending.
+- 2026-12-16 — M5: the browser cutter check reads firmware and readiness over
+  Bluetooth Classic through Web Serial. Verified on a Linux Cameo 4 with intermittent reconnects.
+- 2026-12-16 — M5: Web Bluetooth accepts names with a unit suffix and can filter
+  by cutter service. Chromium found a Cameo 4 on Linux but could not open its GATT service.
+- 2026-12-16 — M5: opt-in WebUSB claims an exact cutter profile and releases late claims after cancellation. Physical USB validation is pending.
+
+- 2026-12-09 — `--control` answers a new `ui.find` method: it names one control of the
+  real window by accessible name, role and ancestor, and returns its rect in window points,
+  whether it is enabled and focused, and its state fields. It is served by `craft-automation`
+  from the AccessKit tree the window keeps only while the control port is on; JSON-RPC
+  notifications and invalid requests get no reply.
+  Measured: `cargo xtask ci`.
+- 2026-12-09 — Production mats nest by outline: `production.mats` (and the job and print
+  sheet options) take `algorithm: voxel` and `voxel_mm`, packing with craft-nest's voxel
+  packer so concave pieces share gaps; pieces a mat cannot take go on to further mats. A
+  group it cannot place falls back to bounding boxes, and every mat reports the packer that
+  placed it. Two 200 mm L pieces that need two 12x12 mats by bounding box share one.
+  Measured: `cargo test -p stencilcraft-layout -p stencilcraft-engine`.
 - 2026-12-09 — New Document offers seven stamp blank sizes in millimetres under Stamps.
   Landscape and portrait use the existing orientation control. These presets size the
   artwork only. [Blank dimensions](https://silhouetteamerica.freshdesk.com/support/solutions/articles/35000209824-about-the-silhouette-mint-)
   Measured: `cargo xtask ci`.
+- 2026-12-08 — Desktop setup and Make use the built-in cutter and engraver catalog. Offline
+  output profiles expose their file formats. Cricut profiles offer model-specific standard
+  preparation mats with nominal and usable sizes. See [machine setup](docs/machine.md).
 - 2026-12-08 — Panels › Stroke edits path width in display units, with millimetres in native
   documents and automation. File › Export Artwork SVG writes visual paths at page size.
 - 2026-12-07 — A placed image can be turned from its knob again: a press on the knob counted as empty
@@ -147,11 +177,16 @@ Completed items should be marked here only when behavior is usable end-to-end.
   read as R, G, B (craft-libs#3745); the 2026-11-03 B, G, R reading came from a VM capture
   that swapped red and blue, and the colour sample is renamed to its real colours
   (`rect-1in-line-1b7cb8-fill-23a954`). Measured: `cargo xtask ci`.
-- 2026-12-04 — G-code is local again: the Grbl writer and reply parsers moved from
-  `craft-gcode` into `crates/gcode` (`writer`, `grbl`) next to the preview parser and the
-  per-operation export policy, so the dialect can be validated and developed in one crate.
-  `crates/machine` now encodes G-code through `stencilcraft-gcode`; the external
-  `craft-gcode` dependency and its out-of-repo patch are gone.
+- 2026-12-15 — Saved profiles: the `profile_limit` preference (default 1000) guards the
+  entry points only. Importing a file over it is refused whole, and extracting or creating
+  stops at it. Loading and saving never trim: a saved library above the limit (a hand-edited
+  settings file) keeps every entry and the status line warns. Import cost is linear in the file.
+  Profiles remain GUI-only, so the CLI and MCP have no profile limit to apply. The G-code
+  preview draws one line where paths coincide in space, so passes over the same contour are
+  one path; passes that differ in height or focus will need that value in the match.
+- 2026-12-04 — `crates/gcode` holds the per-operation export policy and the preview parser;
+  the Grbl writer and reply parsers stay in the shared `craft-gcode` (pinned rev), which
+  `crates/gcode` re-exports and `crates/machine` uses.
 - 2026-12-03 — Production operations: G-code export emits each operation's own power, feed
   and pass count in document order through a two-axis dispatch registry. Under ADR 0003
   policy 2A, tools without a G-code driver (Score, Draw, Punch, PrintThenCut) are skipped

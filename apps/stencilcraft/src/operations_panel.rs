@@ -12,6 +12,7 @@ use craft_ui::contract::{
     Bind, CollectionEvent, ColumnSpec, Entry, Props as _, Show as _, ShowCollection as _,
     ShowContainer as _, ToggleColumn, Trigger,
 };
+use craft_ui::layout_components::Row;
 use craft_ui::list::{List, ListRow, RowEvent, RowInk, ToggleCell, ToggleFace, ToggleState};
 use craft_ui::menu::{Menu, MenuItem};
 use craft_ui::primitives::IconSpec;
@@ -276,7 +277,7 @@ impl StencilApp {
         target: u64,
     ) {
         // Shift (or the platform copy key) adds without removing from the source.
-        let shift = ui.input(|i| i.modifiers.shift);
+        let shift = craft_ui::runtime::pointer::mods(ui.ctx()).shift;
         let copy = matches!(op, craft_behavior::DropOperation::Copy) || shift;
         let members: Vec<(u64, u64)> = match drag.grabbed {
             Some(grabbed) if shift => vec![grabbed],
@@ -372,9 +373,16 @@ impl StencilApp {
     /// then (`arrange_owns_bracket_keys`).
     fn move_selected_operation(&mut self, ui: &egui::Ui) {
         if let Some(OpKey::Op(id)) = self.op_selection.lead {
-            let up = ui.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::OpenBracket));
-            let down =
-                ui.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::CloseBracket));
+            let up = crate::framework::take_shortcut(
+                ui.ctx(),
+                craft_keymap::Mods::CTRL,
+                craft_keymap::Key::OpenBracket,
+            );
+            let down = crate::framework::take_shortcut(
+                ui.ctx(),
+                craft_keymap::Mods::CTRL,
+                craft_keymap::Key::CloseBracket,
+            );
             let Some(index) = self.operation_index(id) else {
                 return;
             };
@@ -417,24 +425,33 @@ impl StencilApp {
                 )
                 .is_some(),
             });
-            let strategy = op.effective_strategy();
-            let mut detail = if op.kind.process() == Some(stencilcraft_doc::Process::Laser) {
-                format!("Laser ({})", crate::operations::strategy_label(strategy))
-            } else {
-                crate::operations::emission_label(op.kind)
-            };
+            // Short enough for the dock: the kind shows in the icon (and here only when the
+            // operation was renamed away from it); power and speed are under the settings gear.
+            let mut parts = Vec::new();
             if let Some(n) = layers::pass_number(doc, index) {
-                detail = format!("Pass {n} · {detail}");
+                parts.push(format!("Pass {n}"));
             }
+            // An explicit Fill or Raster choice is not visible in the icon, so the row says it.
+            if op.settings.strategy.is_some()
+                && op.kind.process() == Some(stencilcraft_doc::Process::Laser)
+            {
+                parts.push(format!(
+                    "Laser ({})",
+                    crate::operations::strategy_label(op.effective_strategy())
+                ));
+            }
+            if !op.name.eq_ignore_ascii_case(op.kind_name()) {
+                parts.push(crate::operations::emission_label(op.kind));
+            }
+            let shapes = op.members.len();
+            parts.push(format!(
+                "{shapes} {}",
+                if shapes == 1 { "shape" } else { "shapes" }
+            ));
             let profile =
                 crate::operations::operation_profile(op, &self.prefs.profiles, &self.detached_ops);
-            detail = format!(
-                "{detail} · {} members · {}% @ {} mm/min · Profile {}",
-                op.members.len(),
-                op.settings.power,
-                op.settings.speed_mm_per_min,
-                profile.unwrap_or("none")
-            );
+            parts.push(format!("Profile {}", profile.unwrap_or("none")));
+            let detail = parts.join(" · ");
             // The colour the canvas paints this operation's shapes in.
             let swatch = self.operation_colour(op);
             visuals.push((
@@ -551,8 +568,12 @@ impl StencilApp {
             self.operation_context_menu(ui, index, &out.response, list.hits);
         }
         // F2 renames the selected operation, as the Rename menu item does.
-        let f2 = ui.memory(|memory| memory.focused().is_none())
-            && ui.input(|input| input.key_pressed(egui::Key::F2));
+        let f2 = !craft_ui::runtime::focus::has_any(ui.ctx())
+            && crate::framework::take_shortcut(
+                ui.ctx(),
+                craft_keymap::Mods::NONE,
+                craft_keymap::Key::F2,
+            );
         if f2 && let Some(OpKey::Op(id)) = selection.items.first().copied() {
             *list.hits.rename_f2.borrow_mut() = Some((id, out.response.clone()));
         }
@@ -714,7 +735,7 @@ impl StencilApp {
             row = row.trailing_field(
                 Swatch::new(format!("Colour {name}"), Srgba::from(col)),
                 move |out| {
-                    if out.response.clicked() {
+                    if out.clicked {
                         *hit.borrow_mut() = Some((id, out.response));
                     }
                 },
@@ -734,7 +755,7 @@ impl StencilApp {
                     .label(format!("Operation settings {label}"))
                     .size(ControlSize::Sm),
                 move |out| {
-                    if out.response.clicked() {
+                    if out.clicked() {
                         *settings_hit.borrow_mut() = Some((id, out.response));
                     }
                 },
@@ -744,7 +765,7 @@ impl StencilApp {
                     .label(format!("Delete operation {label}"))
                     .size(ControlSize::Sm),
                 move |out| {
-                    if out.response.clicked() {
+                    if out.clicked() {
                         *delete_hit.borrow_mut() = Some(id);
                     }
                 },
@@ -755,7 +776,7 @@ impl StencilApp {
                     .label(format!("Rename {label}"))
                     .size(ControlSize::Sm),
                 move |out| {
-                    if out.response.clicked() {
+                    if out.clicked() {
                         *rename_hit.borrow_mut() = Some((id, out.response));
                     }
                 },
@@ -775,7 +796,7 @@ impl StencilApp {
                     .label(format!("Remove #{shape} from {name}"))
                     .size(ControlSize::Sm),
                 move |out| {
-                    if out.response.clicked() {
+                    if out.clicked() {
                         *hit.borrow_mut() = Some((op, shape));
                     }
                 },
@@ -827,13 +848,12 @@ struct OpListCtx<'a> {
 
 /// The footer buttons: new operation from the selection, the variants menu, add to current.
 fn new_operation_footer(ui: &mut egui::Ui, bulk: &mut Option<BulkKind>, add_to_current: &mut bool) {
-    ui.horizontal(|ui| {
+    Row::new().show(ui, |ui, _| {
         // A new operation over the selection; the chevron lists the variants.
         if IconButton::new(IconId::new("new_layer"))
             .label("New operation from all selected")
             .size(ControlSize::Sm)
             .show(ui)
-            .response
             .clicked()
         {
             *bulk = Some(BulkKind::AllSelected);
@@ -864,9 +884,8 @@ fn new_operation_footer(ui: &mut egui::Ui, bulk: &mut Option<BulkKind>, add_to_c
         if IconButton::new(IconId::new("link_layers"))
             .label("Add selected to current operation")
             .size(ControlSize::Sm)
+            .tooltip("Add the selected shapes to the current operation")
             .show(ui)
-            .response
-            .on_hover_text("Add the selected shapes to the current operation")
             .clicked()
         {
             *add_to_current = true;
@@ -963,7 +982,7 @@ mod tests {
         let ctx = egui::Context::default();
         crate::framework::install_headless(&ctx).unwrap();
         let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-            let anchor = ui.label("row");
+            let anchor = craft_ui::display::Text::new("row").show(ui);
             app.apply_row_action(first, 0, OpAct::Down, anchor);
         });
         output.textures_delta.clear();
@@ -999,7 +1018,7 @@ mod tests {
         let ctx = egui::Context::default();
         crate::framework::install_headless(&ctx).unwrap();
         let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-            let anchor = ui.label("row");
+            let anchor = craft_ui::display::Text::new("row").show(ui);
             app.apply_row_action(id, 0, OpAct::ClearMembers, anchor);
         });
         output.textures_delta.clear();
@@ -1015,7 +1034,7 @@ mod tests {
         let op = &doc.operations[0];
         assert_eq!(op.id, id);
         output = ctx.run_ui(egui::RawInput::default(), |ui| {
-            let anchor = ui.label("row");
+            let anchor = craft_ui::display::Text::new("row").show(ui);
             app.apply_row_action(id, 0, OpAct::Delete, anchor);
         });
         output.textures_delta.clear();

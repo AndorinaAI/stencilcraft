@@ -1,10 +1,10 @@
 # Driving cutting machines
 
-`stencilcraft-machine` encodes cut jobs for vinyl/craft cutters and, when asked
+The shared `craft-machine` driver encodes cut jobs for vinyl/craft cutters and, when asked
 explicitly, sends them. It covers the Silhouette/Graphtec family that speaks the
 ASCII GP-GL dialect over USB (vendor `0b4d`, plus `3844` for the CAMEO 5 Alpha
 line), professional Graphtec CE cutters, and any HP-GL or DMPL sign cutter (Roland,
-USCutter, Vinyl Express, …), and Grbl G-code lasers/knife CNCs. Linux and macOS also support Bluetooth LE; Linux adds experimental Bluetooth Classic RFCOMM. Cricut machines
+USCutter, Vinyl Express, …), and Grbl G-code lasers/knife CNCs. Linux and macOS also support Bluetooth LE; Windows has an opt-in preview; Linux adds experimental Bluetooth Classic RFCOMM. Cricut machines
 have registry slots but are export-only — see [Cricut](#cricut). The driver
 architecture (CutJob, Capabilities, Protocol, Transport, DeviceRegistry) is in
 [`machine-architecture.md`](machine-architecture.md).
@@ -35,7 +35,7 @@ architecture (CutJob, Capabilities, Protocol, Transport, DeviceRegistry) is in
 ## Machine catalog
 
 `stencilcraft-cli machines` (or `--json`, `show ID`, or MCP `machines_list` /
-`machine_capabilities`) prints this from `crates/machine/machines.toml`. `?` = not publicly documented. Force/speed are
+`machine_capabilities`) prints the built-in `craft-machine` catalog. `?` = not publicly documented. Force/speed are
 device steps; "panel" means the encoder never sends them.
 
 | id | Model | Dialect | USB | Cut W × L (mm) | Holders | Force | Speed | BT |
@@ -222,7 +222,7 @@ run `--bbox` first to see where the job lands.
 | `MockTransport` | — | scripted replies, for tests/simulation |
 | `SerialTransport` | `serial` | tty/COM devices, OS-paired Bluetooth rfcomm ports |
 | `UsbTransport` | `usb` | `nusb` 0.2 (MIT OR Apache-2.0, pure Rust): bulk OUT/IN on interface 0, kernel driver detached, 5 s timeouts. Implemented, not yet exercised on real hardware by us. |
-| Bluetooth | LE and Classic RFCOMM | Linux BLE paired-device discovery and firmware/status queries plus blade-up movement verified on Cameo 4; cutting and Classic remain unverified. macOS BLE (`btleplug`, MIT/Apache-2.0/BSD-3-Clause) discovery, firmware/status/tool queries and a completed Test Cut verified on Cameo 5; the cut's scale and origin were wrong (#211). Windows has no Bluetooth transport. |
+| Bluetooth | LE and Classic RFCOMM | Linux BLE paired-device discovery and firmware/status queries plus blade-up movement verified on Cameo 4; Classic firmware and status queries verified on Cameo 4 with intermittent reconnects. Cutting remains unverified. macOS BLE (`btleplug`, MIT/Apache-2.0/BSD-3-Clause) discovery, firmware/status/tool queries and a completed Test Cut verified on Cameo 5; the cut's scale and origin were wrong (#211). The Windows WinRT backend awaits physical verification. |
 
 CLI:
 
@@ -233,6 +233,51 @@ CLI:
 - `stencilcraft-cli cut --in FILE --model ID [options]` — dry run; `--out FILE`
   writes the stream; `--device usb[:BUS-ADDR]` or `--device /dev/ttyUSB0` performs
   the real send (the deliberate step; build with the matching feature).
+
+## Desktop preparation profiles
+
+New Document, Page Setup, and Make select built-in profiles by their stable registry IDs.
+Fresh desktop preferences start in Design only. Choosing a machine saves it for the next
+session immediately, including when you close New Document without creating a file. Make offers the transports compiled into
+the application and documented for the selected profile. Profiles without a desktop
+transport use file export. Grbl offers G-code. Plotters and Cricut offer SVG/DXF.
+These Make exports include paths assigned to visible non-guide operations (while File › Export
+keeps all non-guide operations). Make reports path coverage and omits images. Set the page to
+the stock or work area you actually have.
+
+To add a desktop model using existing workflows, declare its stock surface, export
+handoff, supported direct connections, and optional preparation mat group in
+[the shared machine catalog](machine-architecture.md#parts). A machine with no direct connections gets file
+handoff. Define new mat sizes in `crates/layout/mat-groups.toml`. Each entry gives
+a nominal size and usable cutting area in millimetres. Both layout and the desktop
+read that catalog.
+
+Ordinary Cricut adhesive mats are preparation surfaces. The chooser gives their nominal
+size and usable cutting area. Selecting a mat keeps the page and artwork in place.
+**Use cut area as page size** changes the page only. Each ordinary Cricut adhesive mat
+reserves a 0.25 in (6.35 mm) border on all four edges (`crates/layout/mat-groups.toml`):
+
+| Group | Models | Nominal mat size | Usable cut area |
+|---|---|---|---|
+| `cricut` | Maker / Maker 3 / Explore Air 2 / Explore 3 | 12 × 12 in (304.8 × 304.8 mm) | 11.5 × 11.5 in (292.1 × 292.1 mm) |
+| `cricut` | Maker / Maker 3 / Explore Air 2 / Explore 3 | 12 × 24 in (304.8 × 609.6 mm) | 11.5 × 23.5 in (292.1 × 596.9 mm) |
+| `joy` | Joy | 4.5 × 6.5 in (114.3 × 165.1 mm) | 4.25 × 6.25 in (107.95 × 158.75 mm) |
+| `joy` | Joy | 4.5 × 12 in (114.3 × 304.8 mm) | 4.25 × 11.75 in (107.95 × 298.45 mm) |
+| `joy-xtra` | Joy Xtra | 8.5 × 12 in (215.9 × 304.8 mm) | 8.25 × 11.75 in (209.55 × 298.45 mm) |
+| `venture` | Venture | 24 × 12 in (609.6 × 304.8 mm) | 23.5 × 11.5 in (596.9 × 292.1 mm) |
+| `venture` | Venture | 24 × 28 in (609.6 × 711.2 mm) | 23.5 × 27.5 in (596.9 × 698.5 mm) |
+
+Matless preparation requires compatible material and a supporting
+model. The original Maker and Explore Air 2 require a mat. Card mats, adhesive-grip
+variants, machine-specific registration, and matless feed validation are outside this
+desktop preparation workflow.
+
+Source dimensions, usable cut areas, and load types are in the manufacturer’s
+[material loading table](https://help.cricut.com/hc/en-us/articles/360009504333-How-to-change-the-mat-or-material-size-in-Design-Space),
+[Joy guide](https://help.cricut.com/hc/en-us/articles/360042981173-Cricut-Joy-Quick-Start-Guide),
+[Joy Xtra guide](https://help.cricut.com/hc/en-us/articles/26308155935895-Cricut-Joy-Xtra-Quick-Start-Guide),
+and [Venture guide](https://help.cricut.com/hc/en-us/articles/15863937671319-Cricut-Venture-Quick-Start-Guide)
+(see also [Cricut materials and tools](cricut-design-space/materials-and-tools.md)).
 
 ## Cricut
 
@@ -266,8 +311,8 @@ only; plotters get force/speed from the panel.
 ## Provenance & licensing
 
 The protocol code itself (job to command bytes, device queries, reply parsers) lives in
-craft-libs `craft-plotter` (Silhouette and plain GP-GL, HP-GL, DMPL) and in the local
-`stencilcraft-gcode` (G-code lines, Grbl real-time commands and replies). `crates/machine`
+craft-libs `craft-plotter` (Silhouette and plain GP-GL, HP-GL, DMPL) and in shared
+`craft-gcode` (G-code lines, Grbl real-time commands and replies). `craft-machine`
 maps a `CutJob` and a machine's capabilities onto them, validates against `machines.toml`,
 and runs the send sessions over a transport. The `craft-plotter` README carries the same
 provenance record.
@@ -348,15 +393,19 @@ The chosen tool is not auto-detected. Hardware behavior remains unverified.
 
 ## Bluetooth Classic on Linux (experimental)
 
-Pair the cutter's **Classic** Bluetooth device in Linux settings first. In Make,
-select Bluetooth Classic, enter its Classic address and the RFCOMM channel from
-its service record, and select its model. Validate the job before sending. The
-transport checks the firmware against the selected model before sending cut data.
-The address and channel are not discovered automatically; an OS connection to the
-BLE endpoint does not establish a Classic RFCOMM connection. Bluetooth Classic
-requires a desktop build with the `bluetooth` feature (on by default on Linux).
-It has not been validated on hardware. Automatic pairing and active discovery remain unsupported; paired BLE discovery is supported. A Bluetooth failure can occur after partial delivery;
-inspect the cutter before retrying.
+Pair the cutter in system settings. In Make, select **Bluetooth Classic**,
+choose **Find paired Classic cutters**, then select the paired cutter by name.
+Linux lists recognized cutters with the Serial Port Profile. This separates
+them from same-named LE devices. Discovery does not open a connection.
+For an unrecognized name, **Enter address manually** remains available.
+The RFCOMM channel defaults to 1. Use the channel in the device's service
+record if it differs. Channel detection and automatic pairing are unsupported.
+
+Validate the job before sending. The transport checks firmware against the
+selected model before sending cut data. A Cameo 4 answered firmware and
+readiness queries on channel 1, though reconnects sometimes timed out.
+Cutting remains unverified. Inspect the cutter before retrying a failed send
+because some data may have arrived. Linux enables the `bluetooth` feature by default.
 
 The Flatpak requires Bluetooth socket, network namespace and BlueZ permissions;
 see [development](development.md#flatpak-bluetooth-access).
@@ -386,8 +435,7 @@ firmware, ready-status and tool queries were verified over BLE, and a Test Cut
 sent from Make ran to completion. The cut came out at the wrong scale and
 origin; the cause is not yet known (issue #211). Print &
 Cut registration and other models have not been verified. A write failure may occur after
-partial delivery; check the cutter before retrying. Windows has no Bluetooth
-transport yet (issue #210).
+partial delivery; check the cutter before retrying. See the Windows BLE notes below.
 
 ## Bluetooth LE on Linux
 
@@ -405,3 +453,15 @@ and other models have not been verified. A write failure may occur after partial
 delivery; check the cutter before retrying. Protocol characteristic roles are
 from the public [Bluetooth discussion](https://github.com/fablabnbg/inkscape-silhouette/issues/88),
 and were verified with the non-cutting firmware query on this user's cutter.
+
+## Bluetooth LE on Windows
+
+Set `STENCILCRAFT_WINDOWS_BLE_PREVIEW=1` before launching StencilCraft to enable
+the preview. In Make, select **Bluetooth LE**, then **Find Bluetooth cutters**. Windows uses
+the address returned by discovery. The job path checks firmware and readiness
+before sending, then holds the link while it watches for completion. It reports
+completion only after motion followed by settled Ready. The wait is bounded;
+if completion is unconfirmed, check the cutter before retrying.
+
+Pairing requirements, complete job delivery and disconnect behavior still need
+physical validation on Windows. Bluetooth Classic remains Linux-only.

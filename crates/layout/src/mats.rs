@@ -78,6 +78,12 @@ pub struct MatOptions {
     /// Material-saving nesting (skyline packing). Off: pieces go down the mat in columns, in
     /// document order.
     pub nest: bool,
+    /// The packer `nest` runs: bounding boxes (the default), or voxel masks so concave pieces
+    /// can use one another's gaps. A group voxel packing cannot place falls back to bounding
+    /// boxes; each mat reports the packer that placed it. Needs `nest`.
+    pub algorithm: NestAlgorithm,
+    /// Voxel cell size in mm (0.1–10) for the voxel packer.
+    pub voxel_mm: f64,
     /// Rotation step for nesting in degrees: 0 keeps every piece upright; 90 tries quarter
     /// turns; smaller steps (down to 5) try more angles.
     pub rotation_step_deg: f64,
@@ -97,6 +103,8 @@ impl Default for MatOptions {
             copies: 1,
             spacing_mm: 3.0,
             nest: false,
+            algorithm: NestAlgorithm::BoundingBox,
+            voxel_mm: 1.0,
             rotation_step_deg: 90.0,
             mirror_on: Vec::new(),
             mirror_off: Vec::new(),
@@ -147,6 +155,9 @@ pub struct MatPlan {
     pub mirror: bool,
     /// The area pieces may occupy `[x0, y0, x1, y1]`.
     pub area: [f64; 4],
+    /// The packer that actually placed this mat's pieces; `None` for the column layout
+    /// (nesting off).
+    pub algorithm: Option<NestAlgorithm>,
     pub placements: Vec<Placement>,
 }
 
@@ -268,9 +279,12 @@ struct Packer {
 #[derive(Clone)]
 struct Placed {
     piece: usize,
+    /// Top-left of the turned piece's box, from the area's top-left.
     x: f64,
     y: f64,
     deg: f64,
+    /// For a voxel placement, the whole map from the y-down (flipped) piece onto the mat.
+    affine: Option<Affine>,
 }
 
 struct Bin {
@@ -329,6 +343,7 @@ impl Packer {
                 x,
                 y,
                 deg,
+                affine: None,
             });
             return true;
         }
@@ -356,6 +371,7 @@ impl Packer {
             x,
             y,
             deg,
+            affine: None,
         });
         true
     }
@@ -420,8 +436,131 @@ fn validate(options: &MatOptions) -> Result<&'static MachineProfile> {
     if step != 0.0 {
         check_range(step, 1.0, 180.0, "rotation_step_deg (0 for none)")?;
     }
+    if options.algorithm == NestAlgorithm::Voxel {
+        if !options.nest {
+            return invalid("algorithm voxel needs nest: the column layout does not pack");
+        }
+        check_range(options.voxel_mm, 0.1, 10.0, "voxel_mm")?;
+    }
     options.page.validate()?;
     Ok(profile)
+}
+
+/// The pieces of one mat group, packed into sheets (each sheet the placements on one mat),
+/// and the packer that placed them: `None` for the column layout. Voxel packing falls back to
+/// the bounding boxes for the whole group when it cannot place every piece, or when `one_sheet`
+/// asks for a single sheet and it needs more.
+fn pack_group(
+    options: &MatOptions,
+    packer: &Packer,
+    all: &[Piece],
+    members: &[usize],
+    one_sheet: bool,
+) -> Result<(Vec<Vec<Placed>>, Option<NestAlgorithm>)> {
+    if options.nest && options.algorithm == NestAlgorithm::Voxel {
+        let sheets = voxel_sheets(
+            packer,
+            options.voxel_mm,
+            options.rotation_step_deg,
+            all,
+            members,
+            one_sheet,
+        )?;
+        if let Some(sheets) = sheets {
+            return Ok((sheets, Some(NestAlgorithm::Voxel)));
+        }
+    }
+    let bins = packer.pack(all, members)?;
+    let algorithm = options.nest.then_some(NestAlgorithm::BoundingBox);
+    Ok((bins.into_iter().map(|bin| bin.placed).collect(), algorithm))
+}
+
+/// Voxel packing of `members` onto as many sheets of the packer's area as they need, each sheet
+/// taking the pieces the ones before it left. `None` when the voxel packer declines (no usable
+/// grid, over its budget) or a fresh sheet places nothing, so the caller falls back. With
+/// `one_sheet` it also returns `None` as soon as a sheet leaves pieces over, without packing
+/// the remaining sheets.
+fn voxel_sheets(
+    packer: &Packer,
+    cell: f64,
+    rotation_step_deg: f64,
+    all: &[Piece],
+    members: &[usize],
+    one_sheet: bool,
+) -> Result<Option<Vec<Vec<Placed>>>> {
+    // Big pieces first leave the gaps for the small ones, as for the bounding boxes.
+    let mut order: Vec<usize> = members.to_vec();
+    order.sort_by(|&a, &b| {
+        let area = |i: usize| all.get(i).map_or(0.0, |p| p.bounds.area());
+        area(b).total_cmp(&area(a))
+    });
+    // The pieces as they land on the y-down mat, so the masks are what gets cut.
+    let flip = Affine::scale_non_uniform(1.0, -1.0);
+    let flipped: Vec<(usize, Vec<BezPath>, Rect)> = order
+        .iter()
+        .filter_map(|&i| all.get(i).map(|p| (i, p)))
+        .map(|(i, p)| {
+            let paths = p.paths.iter().map(|path| flip * path.clone()).collect();
+            (i, paths, flip.transform_rect_bbox(p.bounds))
+        })
+        .collect();
+    // With spacing, craft-nest keeps `r` clear of every edge of the area it is given; give it
+    // the area grown by `r` so pieces reach the edges, as the bounding boxes do. Its affines
+    // are in the coordinates of the area passed, so they need no correction.
+    let spacing = packer.spacing;
+    let r = if spacing > 0.0 {
+        (spacing / (2.0 * cell)).ceil() * cell
+    } else {
+        0.0
+    };
+    let area = packer.area.inflate(r, r);
+    let voxel_options = voxel::Options::new(cell)
+        .with_angles(voxel_angles(rotation_step_deg))
+        .with_spacing(spacing);
+    let mut left: Vec<usize> = (0..flipped.len()).collect();
+    let mut sheets: Vec<Vec<Placed>> = Vec::new();
+    while !left.is_empty() {
+        if sheets.len() >= MAX_MATS {
+            return invalid(format!(
+                "the layout needs more than {MAX_MATS} mats; lower the copies"
+            ));
+        }
+        let parts: Vec<Part<'_>> = left
+            .iter()
+            .filter_map(|&k| flipped.get(k))
+            .map(|(_, paths, bounds)| Part::new(paths, *bounds))
+            .collect();
+        let Some(outcome) = voxel::pack(&parts, area, &voxel_options) else {
+            return Ok(None);
+        };
+        if outcome.placed.is_empty() || outcome.placed.len() + outcome.unplaced.len() != parts.len()
+        {
+            return Ok(None);
+        }
+        let mut sheet = Vec::with_capacity(outcome.placed.len());
+        for packed in &outcome.placed {
+            let Some((piece, ..)) = left.get(packed.index).and_then(|&k| flipped.get(k)) else {
+                return Ok(None);
+            };
+            sheet.push(Placed {
+                piece: *piece,
+                x: packed.x - r,
+                y: packed.y - r,
+                deg: packed.deg,
+                affine: Some(packed.affine),
+            });
+        }
+        left = outcome
+            .unplaced
+            .iter()
+            .filter_map(|&u| left.get(u).copied())
+            .collect();
+        sheets.push(sheet);
+        if one_sheet && !left.is_empty() {
+            return Ok(None);
+        }
+    }
+    Ok(Some(sheets))
 }
 
 fn angles(step: f64, nest: bool) -> Vec<f64> {
@@ -483,8 +622,8 @@ fn cut_area(
         ));
     }
     if let Some(name) = &options.mat {
-        let Some(mat) = profile.mats.iter().find(|m| m.name == name) else {
-            let names: Vec<&str> = profile.mats.iter().map(|m| m.name).collect();
+        let Some(mat) = profile.mats.iter().find(|m| m.name == *name) else {
+            let names: Vec<&str> = profile.mats.iter().map(|m| m.name.as_str()).collect();
             return invalid(format!(
                 "{} has no {name} mat; it takes {}",
                 profile.name,
@@ -531,10 +670,7 @@ fn auto_mirror(key: &MatKey) -> bool {
     })
 }
 
-/// Nesting on the design page (Silhouette's Nesting panel): the visible pieces made of the
-/// shapes `ids` (an attach group moves as one) packed into `page` with `spacing_mm` between
-/// them, turned in `rotation_step_deg` steps (0 keeps them upright). Returns each piece's
-/// Which packer `nest_on_page` runs.
+/// Which packer nests: `nest_on_page`, and the mats when they nest.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum NestAlgorithm {
@@ -551,6 +687,9 @@ pub struct NestOutcome {
     pub algorithm: NestAlgorithm,
 }
 
+/// Nesting on the design page (Silhouette's Nesting panel): the visible pieces made of the
+/// shapes `ids` (an attach group moves as one) packed into `page` with `spacing_mm` between
+/// them, turned in `rotation_step_deg` steps (0 keeps them upright). Returns each piece's
 /// shapes and the document → document map that moves it; an error when they do not fit on
 /// one page. The page is y down, like the document, so no flip.
 pub fn nest_on_page(
@@ -661,6 +800,17 @@ pub fn nest_on_page(
     })
 }
 
+/// A mat before it is laid out.
+struct MatDraft {
+    key: MatKey,
+    /// The manual mat number that made it, if any.
+    manual: Option<u32>,
+    members: Vec<usize>,
+    /// The placements and the packer that made them, kept from the automatic pass; `None`
+    /// once manual pieces join (or for a manual mat), so the mat is laid out again.
+    packed: Option<(Vec<Placed>, Option<NestAlgorithm>)>,
+}
+
 /// Lays the document's pieces onto mats.
 pub fn layout_mats(doc: &Document, options: &MatOptions) -> Result<MatLayout> {
     let profile = validate(options)?;
@@ -702,7 +852,7 @@ pub fn layout_mats(doc: &Document, options: &MatOptions) -> Result<MatLayout> {
             keys.push(p.key.clone());
         }
     }
-    let mut mats: Vec<(MatKey, Option<u32>, Vec<usize>)> = Vec::new();
+    let mut mats: Vec<MatDraft> = Vec::new();
     for key in keys {
         let members: Vec<usize> = (0..pieces.len())
             .filter(|&i| {
@@ -711,12 +861,15 @@ pub fn layout_mats(doc: &Document, options: &MatOptions) -> Result<MatLayout> {
                     .is_some_and(|p| p.manual.is_none() && p.key == key)
             })
             .collect();
-        for bin in packer(key.print_then_cut).pack(&pieces, &members)? {
-            mats.push((
-                key.clone(),
-                None,
-                bin.placed.iter().map(|p| p.piece).collect(),
-            ));
+        let packer = packer(key.print_then_cut);
+        let (sheets, algorithm) = pack_group(options, &packer, &pieces, &members, false)?;
+        for sheet in sheets {
+            mats.push(MatDraft {
+                key: key.clone(),
+                manual: None,
+                members: sheet.iter().map(|p| p.piece).collect(),
+                packed: Some((sheet, algorithm)),
+            });
         }
     }
     // Manual moves: onto an existing mat (re-laid with the newcomers) or a new one.
@@ -730,9 +883,10 @@ pub fn layout_mats(doc: &Document, options: &MatOptions) -> Result<MatLayout> {
     for (number, moved) in manual {
         let target = usize::try_from(number).ok().filter(|&n| n < auto_count);
         match target.and_then(|n| mats.get_mut(n)) {
-            Some((_, flag, members)) => {
-                members.extend(moved);
-                *flag = Some(number);
+            Some(mat) => {
+                mat.members.extend(moved);
+                mat.manual = Some(number);
+                mat.packed = None;
             }
             None => {
                 let key = moved
@@ -744,22 +898,36 @@ pub fn layout_mats(doc: &Document, options: &MatOptions) -> Result<MatLayout> {
                         material: None,
                         color: None,
                     });
-                mats.push((key, Some(number), moved));
+                mats.push(MatDraft {
+                    key,
+                    manual: Some(number),
+                    members: moved,
+                    packed: None,
+                });
             }
         }
     }
 
     let mut out: Vec<MatPlan> = Vec::new();
-    for (key, manual, members) in mats {
+    for MatDraft {
+        key,
+        manual,
+        members,
+        packed,
+    } in mats
+    {
         let packer = packer(key.print_then_cut);
-        let bins = packer.pack(&pieces, &members)?;
-        if manual.is_some() && bins.len() > 1 {
+        let (sheets, algorithm) = match packed {
+            Some((sheet, algorithm)) => (vec![sheet], algorithm),
+            None => pack_group(options, &packer, &pieces, &members, manual.is_some())?,
+        };
+        if manual.is_some() && sheets.len() > 1 {
             return invalid(format!(
                 "the pieces moved to mat {} do not fit on one mat",
                 manual.unwrap_or_default()
             ));
         }
-        for bin in bins {
+        for sheet in sheets {
             let index = out.len();
             let mirror = if options.mirror_on.contains(&index) {
                 true
@@ -771,17 +939,33 @@ pub fn layout_mats(doc: &Document, options: &MatOptions) -> Result<MatLayout> {
             let region = packer.area;
             let mut placements = Vec::new();
             let mut used: f64 = 0.0;
-            for placed in &bin.placed {
+            for placed in &sheet {
                 let Some(piece) = pieces.get(placed.piece) else {
                     continue;
                 };
-                let (rot, rb) = piece.rotated(placed.deg);
-                let (px, py) = (region.x0 + placed.x, region.y0 + placed.y);
-                // y-up document → y-down mat: the top of the piece meets the top of its slot.
-                let mut map = Affine::translate((px - rb.x0, py + rb.y1))
-                    * Affine::scale_non_uniform(1.0, -1.0)
-                    * rot;
-                let mut bounds = [px, py, px + rb.width(), py + rb.height()];
+                let y_down = Affine::scale_non_uniform(1.0, -1.0);
+                let (mut map, mut bounds, rotation_deg) = if let Some(packed) = placed.affine {
+                    // Voxel: the packer turned the flipped piece, clockwise on the y-down mat,
+                    // which is the other way round in the document.
+                    let map = packed * y_down;
+                    let b = piece
+                        .paths
+                        .iter()
+                        .filter_map(|p| stencilcraft_geom::bounds_of_shape(&(map * p.clone())))
+                        .reduce(|a, b| a.union(b))
+                        .unwrap_or_else(|| map.transform_rect_bbox(piece.bounds));
+                    (map, [b.x0, b.y0, b.x1, b.y1], (360.0 - placed.deg) % 360.0)
+                } else {
+                    let (rot, rb) = piece.rotated(placed.deg);
+                    let (px, py) = (region.x0 + placed.x, region.y0 + placed.y);
+                    // y-up document → y-down mat: the top of the piece meets the top of its
+                    // slot.
+                    (
+                        Affine::translate((px - rb.x0, py + rb.y1)) * y_down * rot,
+                        [px, py, px + rb.width(), py + rb.height()],
+                        placed.deg,
+                    )
+                };
                 if mirror {
                     let flip = Affine::new([-1.0, 0.0, 0.0, 1.0, region.x0 + region.x1, 0.0]);
                     map = flip * map;
@@ -796,7 +980,7 @@ pub fn layout_mats(doc: &Document, options: &MatOptions) -> Result<MatLayout> {
                 placements.push(Placement {
                     shape_ids: piece.shape_ids.clone(),
                     copy: piece.copy,
-                    rotation_deg: placed.deg,
+                    rotation_deg,
                     transform: map.as_coeffs(),
                     bounds,
                 });
@@ -823,6 +1007,7 @@ pub fn layout_mats(doc: &Document, options: &MatOptions) -> Result<MatLayout> {
                 used_length_mm: used,
                 mirror,
                 area: [region.x0, region.y0, region.x1, region.y1],
+                algorithm,
                 placements,
             });
         }
@@ -837,6 +1022,19 @@ pub fn layout_mats(doc: &Document, options: &MatOptions) -> Result<MatLayout> {
 mod tests {
     use super::*;
     use crate::tests::rect;
+
+    #[test]
+    fn mat_groups_file_parses() {
+        let groups = crate::machines::mat_groups();
+        assert!(groups.is_ok(), "{:?}", groups.as_ref().err());
+    }
+
+    #[test]
+    fn every_machine_mat_group_is_declared() {
+        for profile in crate::MACHINES.iter() {
+            assert!(!profile.mats.is_empty(), "{} has no mats", profile.id);
+        }
+    }
 
     fn doc_with(rects: &[(f64, f64, f64, f64)]) -> Document {
         let mut doc = Document::default();
@@ -1263,5 +1461,349 @@ mod tests {
         );
         // 25.4 + 30 + 12.7 trail is under the 4 in minimum.
         assert!((mat.length_mm - 101.6).abs() < 1e-9);
+    }
+
+    /// An L: a `size` square box with arms `arm` thick along its top and left edges.
+    fn l_path(x: f64, y: f64, size: f64, arm: f64) -> BezPath {
+        let mut l = BezPath::new();
+        l.move_to((x, y));
+        l.line_to((x + size, y));
+        l.line_to((x + size, y + arm));
+        l.line_to((x + arm, y + arm));
+        l.line_to((x + arm, y + size));
+        l.line_to((x, y + size));
+        l.close_path();
+        l
+    }
+
+    /// The placement's shapes mapped onto the mat, flattened to closed polylines.
+    fn outlines_on_mat(doc: &Document, p: &Placement) -> (Vec<BezPath>, Vec<Vec<kurbo::Point>>) {
+        let mut paths = Vec::new();
+        let mut lines = Vec::new();
+        for id in &p.shape_ids {
+            let path = p.affine() * doc.get_shape(*id).unwrap().cut_path().into_owned();
+            let mut current: Vec<kurbo::Point> = Vec::new();
+            kurbo::flatten(path.iter(), 0.01, |el| match el {
+                kurbo::PathEl::MoveTo(q) => {
+                    if current.len() > 1 {
+                        lines.push(std::mem::take(&mut current));
+                    }
+                    current = vec![q];
+                }
+                kurbo::PathEl::LineTo(q) => current.push(q),
+                kurbo::PathEl::ClosePath => {
+                    if let Some(&first) = current.first() {
+                        current.push(first);
+                    }
+                }
+                _ => {}
+            });
+            if current.len() > 1 {
+                lines.push(current);
+            }
+            paths.push(path);
+        }
+        (paths, lines)
+    }
+
+    fn cross(o: kurbo::Point, a: kurbo::Point, b: kurbo::Point) -> f64 {
+        (a - o).cross(b - o)
+    }
+
+    fn segment_distance(a: kurbo::Line, b: kurbo::Line) -> f64 {
+        use kurbo::ParamCurveNearest;
+        let (d1, d2) = (cross(b.p0, b.p1, a.p0), cross(b.p0, b.p1, a.p1));
+        let (d3, d4) = (cross(a.p0, a.p1, b.p0), cross(a.p0, a.p1, b.p1));
+        if d1 * d2 < 0.0 && d3 * d4 < 0.0 {
+            return 0.0;
+        }
+        [
+            b.nearest(a.p0, 1e-9).distance_sq,
+            b.nearest(a.p1, 1e-9).distance_sq,
+            a.nearest(b.p0, 1e-9).distance_sq,
+            a.nearest(b.p1, 1e-9).distance_sq,
+        ]
+        .into_iter()
+        .fold(f64::INFINITY, f64::min)
+        .sqrt()
+    }
+
+    /// Checks the real geometry on every mat: each piece inside the mat's area and inside its
+    /// reported box, no piece inside or across another, and `spacing` between every two.
+    fn check_geometry(doc: &Document, layout: &MatLayout, spacing: f64) {
+        for mat in &layout.mats {
+            let pieces: Vec<_> = mat
+                .placements
+                .iter()
+                .map(|p| outlines_on_mat(doc, p))
+                .collect();
+            for (p, (paths, _)) in mat.placements.iter().zip(&pieces) {
+                let b = paths
+                    .iter()
+                    .filter_map(stencilcraft_geom::bounds_of_shape)
+                    .reduce(|a, b| a.union(b))
+                    .unwrap();
+                let a = mat.area;
+                assert!(
+                    b.x0 >= a[0] - 1e-6
+                        && b.y0 >= a[1] - 1e-6
+                        && b.x1 <= a[2] + 1e-6
+                        && b.y1 <= a[3] + 1e-6,
+                    "mat {}: {b:?} outside {a:?}",
+                    mat.index
+                );
+                for (got, want) in [b.x0, b.y0, b.x1, b.y1].iter().zip(p.bounds) {
+                    assert!((got - want).abs() < 1e-6, "{b:?} vs {:?}", p.bounds);
+                }
+            }
+            for (i, (paths_a, lines_a)) in pieces.iter().enumerate() {
+                for (paths_b, lines_b) in pieces.iter().skip(i + 1) {
+                    for (lines, paths) in [(lines_a, paths_b), (lines_b, paths_a)] {
+                        for point in lines.iter().flatten() {
+                            assert!(
+                                !paths.iter().any(|path| crate::contains(path, *point)),
+                                "mat {}: {point:?} lies inside another piece",
+                                mat.index
+                            );
+                        }
+                    }
+                    let mut nearest = f64::INFINITY;
+                    for la in lines_a {
+                        for lb in lines_b {
+                            for sa in la.windows(2) {
+                                for sb in lb.windows(2) {
+                                    let d = segment_distance(
+                                        kurbo::Line::new(sa[0], sa[1]),
+                                        kurbo::Line::new(sb[0], sb[1]),
+                                    );
+                                    nearest = nearest.min(d);
+                                }
+                            }
+                        }
+                    }
+                    assert!(
+                        nearest >= spacing - 1e-6,
+                        "mat {}: pieces {nearest} mm apart, want {spacing}",
+                        mat.index
+                    );
+                }
+            }
+        }
+    }
+
+    fn voxel_options() -> MatOptions {
+        MatOptions {
+            mat: Some("12x12".to_string()),
+            nest: true,
+            algorithm: NestAlgorithm::Voxel,
+            ..MatOptions::default()
+        }
+    }
+
+    #[test]
+    fn voxel_mats_share_a_concave_gap_the_boxes_cannot() {
+        // Two 200 mm Ls: their boxes cannot share a 292 mm mat, the Ls can.
+        let mut doc = Document::default();
+        doc.push_shape(0, l_path(0.0, 0.0, 200.0, 60.0)).unwrap();
+        doc.push_shape(0, l_path(300.0, 0.0, 200.0, 60.0)).unwrap();
+        let voxel = voxel_options();
+        let boxes = MatOptions {
+            algorithm: NestAlgorithm::BoundingBox,
+            ..voxel.clone()
+        };
+        let by_box = layout_mats(&doc, &boxes).unwrap();
+        let by_voxel = layout_mats(&doc, &voxel).unwrap();
+        assert!(
+            by_voxel.mats.len() < by_box.mats.len(),
+            "voxel {} mats, boxes {}",
+            by_voxel.mats.len(),
+            by_box.mats.len()
+        );
+        assert!(
+            by_box
+                .mats
+                .iter()
+                .all(|m| m.algorithm == Some(NestAlgorithm::BoundingBox))
+        );
+        assert!(
+            by_voxel
+                .mats
+                .iter()
+                .all(|m| m.algorithm == Some(NestAlgorithm::Voxel))
+        );
+        check_geometry(&doc, &by_voxel, voxel.spacing_mm);
+        check_geometry(&doc, &by_box, boxes.spacing_mm);
+    }
+
+    #[test]
+    fn voxel_mats_keep_a_thin_arm_clear_of_other_pieces() {
+        // A square with an arm 0.3 mm thick, under a third of a cell.
+        let mut piece = BezPath::new();
+        piece.move_to((0.0, 0.0));
+        piece.line_to((30.0, 0.0));
+        piece.line_to((30.0, 14.85));
+        piece.line_to((80.0, 14.85));
+        piece.line_to((80.0, 15.15));
+        piece.line_to((30.0, 15.15));
+        piece.line_to((30.0, 30.0));
+        piece.line_to((0.0, 30.0));
+        piece.close_path();
+        let mut doc = Document::default();
+        doc.push_shape(0, piece).unwrap();
+        let options = MatOptions {
+            copies: 24,
+            spacing_mm: 2.0,
+            ..voxel_options()
+        };
+        let layout = layout_mats(&doc, &options).unwrap();
+        assert!(
+            layout
+                .mats
+                .iter()
+                .all(|m| m.algorithm == Some(NestAlgorithm::Voxel))
+        );
+        let placed: usize = layout.mats.iter().map(|m| m.placements.len()).sum();
+        assert_eq!(placed, 24);
+        check_geometry(&doc, &layout, options.spacing_mm);
+    }
+
+    #[test]
+    fn voxel_mats_need_more_than_one_sheet() {
+        let mut doc = Document::default();
+        doc.push_shape(0, l_path(0.0, 0.0, 100.0, 30.0)).unwrap();
+        let options = MatOptions {
+            copies: 20,
+            rotation_step_deg: 0.0,
+            ..voxel_options()
+        };
+        let layout = layout_mats(&doc, &options).unwrap();
+        assert!(layout.mats.len() > 1, "{} mats", layout.mats.len());
+        let mut copies: Vec<u32> = layout
+            .mats
+            .iter()
+            .flat_map(|m| m.placements.iter().map(|p| p.copy))
+            .collect();
+        copies.sort_unstable();
+        assert_eq!(copies, (0..20).collect::<Vec<u32>>(), "each copy once");
+        for mat in &layout.mats {
+            assert_eq!(mat.algorithm, Some(NestAlgorithm::Voxel));
+            assert!(mat.placements.iter().all(|p| p.rotation_deg == 0.0));
+        }
+        check_geometry(&doc, &layout, options.spacing_mm);
+    }
+
+    #[test]
+    fn voxel_sheets_stop_after_the_first_sheet_when_one_sheet_is_asked() {
+        // Two 60 mm squares do not share a 100 mm area, so they need two sheets.
+        let mut doc = Document::default();
+        for _ in 0..2 {
+            let mut square = BezPath::new();
+            square.move_to((0.0, 0.0));
+            square.line_to((60.0, 0.0));
+            square.line_to((60.0, 60.0));
+            square.line_to((0.0, 60.0));
+            square.close_path();
+            doc.push_shape(0, square).unwrap();
+        }
+        let pieces = collect_pieces(&doc);
+        let members: Vec<usize> = (0..pieces.len()).collect();
+        let packer = Packer {
+            area: Rect::new(0.0, 0.0, 100.0, 100.0),
+            spacing: 0.0,
+            nest: true,
+            angles: vec![0.0],
+        };
+        let many = voxel_sheets(&packer, 1.0, 0.0, &pieces, &members, false).unwrap();
+        assert_eq!(many.map(|sheets| sheets.len()), Some(2));
+        let one = voxel_sheets(&packer, 1.0, 0.0, &pieces, &members, true).unwrap();
+        assert!(one.is_none());
+    }
+
+    #[test]
+    fn voxel_mats_keep_materials_and_manual_mats_apart() {
+        let mut doc = Document::default();
+        doc.push_shape(0, l_path(0.0, 0.0, 120.0, 40.0)).unwrap();
+        doc.push_shape(0, l_path(0.0, 0.0, 120.0, 40.0)).unwrap();
+        doc.push_shape(0, l_path(0.0, 0.0, 120.0, 40.0)).unwrap();
+        doc.push_shape(0, l_path(0.0, 0.0, 60.0, 20.0)).unwrap();
+        doc.push_shape(0, rect(0.0, 0.0, 30.0, 30.0)).unwrap();
+        let ids = doc.layers[0].members.clone();
+        let [plain, _, iron_on, printed, moved] = ids[..] else {
+            panic!("five shapes");
+        };
+        doc.get_shape_mut(iron_on).unwrap().production.material =
+            Some("Everyday Iron-On".to_string());
+        doc.operations.push(stencilcraft_doc::Operation {
+            id: doc.next_operation_id(),
+            name: "print-then-cut".to_string(),
+            kind: OperationKind::PrintThenCut,
+            settings: Default::default(),
+            color: None,
+            visible: true,
+            locked: false,
+            members: vec![printed],
+            icon: None,
+        });
+        doc.get_shape_mut(moved).unwrap().production.mat = Some(0);
+        let options = voxel_options();
+        let layout = layout_mats(&doc, &options).unwrap();
+        assert_eq!(layout.mats.len(), 3, "{:?}", layout.mats);
+        let holding = |id: u64| {
+            layout
+                .mats
+                .iter()
+                .find(|m| m.placements.iter().any(|p| p.shape_ids.contains(&id)))
+                .unwrap()
+        };
+        let first = holding(plain);
+        assert_eq!(first.index, 0);
+        assert_eq!(first.manual, Some(0));
+        assert_eq!(holding(moved).index, 0, "the moved piece joins mat 0");
+        assert_eq!(first.placements.len(), 3);
+        let iron = holding(iron_on);
+        assert!(iron.mirror && iron.placements.len() == 1);
+        let print = holding(printed);
+        assert!(print.key.print_then_cut && print.placements.len() == 1);
+        assert_ne!(
+            print.area, first.area,
+            "printed pieces stay inside the marks"
+        );
+        for mat in &layout.mats {
+            assert_eq!(mat.algorithm, Some(NestAlgorithm::Voxel));
+        }
+        check_geometry(&doc, &layout, options.spacing_mm);
+    }
+
+    #[test]
+    fn voxel_mats_report_the_bounding_box_fallback() {
+        // A piece the size of the 12x12 cut area: on a 10 mm grid it needs 30 cells across
+        // the 29 the area holds, so voxel packing places nothing and the boxes take over.
+        let doc = doc_with(&[(0.0, 0.0, 292.1, 292.1)]);
+        let options = MatOptions {
+            voxel_mm: 10.0,
+            spacing_mm: 0.0,
+            ..voxel_options()
+        };
+        let layout = layout_mats(&doc, &options).unwrap();
+        assert_eq!(layout.mats.len(), 1);
+        assert_eq!(layout.mats[0].algorithm, Some(NestAlgorithm::BoundingBox));
+        check_geometry(&doc, &layout, 0.0);
+        let columns = layout_mats(&doc, &MatOptions::default()).unwrap();
+        assert_eq!(
+            columns.mats[0].algorithm, None,
+            "the column layout packs nothing"
+        );
+        let without_nest = MatOptions {
+            nest: false,
+            ..options.clone()
+        };
+        assert!(layout_mats(&doc, &without_nest).is_err());
+        for voxel_mm in [0.05, 11.0, f64::NAN] {
+            let bad = MatOptions {
+                voxel_mm,
+                ..options.clone()
+            };
+            assert!(layout_mats(&doc, &bad).is_err(), "{voxel_mm}");
+        }
     }
 }

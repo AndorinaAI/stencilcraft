@@ -1,8 +1,10 @@
 # Machine driver architecture
 
 StencilCraft drives cutters from any manufacturer through one vendor-neutral
-pipeline in `crates/machine`. A job is described once; a driver made of three
-independent parts turns it into bytes on a wire:
+pipeline in the shared `craft-machine` crate. The driver source files below live
+in craft-libs under `crates/machine`. StencilCraft’s `stencilcraft-machine` crate
+adapts document polylines, forwards transport features and hosts the browser
+diagnostic. The driver turns each job into bytes on the wire.
 
 ```
 CutJob ──validate(Capabilities)──▶ Protocol::encode ──▶ CutProgram ──▶ Protocol::send ──▶ Transport
@@ -32,17 +34,25 @@ single-operation job the desktop app and the first CLI used.
 
 ### `Capabilities` (`capabilities.rs`, data in `crates/machine/machines.toml`)
 
-One row per machine: `protocol`, `support` (`supported` / `experimental` /
-`export-only` / `unsupported`), USB `vvvv:pppp`, `firmware` reply needle, cut
-width/length, media width, `roll_feed` (mat-free), `mats`, `tool_holders`,
-`tools`, `force`/`speed` ranges **with units** (`steps`, `mm/min`, laser `S`),
-`max_force_gf`, `bluetooth`, `regmarks`, `quad_regmarks`, `overcut`,
-`multi_pass`, `notes`. An absent value means *not publicly documented*; the
-validator treats it as "refuse" (force/speed → "set it on the panel"; cut width
-→ "pass the media size"), never as "guess".
+One row per machine: `protocol`, desktop setup/Make metadata (`stock_surface`:
+`sheet` (default) / `roller-carrier` / `work-area`; optional `preparation_mat_group`
+naming a group in `crates/layout/mat-groups.toml`; `make_export`: `vector` (default)
+/ `gcode`; `make_connections`: direct desktop transports, default none), `support`
+(`supported` / `experimental` / `export-only` / `unsupported`), USB `vvvv:pppp`,
+`firmware` reply needle, cut width/length, media width, `roll_feed` (mat-free),
+`mats`, `tool_holders`, `tools`, `force`/`speed` ranges **with units** (`steps`,
+`mm/min`, laser `S`), `max_force_gf`, `bluetooth`, `regmarks`, `quad_regmarks`,
+`overcut`, `multi_pass`, `notes`. For hardware limits and identity fields, an absent
+value means *not publicly documented*; the validator treats it as "refuse"
+(force/speed → "set it on the panel"; cut width → "pass the media size"), never as
+"guess".
 
-**Adding a model is data, not code**: add a `[[machine]]` row with an existing
-`protocol`. Users can do the same without rebuilding: `--machines my.toml`
+Add a built-in model as a `[[machine]]` row in craft-libs, then update the
+craft-libs pin and copy the matching `machines.toml` to StencilCraft’s
+`crates/machine/`. The Linux USB access script reads that copy without Cargo.
+A test checks it against the catalog embedded in the driver.
+
+Users can add models without rebuilding. `--machines my.toml`
 (CLI) loads a file of the same shape on top of the built-in table; rows with an
 existing id replace it (e.g. tighter limits for a worn machine). Tables are
 checked on load (unique ids, hex USB ids, ordered ranges, positive dimensions)
@@ -55,7 +65,7 @@ Tool ids: `autoblade`, `ratchet`, `deep-cut`, `kraft`, `rotary`, `punch`, `pen`,
 ### `Protocol` (`protocol/`)
 
 The command languages are `craft-plotter` (GP-GL incl. the Silhouette dialect, HP-GL, DMPL:
-encoders, device queries, reply parsers) and the local `stencilcraft-gcode` (G-code lines,
+encoders, device queries, reply parsers) and shared `craft-gcode` (G-code lines,
 Grbl real-time commands and replies). Each implementation below maps the job and the
 machine onto them and runs the session over the transport.
 
@@ -131,6 +141,78 @@ Both `BleTransport` backends carry the Silhouette cutter GATT service;
 `ble_gatt.rs` holds its layout and the public source it comes from. An OS-paired
 RFCOMM port also works through the serial transport. What has been verified on
 hardware is in [machine.md](machine.md).
+
+### Check a cutter in the browser
+
+Install Trunk and the Rust `wasm32-unknown-unknown` target. Start this standalone
+diagnostic from the repository root and open the local URL in a browser that
+supports the connection. Keep the page on localhost or HTTPS.
+
+```sh
+cd crates/machine
+CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS="--cfg=web_sys_unstable_apis" \
+  trunk serve cutter-check.html --locked
+```
+
+Close other applications using the cutter. For USB, select the matching model,
+choose **Check USB** and grant the device in the browser chooser. A successful
+check claims and releases the interface. It does not query firmware or verify
+data transfer. For **Check Bluetooth LE**, select a supported advertising cutter.
+The default filter requires the cutter service and model to avoid same-named
+Classic entries. If the browser does not yet know the service, try **Model name only**.
+Both modes open the same service before querying firmware.
+The page reports the validated firmware and readiness, then disconnects.
+For **Check Bluetooth Classic**, pair the cutter in system settings, select its
+model, then choose the cutter by name in the browser. Use a desktop browser with
+[Web Serial over Bluetooth](https://developer.chrome.com/blog/serial-over-bluetooth).
+The serial port chooser can include unrelated paired devices. Choose only your
+cutter. This path requires the Serial Port Profile (SPP) and works independently
+of LE service discovery. The browser handles addresses and channels. The
+`web-bluetooth` feature exposes `probe_silhouette_classic` alongside the LE check.
+It reads firmware, checks the model before requesting readiness, then closes
+the port. A timeout means the result is unknown. No check sends a job. Record the model, browser, OS and result when
+validating hardware. Do not include serial numbers or device addresses.
+
+**Browser transport foundation.** The optional `webusb` feature provides an
+awaitable byte pipe backed by `nusb` WebUSB. It is not wired to the browser UI
+or to the synchronous desktop job runner. The browser caller must start the
+permission chooser from a user gesture in a browser with WebUSB on a secure
+origin. The chooser is filtered to one exact built-in Silhouette USB profile;
+opening and claiming the interface sends no cutter protocol commands. No
+browser/device combination is hardware-verified here.
+
+The opt-in WebAssembly check (ordinary builds do not need this flag):
+
+```sh
+CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS="--cfg=web_sys_unstable_apis" \
+  cargo check --locked -p stencilcraft-machine --target wasm32-unknown-unknown --features webusb
+```
+
+WebUSB cannot cancel individual in-flight transfers. A dropped or failed
+transfer invalidates this connection, rather than letting a subsequent read
+consume stale data. A future browser session should reconnect explicitly after
+such a failure. Browser transfer boundaries are not protocol message boundaries.
+
+**Browser Bluetooth LE preview API.** The optional `web-bluetooth` feature uses
+the same async transport boundary and GATT profile to identify supported built-in
+Silhouette BLE profiles and read firmware and readiness. The chooser accepts
+built-in model names and names with a hyphen followed by a hexadecimal unit identifier.
+A complete firmware reply must identify the
+same model before readiness is queried. It requires Chrome with Web Bluetooth on a
+secure origin and a user-initiated chooser. It does not connect without
+permission or expose motion/cut commands. Classic uses the separate Web Serial check above. The LE API
+reports unsupported browsers and exits on timeout or disconnect; file export
+remains available independently. The browser app is not wired to this API
+yet. A Linux Cameo 4 test could open the Classic serial port intermittently,
+but the LE check could not find the cutter GATT service.
+
+Compile it with the scoped flag above and `--features web-bluetooth`.
+On Linux with BlueZ 5.88 and a Cameo 4, Chromium found the suffixed name.
+The service filter isolated the LE entry when BlueZ knew the service UUID.
+BlueZ reported services resolved but exposed no GATT service objects, and
+Chromium could not open the service. The LE check shows the browser's error
+when available. See [desktop BLE verification](machine.md#bluetooth-le-on-linux)
+for the native transport.
 
 ### `DeviceRegistry` (`registry.rs`)
 

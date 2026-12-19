@@ -256,34 +256,34 @@ impl StencilApp {
 
         Panel::new("Geometry")
             .footer(|ui, _| {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if IconButton::new(IconId::new("plus"))
-                        .label("Add shape")
-                        .show(ui)
-                        .response
-                        .clicked()
-                    {
-                        pass.assign = true;
-                    }
-                    if IconButton::new(IconId::new("plus"))
-                        .label("Group selection")
-                        .enabled(!selected_keys.is_empty())
-                        .show(ui)
-                        .response
-                        .clicked()
-                    {
-                        pass.make_group = true;
-                    }
-                    if IconButton::new(IconId::new("trash"))
-                        .label("Ungroup selected")
-                        .enabled(!selected_keys.is_empty())
-                        .show(ui)
-                        .response
-                        .clicked()
-                    {
-                        pass.ungroup = true;
-                    }
-                });
+                craft_ui::layout_components::Row::new()
+                    .fill_width()
+                    .align(craft_ui::layout::RowAlign::End)
+                    .show(ui, |ui, _| {
+                        if IconButton::new(IconId::new("trash"))
+                            .label("Ungroup selected")
+                            .enabled(!selected_keys.is_empty())
+                            .show(ui)
+                            .clicked()
+                        {
+                            pass.ungroup = true;
+                        }
+                        if IconButton::new(IconId::new("plus"))
+                            .label("Group selection")
+                            .enabled(!selected_keys.is_empty())
+                            .show(ui)
+                            .clicked()
+                        {
+                            pass.make_group = true;
+                        }
+                        if IconButton::new(IconId::new("plus"))
+                            .label("Add shape")
+                            .show(ui)
+                            .clicked()
+                        {
+                            pass.assign = true;
+                        }
+                    });
             })
             .show(ui, |ui, _| {
                 let _ = Section::fixed("Geometry")
@@ -387,7 +387,7 @@ impl StencilApp {
                     .size(ControlSize::Sm)
                     .tint(tint),
                 move |out| {
-                    if out.response.clicked() {
+                    if out.clicked() {
                         *hit.borrow_mut() = Some((id, TagTarget::Operation(op_id), out.response));
                     }
                 },
@@ -400,7 +400,7 @@ impl StencilApp {
                     .label(format!("More operations for {label}"))
                     .size(ControlSize::Sm),
                 move |out| {
-                    if out.response.clicked() {
+                    if out.clicked() {
                         *hit.borrow_mut() = Some((id, TagTarget::Overflow, out.response));
                     }
                 },

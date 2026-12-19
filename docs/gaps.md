@@ -60,7 +60,8 @@ clean-room posture for studying Silhouette Studio and Cricut Design Space.
    an operation set to passes 1 cannot override an explicit passes of 3). Under ADR 0003
    policy 2A, operations whose tool has no G-code driver (Score on a creaser, Draw on a
    pen, Punch, PrintThenCut) are skipped with one warning each and never burned as laser
-   passes; Engrave runs the Fill strategy by default (sweep scan lines at the operation's
+   passes. Perforate is skipped with a warning rather than cutting a continuous outline.
+   Engrave runs the Fill strategy by default (sweep scan lines at the operation's
    angle and line interval) and can switch to Raster per operation (image luminance
    sampled at the raster line interval, with grayscale/threshold/dither modes); Raster
    operations hold image members and refuse shapes, and removing an image drops it from
@@ -73,17 +74,15 @@ clean-room posture for studying Silhouette Studio and Cricut Design Space.
    operation), reporting the operation name in the error. An open path or a fill that
    sweeps no line falls back to tracing the contour rather than emitting nothing. In the
    G-code preview a feed move with `S0` is an overscan run, not a cut path, so preview
-   path counts match the burning scan lines. Perforate, KissCut and DieCut still emit
+   path counts match the burning scan lines. KissCut and DieCut still emit
    today's contour until their strategies exist; passes above 10 are clamped with a
    warning. Profiles are GUI-only (no
    control-channel or MCP method), a gap against AGENTS rule 14. Missing: a material/machine preset table (the right
    numbers for a diode on 3 mm ply are the operator's, not a guess), separate
    first/last-pass settings, Z-based knife/plotter mode with per-pass depth, lead-in
    and lead-out, and corner power compensation on acceleration-limited machines.
-   **Local ownership:** the Grbl writer and reply parsers live in `crates/gcode`
-   (`writer`, `grbl`) alongside the preview parser, so the dialect can be validated and
-   developed in one crate; `crates/machine` encodes through `stencilcraft-gcode`. Moving
-   the settled writer back to craft-libs remains a future option, not a Phase 3 blocker.
+   **Ownership:** the GRBL writer and reply parser live in shared `craft-gcode`.
+   StencilCraft keeps operation dispatch, settings policy, and the export preview locally.
 5. **DXF**: layers carry operation colours (red cut, blue engrave; hidden layers are
    written with a negative index, the DXF "layer off" convention) so CAM tools that
    sort by colour do the right thing. Import reads LINE, LWPOLYLINE (bulges), POLYLINE,
@@ -114,7 +113,7 @@ clean-room posture for studying Silhouette Studio and Cricut Design Space.
    command set is not wrapped in dedicated tools, the JSON channel
    has no fuzz corpus, and a request can only be answered while the window is alive. (The
    document reader does have a malformed-input no-panic corpus now.)
-9. **wasm**: no web build.
+9. **wasm**: the editor preview supports local files and downloads. Full export parity and machine jobs remain open.
 10. **ci**: `xtask layers` checks dependencies by reading manifests (cheap and honest),
    but there is no `cleanroom`/`assets` check yet; `ASSETS.md` is enforced by review only.
 11. **Raster trace**: PNG, JPEG, BMP, GIF, TIFF and WebP import as placed image objects
@@ -165,7 +164,8 @@ clean-room posture for studying Silhouette Studio and Cricut Design Space.
     Glyphs panel. Missing: selecting a range of letters and styling it, underline and the
     wrap bar (the craft-libs `TextSpec` has no runs or wrap width).
 20. **Replicate and nesting**: engine commands and desktop panels cover directional,
-    mirrored, array, radial and fill-page copies. Production mat planning has nesting;
+    mirrored, array, radial and fill-page copies. Production mat planning has nesting, by
+    bounding boxes or by outline (voxel) with a reported bounding-box fallback;
     an integrated desktop mat preview and hardware validation remain open.
 21. **Cut job settings**: Make offers job-wide cut/draw, tool, holder, passes, mirror, pressure, speed and AutoBlade depth; per-layer controls remain missing. cut order (none/speed/roller), interior contours first,
     closed-contour overcut and line-segment overcut exist as job settings (CLI `cut`, MCP
@@ -176,7 +176,7 @@ clean-room posture for studying Silhouette Studio and Cricut Design Space.
     colour, assigning lines to tool holder 1 or 2 (or skipping them) on the cut preview,
     and advanced material settings (acceleration, track enhancing, kraft-blade loop
     corners).
-22. **Machine connection**: Linux BLE finds paired cutters and has verified Cameo 4 firmware/status queries and blade-up movement; cutting and Classic RFCOMM remain unverified. macOS finds advertising BLE cutters and has verified Cameo 5 firmware, status and tool queries and a Test Cut that ran to completion, at the wrong scale and origin (#211); it has no Classic transport; Windows has no Bluetooth transport. CLI supports serial/CDC and feature-gated USB bulk, device
+22. **Machine connection**: Linux BLE finds paired cutters and has verified Cameo 4 firmware/status queries and blade-up movement; Linux Classic lists paired serial cutters and a Cameo 4 answered firmware and status queries. Reconnection is intermittent. Channel detection and cutting verification remain open. macOS finds advertising BLE cutters and has verified Cameo 5 firmware, status and tool queries and a Test Cut that ran to completion, at the wrong scale and origin (#211); it has no Classic transport; Windows has no Bluetooth transport. CLI supports serial/CDC and feature-gated USB bulk, device
     discovery and status queries; USB and registration-mark sessions need real hardware
     validation. Desktop USB and BLE discovery and submission are available (paired cutters on Linux, a scan for advertising cutters on macOS); live status, active Bluetooth scanning on Linux, interactive mat preview,
     multi-cutter output and batch jobs remain open. Cricut hardware control is out of
@@ -295,10 +295,10 @@ clean-room posture for studying Silhouette Studio and Cricut Design Space.
 45. **Templates and Guide layers**: a layer can be a guide layer (Layers panel: shown,
     never cut). Panels › Templates adds sizing backgrounds (shirts, mug wraps, card blanks, a
     tote) on a Templates guide layer. Missing: document presets ("base type").
-46. **Make-screen validation**: missing checks for each machine's limits: Smart Materials
+46. **Make-screen validation**: desktop Cricut preparation offers ordinary compatible mats,
+    their usable cut areas, and model-specific matless availability. Missing checks for each machine's limits: Smart Materials
     minimum and maximum lengths, card mats (2×2, 1×2, Joy), Print Then Cut usable area
-    and page size, and roller margins. Also missing: per-machine default load type and
-    page size, and remembering the material between mats.
+    and page size, and roller margins. Also missing: remembering the material between mats.
 47. **Upload cleanup**: Effect › Erase Colour clears a colour (connected or everywhere)
     from a placed image, and its Brush mode erases under a stroke. Missing: a Restore brush (the
     document keeps no original pixels),

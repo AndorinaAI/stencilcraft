@@ -312,11 +312,11 @@ fn uat13_an_open_path_warns_and_the_legend_says_empty() {
         "the legend reports the skipped operation: {rows:?}"
     );
 
-    // The starter's closed engrave band still fills without a warning.
-    let mut starter = boot_path("starter.stencilcraft");
-    let (text, status) = export_gcode(&mut starter);
+    // A closed region with explicit Fill settings still fills without a warning.
+    let mut closed = boot_path("phase6/sweep-fill.stencilcraft");
+    let (text, status) = export_gcode(&mut closed);
     assert!(status.contains("exported G-code"), "status: {status}");
-    assert!(!burns(&text).is_empty(), "the starter's band fills");
+    assert!(!burns(&text).is_empty(), "the closed region fills");
     assert!(!status.contains("skipped"), "no path is skipped: {status}");
 }
 

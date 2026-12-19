@@ -573,7 +573,10 @@ pub fn devices_command(args: &[String]) -> Result<(), String> {
     usb_devices(&reg, args.iter().any(|a| a == "--status"))
 }
 
-#[cfg(feature = "usb")]
+#[cfg(all(
+    feature = "usb",
+    not(any(target_arch = "wasm32", target_os = "freebsd"))
+))]
 fn usb_devices(reg: &DeviceRegistry, status: bool) -> Result<(), String> {
     let all = machine::list_usb_devices().map_err(|e| e.to_string())?;
     if all.is_empty() {
@@ -603,7 +606,10 @@ fn usb_devices(reg: &DeviceRegistry, status: bool) -> Result<(), String> {
     Ok(())
 }
 
-#[cfg(not(feature = "usb"))]
+#[cfg(not(all(
+    feature = "usb",
+    not(any(target_arch = "wasm32", target_os = "freebsd"))
+)))]
 fn usb_devices(_reg: &DeviceRegistry, _status: bool) -> Result<(), String> {
     Err(
         "devices needs USB support: cargo run -p stencilcraft-cli --features usb -- devices \

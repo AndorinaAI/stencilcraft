@@ -135,7 +135,8 @@ else
     --device=dri \
     --device=all \
     --filesystem=xdg-documents \
-    --filesystem=xdg-pictures
+    --filesystem=xdg-pictures \
+    --filesystem=xdg-data/craft-fonts:ro
 
   ostree init --mode=archive --repo="$WORK/repo"
   ostree config --repo="$WORK/repo" set core.min-free-space-percent 0

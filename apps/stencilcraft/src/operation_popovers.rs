@@ -6,6 +6,7 @@ use craft_ui::buttons::Button;
 use craft_ui::choice::Checkbox;
 use craft_ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _, Trigger};
 use craft_ui::display::Text;
+use craft_ui::layout_components::Row;
 use craft_ui::menu::{Menu, MenuItem};
 use craft_ui::pickers::Select;
 use craft_ui::text::{NumberField, TextField};
@@ -72,7 +73,7 @@ pub(crate) fn colour_picker_body(
     }
 
     let mut clear = false;
-    ui.horizontal(|ui| {
+    Row::new().show(ui, |ui, _| {
         if clearable
             && Button::new("Clear colour")
                 .size(ControlSize::Sm)
@@ -87,6 +88,21 @@ pub(crate) fn colour_picker_body(
         .show(ui)
         .clicked();
     (clear, close)
+}
+
+/// Record an explicit Engrave strategy and seed its settings block, so a Fill or Raster
+/// choice exports sweep or raster output instead of the legacy trace fallback.
+fn choose_strategy(
+    settings: &mut stencilcraft_doc::OperationSettings,
+    strategy: stencilcraft_doc::Strategy,
+) {
+    settings.strategy = Some(strategy);
+    if strategy == stencilcraft_doc::Strategy::Raster && settings.raster.is_none() {
+        settings.raster = Some(Default::default());
+    }
+    if strategy == stencilcraft_doc::Strategy::Fill && settings.fill.is_none() {
+        settings.fill = Some(Default::default());
+    }
 }
 
 impl StencilApp {
@@ -214,11 +230,12 @@ impl StencilApp {
             .show(ui, |ui, _| {
                 let field = TextField::new("Operation name", Bind::bound(&mut text))
                     .id_salt("operation-rename-name")
+                    .submits()
                     .show(ui);
-                if field.response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                if field.submitted {
                     commit = true;
                 }
-                ui.horizontal(|ui| {
+                Row::new().show(ui, |ui, _| {
                     if Button::new("Rename")
                         .size(ControlSize::Sm)
                         .show(ui)
@@ -277,8 +294,7 @@ impl StencilApp {
             .op_settings_engine
             .is_some_and(|engine| engine != self.engine.instance_id())
         {
-            // The document this popover was opened on is gone: its draft and any
-            // pending member drop must not touch a same-numbered operation.
+            // A draft from the previous document must not touch a same-numbered operation.
             self.op_settings = None;
             self.op_settings_open = false;
             self.op_settings_engine = None;
@@ -293,10 +309,6 @@ impl StencilApp {
                 .iter()
                 .map(|preset| Entry::new(preset.kind(), preset.label()))
                 .collect();
-        let engine_id = self.engine.instance_id();
-        let pending_id = egui::Id::unique(("operation-settings-drop", engine_id, id));
-        let mut pending: Option<(stencilcraft_doc::OperationSettings, String)> =
-            ui.data(|data| data.get_temp(pending_id));
         let mut strategy = op.effective_strategy();
         let _ = craft_ui::popover::Popover::new("Operation settings", Bind::bound(&mut open))
             .opened_by(&anchor)
@@ -310,46 +322,7 @@ impl StencilApp {
                     let before = strategy;
                     let _ = Select::new("Strategy", Bind::bound(&mut strategy), &entries).show(ui);
                     if strategy != before {
-                        settings.strategy = Some(strategy);
-                        if strategy == stencilcraft_doc::Strategy::Raster
-                            && settings.raster.is_none()
-                        {
-                            settings.raster = Some(Default::default());
-                        }
-                        if strategy == stencilcraft_doc::Strategy::Fill && settings.fill.is_none() {
-                            settings.fill = Some(Default::default());
-                        }
-                    }
-                }
-                if let Some((_, message)) = &pending {
-                    let _ = Text::new(format!("Members need review: {message}")).show(ui);
-                    if Button::new("Switch and drop members")
-                        .size(ControlSize::Sm)
-                        .show(ui)
-                        .clicked()
-                    {
-                        // Re-read the live settings: edits made while the prompt was
-                        // open must not be replaced by the failed snapshot.
-                        if let Some(live) = self
-                            .engine
-                            .doc
-                            .operations
-                            .iter()
-                            .find(|op| op.id == id)
-                            .map(|op| op.settings.clone())
-                        {
-                            let _ = self.run_command_result(Command::Document(
-                                DocumentCommand::OperationSetSettings {
-                                    id,
-                                    settings: live,
-                                    drop_incompatible_members: true,
-                                },
-                            ));
-                        }
-                        pending = None;
-                        ui.data_mut(|data| {
-                            data.remove::<(stencilcraft_doc::OperationSettings, String)>(pending_id)
-                        });
+                        choose_strategy(&mut settings, strategy);
                     }
                 }
                 strategy_parameters(ui, &mut settings, op.kind);
@@ -374,11 +347,13 @@ impl StencilApp {
                         false
                     }
                 };
-                ui.horizontal(|ui| {
-                    let _ = number(ui, "Power", &mut settings.power, 0.0..=100.0, "{n}%");
+                Row::new().show(ui, |ui, _| {
+                    number(ui, "Power", &mut settings.power, 0.0..=100.0, "{n}%")
                 });
-                ui.horizontal(|ui| {
-                    let _ = number(
+                let _ =
+                    Text::new("For G-code, 0% power and 1 pass use the export defaults.").show(ui);
+                Row::new().show(ui, |ui, _| {
+                    number(
                         ui,
                         "Speed",
                         &mut settings.speed_mm_per_min,
@@ -386,7 +361,7 @@ impl StencilApp {
                         "{n} mm/min",
                     );
                 });
-                ui.horizontal(|ui| {
+                Row::new().show(ui, |ui, _| {
                     let _ = Text::new("Passes").show(ui);
                     let mut passes = settings.passes as f64;
                     let edit = NumberField::new("Passes", Bind::given(Some(passes)))
@@ -398,7 +373,7 @@ impl StencilApp {
                         settings.passes = passes.round().max(1.0) as u32;
                     }
                 });
-                ui.horizontal(|ui| {
+                Row::new().show(ui, |ui, _| {
                     number(
                         ui,
                         "Focus",
@@ -412,7 +387,7 @@ impl StencilApp {
                     strategy,
                     stencilcraft_doc::Strategy::Fill | stencilcraft_doc::Strategy::Raster
                 ) {
-                    ui.horizontal(|ui| {
+                    Row::new().show(ui, |ui, _| {
                         number(ui, "Kerf", &mut settings.kerf_mm, 0.0..=10.0, "{n} mm")
                     });
                 }
@@ -430,17 +405,15 @@ impl StencilApp {
             // kind's default; a custom name is kept.
             self.set_operation_kind(id, kind);
         }
-        if settings != op.settings
-            && let Err(error) =
-                self.run_command_result(Command::Document(DocumentCommand::OperationSetSettings {
-                    id,
-                    settings: settings.clone(),
-                    drop_incompatible_members: false,
-                }))
-        {
-            pending = Some((settings, error.to_string()));
+        if settings != op.settings {
+            // All members survive a strategy change. A rejected edit is a settings
+            // error, which run_command reports in the status bar.
+            self.run_command(Command::Document(DocumentCommand::OperationSetSettings {
+                id,
+                settings,
+                drop_incompatible_members: false,
+            }));
         }
-        ui.data_mut(|data| data.insert_temp(pending_id, pending));
         if open && !close {
             self.op_settings = Some((id, anchor));
         } else {
@@ -576,8 +549,8 @@ pub(crate) fn strategy_parameters(
     if strategy == stencilcraft_doc::Strategy::Fill
         && kind == stencilcraft_doc::OperationKind::Engrave
     {
-        fill_touched |= ui
-            .horizontal(|ui| {
+        fill_touched |= Row::new()
+            .show(ui, |ui, _| {
                 number(
                     ui,
                     "Line interval",
@@ -586,15 +559,22 @@ pub(crate) fn strategy_parameters(
                     "{n} mm",
                 )
             })
-            .inner;
-        fill_touched |= ui
-            .horizontal(|ui| number(ui, "Angle", &mut fill.angle_deg, -360.0..=360.0, "{n}°"))
-            .inner;
-        fill_touched |= ui
-            .horizontal(|ui| number(ui, "Overscan", &mut fill.overscan_mm, 0.0..=50.0, "{n} mm"))
-            .inner;
-        fill_touched |= ui
-            .horizontal(|ui| {
+            .inner
+            .unwrap_or(false);
+        fill_touched |= Row::new()
+            .show(ui, |ui, _| {
+                number(ui, "Angle", &mut fill.angle_deg, -360.0..=360.0, "{n}°")
+            })
+            .inner
+            .unwrap_or(false);
+        fill_touched |= Row::new()
+            .show(ui, |ui, _| {
+                number(ui, "Overscan", &mut fill.overscan_mm, 0.0..=50.0, "{n} mm")
+            })
+            .inner
+            .unwrap_or(false);
+        fill_touched |= Row::new()
+            .show(ui, |ui, _| {
                 number(
                     ui,
                     "Flatten tolerance",
@@ -603,7 +583,8 @@ pub(crate) fn strategy_parameters(
                     "{n} mm",
                 )
             })
-            .inner;
+            .inner
+            .unwrap_or(false);
         let serpentine = fill.bidirectional;
         let _ = Checkbox::new(Bind::bound(&mut fill.bidirectional))
             .label("Serpentine")
@@ -626,8 +607,8 @@ pub(crate) fn strategy_parameters(
     if strategy == stencilcraft_doc::Strategy::Raster
         && kind == stencilcraft_doc::OperationKind::Engrave
     {
-        raster_touched |= ui
-            .horizontal(|ui| {
+        raster_touched |= Row::new()
+            .show(ui, |ui, _| {
                 number(
                     ui,
                     "Line interval",
@@ -636,9 +617,10 @@ pub(crate) fn strategy_parameters(
                     "{n} mm",
                 )
             })
-            .inner;
-        raster_touched |= ui
-            .horizontal(|ui| {
+            .inner
+            .unwrap_or(false);
+        raster_touched |= Row::new()
+            .show(ui, |ui, _| {
                 number(
                     ui,
                     "Overscan",
@@ -647,11 +629,46 @@ pub(crate) fn strategy_parameters(
                     "{n} mm",
                 )
             })
-            .inner;
+            .inner
+            .unwrap_or(false);
     }
     if raster_touched {
         settings.raster = Some(raster);
         changed = true;
     }
     changed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::choose_strategy;
+    use stencilcraft_doc::{OperationSettings, Strategy};
+
+    #[test]
+    fn choosing_fill_seeds_the_sweep_settings() {
+        let mut settings = OperationSettings::default();
+        assert!(settings.fill.is_none());
+        choose_strategy(&mut settings, Strategy::Fill);
+        assert_eq!(settings.strategy, Some(Strategy::Fill));
+        assert!(settings.fill.is_some(), "Fill must not fall back to trace");
+    }
+
+    #[test]
+    fn choosing_fill_keeps_the_sweep_settings_already_set() {
+        let mut settings = OperationSettings::default();
+        let fill = stencilcraft_doc::SweepSettings {
+            angle_deg: 45.0,
+            ..Default::default()
+        };
+        settings.fill = Some(fill);
+        choose_strategy(&mut settings, Strategy::Fill);
+        assert_eq!(settings.fill.map(|f| f.angle_deg), Some(45.0));
+    }
+
+    #[test]
+    fn choosing_raster_seeds_the_raster_settings() {
+        let mut settings = OperationSettings::default();
+        choose_strategy(&mut settings, Strategy::Raster);
+        assert!(settings.raster.is_some());
+    }
 }

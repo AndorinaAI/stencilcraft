@@ -3,6 +3,7 @@
 
 use craft_ui::choice::{Checkbox, Segmented};
 use craft_ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _};
+use craft_ui::layout_components::Row;
 use craft_ui::sections::Panel;
 use eframe::egui;
 use stencilcraft_doc::Document;
@@ -170,10 +171,10 @@ impl StencilApp {
                     ("Inset", "marks-inset", &mut marks.inset_mm, 0.0..=100.0),
                 ] {
                     labelled(ui, label, |ui| {
-                        number_enabled(ui, id, label, value, range, "{n} mm", on);
+                        number_enabled(ui, id, label, value, range.clone(), "{n} mm", on);
                     });
                 }
-                ui.horizontal(|ui| {
+                Row::new().show(ui, |ui, _| {
                     let _ = Checkbox::new(Bind::bound(&mut marks.bleed))
                         .label("Bleed")
                         .enabled(on)
@@ -201,7 +202,7 @@ impl StencilApp {
                         ),
                     );
                 }
-                ui.horizontal(|ui| {
+                Row::new().show(ui, |ui, _| {
                     print = button(ui, "Print…", on);
                     defaults = button(
                         ui,

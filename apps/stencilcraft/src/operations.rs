@@ -131,12 +131,24 @@ pub struct Definition {
     pub strategy: Strategy,
 }
 
-/// The saved-list caps (T-3-07): at most this many readable profiles are kept
-/// from one file, and at most this many unreadable entries across profiles and
-/// definitions. Entries beyond a cap are dropped and counted in `ignored`.
-pub const MAX_SAVED_PROFILES: usize = 1000;
-/// See [`MAX_SAVED_PROFILES`].
-pub const MAX_RAW_ENTRIES: usize = 10_000;
+/// The default for the `profile_limit` preference: how many profiles the library takes in.
+///
+/// The limit guards the entry points, where input is untrusted or unbounded: importing a
+/// file over it is refused whole, and extracting or creating stops when the library is at it.
+/// It never touches what is already saved: loading and saving keep every entry, and a library
+/// already above the limit (a hand-edited settings file, an older version) only gets a warning.
+pub const DEFAULT_PROFILE_LIMIT: usize = 1000;
+
+/// The warning shown when `count` profiles are above the user's `limit`, or
+/// `None` while the library is within it.
+pub fn profile_limit_warning(count: usize, limit: usize) -> Option<String> {
+    (count > limit).then(|| {
+        crate::i18n::fill(
+            "the profile library holds {count} profiles, above the profile limit of {limit} (profile_limit in the settings file)",
+            &[("count", &count.to_string()), ("limit", &limit.to_string())],
+        )
+    })
+}
 
 /// A `Vec<T>` that keeps the entries it can read and holds every entry it could
 /// not read aside, so one hostile profile or definition never costs the others.
@@ -147,8 +159,9 @@ pub struct Lenient<T> {
     /// Values that failed to deserialize as `T`, stored structurally as the
     /// store's JSON value and written back beside the readable items.
     unreadable: Vec<serde_json::Value>,
-    /// Entries dropped because a cap was reached on load.
-    ignored: usize,
+    /// The saved field was not an array, so its one value sits in `unreadable`. While nothing
+    /// else is added it is written back as it was read, not as a one-element array.
+    was_not_an_array: bool,
 }
 
 impl<T> Default for Lenient<T> {
@@ -156,7 +169,7 @@ impl<T> Default for Lenient<T> {
         Self {
             items: Vec::new(),
             unreadable: Vec::new(),
-            ignored: 0,
+            was_not_an_array: false,
         }
     }
 }
@@ -179,20 +192,6 @@ impl<T> Lenient<T> {
     /// How many unreadable entries are held aside.
     pub fn unreadable_len(&self) -> usize {
         self.unreadable.len()
-    }
-
-    /// How many entries were dropped because a saved list was over a cap.
-    pub fn ignored(&self) -> usize {
-        self.ignored
-    }
-
-    /// Drops unreadable entries from the end until at most `max` remain,
-    /// counting the drops.
-    fn drop_raw_beyond(&mut self, max: usize) {
-        while self.unreadable.len() > max {
-            self.unreadable.pop();
-            self.ignored += 1;
-        }
     }
 }
 
@@ -225,25 +224,16 @@ where
             LenientRepr::Many(entries) => {
                 for entry in entries {
                     match entry {
-                        LenientEntry::Known(item) => {
-                            if out.items.len() < MAX_SAVED_PROFILES {
-                                out.items.push(item);
-                            } else {
-                                out.ignored += 1;
-                            }
-                        }
-                        LenientEntry::Raw(raw) => {
-                            if out.unreadable.len() < MAX_RAW_ENTRIES {
-                                out.unreadable.push(raw);
-                            } else {
-                                out.ignored += 1;
-                            }
-                        }
+                        LenientEntry::Known(item) => out.items.push(item),
+                        LenientEntry::Raw(raw) => out.unreadable.push(raw),
                     }
                 }
             }
             // The field is not an array: keep the whole value aside intact.
-            LenientRepr::One(raw) => out.unreadable.push(raw),
+            LenientRepr::One(raw) => {
+                out.unreadable.push(raw);
+                out.was_not_an_array = true;
+            }
         }
         Ok(out)
     }
@@ -256,6 +246,12 @@ impl<T: Serialize> Serialize for Lenient<T> {
     {
         use serde::ser::SerializeSeq;
 
+        if let [raw] = self.unreadable.as_slice()
+            && self.was_not_an_array
+            && self.items.is_empty()
+        {
+            return raw.serialize(serializer);
+        }
         let mut seq = serializer.serialize_seq(Some(self.items.len() + self.unreadable.len()))?;
         for item in &self.items {
             seq.serialize_element(item)?;
@@ -267,31 +263,12 @@ impl<T: Serialize> Serialize for Lenient<T> {
     }
 }
 
-/// Trims unreadable entries so profiles and definitions together keep at most
-/// [`MAX_RAW_ENTRIES`], counting what is dropped.
-pub fn enforce_raw_cap(definitions: &mut Lenient<Definition>, profiles: &mut Lenient<Profile>) {
-    let total = definitions.unreadable_len() + profiles.unreadable_len();
-    if total <= MAX_RAW_ENTRIES {
-        return;
-    }
-    let excess = total - MAX_RAW_ENTRIES;
-    let keep = definitions.unreadable_len().saturating_sub(excess);
-    definitions.drop_raw_beyond(keep);
-    let total = definitions.unreadable_len() + profiles.unreadable_len();
-    if total > MAX_RAW_ENTRIES {
-        let keep = profiles
-            .unreadable_len()
-            .saturating_sub(total - MAX_RAW_ENTRIES);
-        profiles.drop_raw_beyond(keep);
-    }
-}
-
 /// True when a definition id is out of range or appears twice.
 fn definitions_need_rekey(definitions: &[Definition]) -> bool {
     let mut seen = std::collections::BTreeSet::new();
     definitions
         .iter()
-        .any(|d| d.id == 0 || d.id == u64::MAX || !seen.insert(d.id))
+        .any(|d| d.id == 0 || d.id > MAX_PROFILE_ID || !seen.insert(d.id))
 }
 
 /// Re-keys every definition from 1 in file order and remaps profile references,
@@ -335,7 +312,7 @@ fn ensure_definition_inner(
         .map(|d| d.id)
         .max()
         .and_then(|max| max.checked_add(1))
-        .filter(|id| *id != 0 && *id != u64::MAX);
+        .filter(|id| *id != 0 && *id <= MAX_PROFILE_ID);
     let id = match next {
         Some(id) if !definitions_need_rekey(&definitions.items) => id,
         _ => {
@@ -376,7 +353,7 @@ pub enum NewProfileError {
     UnknownDefinition,
     /// The chosen pair has no physical kind, such as Guide.
     UnsupportedPair,
-    /// The library already holds [`MAX_SAVED_PROFILES`] profiles (T-3-25).
+    /// The library is at its profile limit.
     TooManyProfiles,
     /// The profile id space is used up.
     IdsExhausted,
@@ -387,7 +364,7 @@ impl std::fmt::Display for NewProfileError {
         let text = match self {
             Self::UnknownDefinition => "unknown definition",
             Self::UnsupportedPair => "that tool and strategy have no operation",
-            Self::TooManyProfiles => "the profile library is full",
+            Self::TooManyProfiles => "the profile library is at its limit",
             Self::IdsExhausted => "no profile id is left",
         };
         f.write_str(text)
@@ -464,7 +441,9 @@ pub fn kind_label(kind: OperationKind) -> String {
 /// kinds without a G-code driver.
 pub fn emission_label(kind: OperationKind) -> String {
     match kind.process() {
-        Some(Process::Laser) => format!("Laser ({})", strategy_label(kind.strategy())),
+        Some(Process::Laser) if stencilcraft_gcode::support(kind).is_ok() => {
+            format!("Laser ({})", strategy_label(kind.strategy()))
+        }
         _ => kind_label(kind),
     }
 }
@@ -565,6 +544,7 @@ pub fn new_profile_from_definition(
     profiles: &mut Lenient<Profile>,
     choice: DefinitionChoice,
     color: impl Into<String>,
+    limit: usize,
 ) -> Result<usize, NewProfileError> {
     let (process, strategy) = match choice {
         DefinitionChoice::Existing(id) => {
@@ -578,7 +558,7 @@ pub fn new_profile_from_definition(
     let Some(kind) = kind_for(process, strategy) else {
         return Err(NewProfileError::UnsupportedPair);
     };
-    if profiles.len() >= MAX_SAVED_PROFILES {
+    if profiles.len() >= limit {
         return Err(NewProfileError::TooManyProfiles);
     }
     let Some(id) = next_profile_id(&profiles.items) else {
@@ -702,16 +682,59 @@ pub fn profile_key(kind: OperationKind, settings: &stencilcraft_doc::OperationSe
 /// The largest profile id: profiles are stored in TOML, whose integers are signed 64-bit.
 pub(crate) const MAX_PROFILE_ID: u64 = i64::MAX as u64;
 
-/// The next free profile id after the highest in `profiles`, or `None` when the id space
-/// is used up. Id 0 is reserved and never handed out.
+/// The next free profile id after the highest in `profiles`. When the highest id has reached
+/// the storable limit (or `u64::MAX`), the lowest unused id is handed out instead. `None` only
+/// when every id is taken. Id 0 is reserved and never handed out.
 pub fn next_profile_id(profiles: &[Profile]) -> Option<u64> {
     let next = profiles
         .iter()
         .map(|p| p.id)
         .max()
         .unwrap_or(0)
-        .checked_add(1)?;
-    (next <= MAX_PROFILE_ID).then_some(next)
+        .checked_add(1);
+    if let Some(next) = next.filter(|next| *next <= MAX_PROFILE_ID) {
+        return Some(next);
+    }
+    let used: std::collections::BTreeSet<u64> = profiles.iter().map(|p| p.id).collect();
+    (1..=profiles.len() as u64 + 1).find(|id| !used.contains(id))
+}
+
+/// Hands out profile ids for a batch, such as an import, in constant time each: `next_profile_id`
+/// scans the whole library, which is quadratic when called once per imported profile.
+pub struct IdPool {
+    used: std::collections::HashSet<u64>,
+    next: u64,
+}
+
+impl IdPool {
+    pub fn new(profiles: &[Profile]) -> Self {
+        let used: std::collections::HashSet<u64> = profiles.iter().map(|p| p.id).collect();
+        let next = used.iter().copied().max().unwrap_or(0).saturating_add(1);
+        Self { used, next }
+    }
+
+    /// Whether `id` is already in the library or was handed out.
+    pub fn is_taken(&self, id: u64) -> bool {
+        self.used.contains(&id)
+    }
+
+    /// Marks an id the caller keeps as used.
+    pub fn take(&mut self, id: u64) {
+        self.used.insert(id);
+    }
+
+    /// The next free id: above the highest while that is storable, else the lowest unused one.
+    /// `None` only when every id is taken. Id 0 is reserved and never handed out.
+    pub fn allocate(&mut self) -> Option<u64> {
+        while self.next <= MAX_PROFILE_ID {
+            let id = self.next;
+            self.next += 1;
+            if self.used.insert(id) {
+                return Some(id);
+            }
+        }
+        (1..=MAX_PROFILE_ID).find(|id| self.used.insert(*id))
+    }
 }
 
 /// What [`extract_profiles`] did.
@@ -726,9 +749,10 @@ pub struct Extraction {
     /// Operations skipped because their settings held a non-finite number.
     pub skipped_non_finite: usize,
     /// Operations left out because the library already held the saved-profile cap.
-    pub skipped_at_capacity: usize,
     /// Extraction stopped early because no profile id was left to hand out.
     pub ids_exhausted: bool,
+    /// Extraction stopped early because the library is at its profile limit.
+    pub library_full: bool,
 }
 
 /// Extract a profile from every operation whose definition+settings are not
@@ -739,6 +763,7 @@ pub fn extract_profiles(
     profiles: &mut Lenient<Profile>,
     definitions: &mut Lenient<Definition>,
     ops: &[stencilcraft_doc::Operation],
+    limit: usize,
 ) -> Extraction {
     let mut report = Extraction::default();
     for op in ops {
@@ -761,9 +786,9 @@ pub fn extract_profiles(
             {
                 continue;
             }
-            if profiles.len() >= MAX_SAVED_PROFILES {
-                report.skipped_at_capacity += 1;
-                continue;
+            if profiles.items.len() >= limit {
+                report.library_full = true;
+                return report;
             }
             let Some(id) = next_profile_id(&profiles.items) else {
                 report.ids_exhausted = true;
@@ -781,9 +806,9 @@ pub fn extract_profiles(
             report.added += 1;
             report.reused_definitions += 1;
         } else {
-            if profiles.len() >= MAX_SAVED_PROFILES {
-                report.skipped_at_capacity += 1;
-                continue;
+            if profiles.items.len() >= limit {
+                report.library_full = true;
+                return report;
             }
             let Some(id) = next_profile_id(&profiles.items) else {
                 report.ids_exhausted = true;
@@ -1186,6 +1211,31 @@ mod tests {
     }
 
     #[test]
+    fn ensure_definition_rekeys_before_an_id_leaves_the_storage_range() {
+        let mut definitions = Lenient::default();
+        definitions.push(definition(i64::MAX as u64, Process::Laser, Strategy::Line));
+        let mut profiles = Lenient::default();
+        let mut a = profile(1, "A", OperationKind::Cut);
+        a.definition = i64::MAX as u64;
+        profiles.push(a);
+
+        let id = ensure_definition(
+            &mut definitions,
+            &mut profiles,
+            Process::Laser,
+            Strategy::Fill,
+        );
+
+        assert!(
+            definitions
+                .iter()
+                .all(|d| d.id != 0 && d.id <= i64::MAX as u64)
+        );
+        assert!(id <= i64::MAX as u64);
+        assert_eq!(profiles[0].definition, 1);
+    }
+
+    #[test]
     fn extraction_shares_one_definition_per_kind() {
         let mut definitions = Lenient::default();
         let mut profiles = Lenient::default();
@@ -1194,12 +1244,129 @@ mod tests {
             operation(2, "Cut B", OperationKind::Cut, 20.0),
             operation(3, "Engrave", OperationKind::Engrave, 30.0),
         ];
-        let report = extract_profiles(&mut profiles, &mut definitions, &ops);
+        let report = extract_profiles(&mut profiles, &mut definitions, &ops, DEFAULT_PROFILE_LIMIT);
         assert_eq!(report.added, 3);
         assert_eq!(profiles.len(), 3);
         assert_eq!(definitions.len(), 2);
         assert_eq!(profiles[0].definition, profiles[1].definition);
         assert_ne!(profiles[0].definition, profiles[2].definition);
+    }
+
+    #[test]
+    fn a_saved_field_that_is_not_an_array_is_written_back_as_it_was() {
+        let doc = craft_settings::document::parse("definitions = \"kept\"\n").expect("valid TOML");
+        let (mut probe, _errors) =
+            craft_settings::document::deserialize_sections::<LenientProbe>(&doc);
+        let written = serde_json::to_value(&probe.definitions).expect("serializes");
+        assert_eq!(written, serde_json::json!("kept"));
+        probe
+            .definitions
+            .push(definition(1, Process::Laser, Strategy::Line));
+        let written = serde_json::to_value(&probe.definitions).expect("serializes");
+        assert_eq!(
+            written.as_array().map(Vec::len),
+            Some(2),
+            "once something is added the old value stays beside it"
+        );
+    }
+
+    #[test]
+    fn a_highest_id_of_u64_max_still_leaves_a_free_id() {
+        let profiles = [profile(u64::MAX, "Top", OperationKind::Cut)];
+        let id = next_profile_id(&profiles).expect("lower ids are free");
+        assert!(id != 0 && id <= MAX_PROFILE_ID);
+    }
+
+    #[test]
+    fn extraction_stops_at_the_profile_limit() {
+        let mut definitions = Lenient::default();
+        let mut profiles = Lenient::default();
+        for id in 1..DEFAULT_PROFILE_LIMIT as u64 {
+            profiles.push(profile(id, &format!("P{id}"), OperationKind::Cut));
+        }
+        let ops = [
+            operation(1, "Fits", OperationKind::Cut, 10.0),
+            operation(2, "Extra cut", OperationKind::Cut, 20.0),
+            operation(3, "Extra engrave", OperationKind::Engrave, 30.0),
+        ];
+        let report = extract_profiles(&mut profiles, &mut definitions, &ops, DEFAULT_PROFILE_LIMIT);
+        assert_eq!(report.added, 1);
+        assert!(report.library_full);
+        assert_eq!(profiles.len(), DEFAULT_PROFILE_LIMIT);
+        assert_eq!(
+            definitions.len(),
+            1,
+            "no definition is created for an operation that cannot be kept"
+        );
+    }
+
+    #[test]
+    fn a_new_profile_is_refused_at_the_limit_and_nothing_changes() {
+        let mut definitions = Lenient::default();
+        let mut profiles = Lenient::default();
+        for id in 1..=3_u64 {
+            profiles.push(profile(id, &format!("P{id}"), OperationKind::Cut));
+        }
+        let before = (definitions.clone(), profiles.clone());
+        let result = new_profile_from_definition(
+            &mut definitions,
+            &mut profiles,
+            DefinitionChoice::Pair(Process::Laser, Strategy::Fill),
+            "#000000",
+            3,
+        );
+        assert_eq!(result, Err(NewProfileError::TooManyProfiles));
+        assert_eq!((definitions, profiles), before);
+    }
+
+    #[test]
+    fn a_library_above_the_limit_is_refused_new_profiles_but_keeps_its_own() {
+        let mut definitions = Lenient::default();
+        let mut profiles = Lenient::default();
+        for id in 1..=5_u64 {
+            profiles.push(profile(id, &format!("P{id}"), OperationKind::Cut));
+        }
+        let result = new_profile_from_definition(
+            &mut definitions,
+            &mut profiles,
+            DefinitionChoice::Pair(Process::Laser, Strategy::Fill),
+            "#000000",
+            2,
+        );
+        assert_eq!(result, Err(NewProfileError::TooManyProfiles));
+        assert_eq!(profiles.len(), 5);
+    }
+
+    #[test]
+    fn the_id_pool_never_repeats_an_id_and_skips_zero() {
+        let profiles = [
+            profile(1, "A", OperationKind::Cut),
+            profile(MAX_PROFILE_ID, "B", OperationKind::Cut),
+        ];
+        let mut pool = IdPool::new(&profiles);
+        let mut seen = std::collections::HashSet::from([1, MAX_PROFILE_ID]);
+        for _ in 0..50 {
+            let id = pool.allocate().expect("ids are free");
+            assert!(id != 0 && seen.insert(id), "id {id} repeated or reserved");
+        }
+    }
+
+    #[test]
+    fn the_limit_warning_appears_only_above_the_limit() {
+        assert_eq!(profile_limit_warning(1000, 1000), None);
+        let warning = profile_limit_warning(1001, 1000).expect("above the limit");
+        assert!(warning.contains("1001") && warning.contains("1000"));
+    }
+
+    #[test]
+    fn the_next_profile_id_is_found_below_a_maxed_out_highest_id() {
+        let profiles = [
+            profile(i64::MAX as u64, "Max", OperationKind::Cut),
+            profile(1, "One", OperationKind::Cut),
+            profile(3, "Three", OperationKind::Cut),
+        ];
+        assert_eq!(next_profile_id(&profiles), Some(2));
+        assert_eq!(next_profile_id(&profiles[1..]), Some(4));
     }
 
     #[test]
@@ -1210,10 +1377,10 @@ mod tests {
             operation(1, "Cut", OperationKind::Cut, 10.0),
             operation(2, "Engrave", OperationKind::Engrave, 20.0),
         ];
-        let first = extract_profiles(&mut profiles, &mut definitions, &ops);
+        let first = extract_profiles(&mut profiles, &mut definitions, &ops, DEFAULT_PROFILE_LIMIT);
         let profiles_before = profiles.clone();
         let definitions_before = definitions.clone();
-        let second = extract_profiles(&mut profiles, &mut definitions, &ops);
+        let second = extract_profiles(&mut profiles, &mut definitions, &ops, DEFAULT_PROFILE_LIMIT);
         assert_eq!(first.added, 2);
         assert_eq!(second.added, 0);
         assert_eq!(profiles, profiles_before);
@@ -1229,7 +1396,7 @@ mod tests {
             operation(2, "B", OperationKind::Cut, 10.0),
             operation(3, "NaN", OperationKind::Cut, f64::NAN),
         ];
-        let report = extract_profiles(&mut profiles, &mut definitions, &ops);
+        let report = extract_profiles(&mut profiles, &mut definitions, &ops, DEFAULT_PROFILE_LIMIT);
         assert_eq!(report.added, 1);
         assert_eq!(report.skipped_non_finite, 1);
         assert_eq!(profiles.len(), 1);
@@ -1239,17 +1406,16 @@ mod tests {
     fn extraction_stops_at_the_saved_profile_cap_and_reports_the_rest() {
         let mut definitions = Lenient::default();
         let mut profiles = Lenient::default();
-        for n in 0..MAX_SAVED_PROFILES {
+        for n in 0..DEFAULT_PROFILE_LIMIT {
             profiles.push(profile(n as u64 + 1, &format!("P{n}"), OperationKind::Cut));
         }
         let ops = [
             operation(1, "New A", OperationKind::Engrave, 30.0),
             operation(2, "New B", OperationKind::Engrave, 31.0),
         ];
-        let report = extract_profiles(&mut profiles, &mut definitions, &ops);
+        let report = extract_profiles(&mut profiles, &mut definitions, &ops, DEFAULT_PROFILE_LIMIT);
         assert_eq!(report.added, 0);
-        assert_eq!(report.skipped_at_capacity, 2);
-        assert_eq!(profiles.len(), MAX_SAVED_PROFILES);
+        assert_eq!(profiles.len(), DEFAULT_PROFILE_LIMIT);
         assert!(
             definitions.is_empty(),
             "no definition is created for a profile that does not fit"
@@ -1423,6 +1589,7 @@ mod tests {
             &mut profiles,
             DefinitionChoice::Existing(definition),
             "#123456",
+            DEFAULT_PROFILE_LIMIT,
         )
         .expect("an existing definition makes a profile");
 
@@ -1455,6 +1622,7 @@ mod tests {
             &mut profiles,
             DefinitionChoice::Existing(999),
             "#000000",
+            DEFAULT_PROFILE_LIMIT,
         );
 
         assert_eq!(result, Err(NewProfileError::UnknownDefinition));
@@ -1471,6 +1639,7 @@ mod tests {
             &mut profiles,
             DefinitionChoice::Pair(Process::Laser, Strategy::Fill),
             "#000000",
+            DEFAULT_PROFILE_LIMIT,
         )
         .expect("a kinded pair makes a profile");
         assert_eq!(definitions.len(), 1);
@@ -1481,6 +1650,7 @@ mod tests {
             &mut profiles,
             DefinitionChoice::Pair(Process::Laser, Strategy::Fill),
             "#000000",
+            DEFAULT_PROFILE_LIMIT,
         )
         .expect("the same pair is offered again");
 
@@ -1508,6 +1678,7 @@ mod tests {
                 &mut profiles,
                 DefinitionChoice::Existing(definition),
                 "#000000",
+                DEFAULT_PROFILE_LIMIT,
             )
             .expect("an existing definition makes a profile");
         }
@@ -1591,18 +1762,25 @@ mod tests {
     }
 
     #[test]
-    fn lenient_caps_a_huge_saved_list() {
+    fn a_saved_list_over_the_limit_is_kept_whole_and_written_back() {
+        let extra = 3;
         let mut text = String::from("definitions = [\n");
-        for id in 1..=(MAX_SAVED_PROFILES + 3) {
+        for id in 1..=(DEFAULT_PROFILE_LIMIT + extra) {
             text.push_str(&format!(
                 "{{ id = {id}, process = \"laser\", strategy = \"line\" }},\n"
             ));
         }
-        text.push_str("]\n");
+        text.push_str("\"hostile\",\n]\n");
         let doc = craft_settings::document::parse(&text).expect("valid TOML");
         let (probe, _errors) = craft_settings::document::deserialize_sections::<LenientProbe>(&doc);
-        assert_eq!(probe.definitions.len(), MAX_SAVED_PROFILES);
-        assert_eq!(probe.definitions.ignored(), 3);
+        assert_eq!(probe.definitions.len(), DEFAULT_PROFILE_LIMIT + extra);
+        assert_eq!(probe.definitions.unreadable_len(), 1);
+        let written = serde_json::to_value(&probe.definitions).expect("serializes");
+        assert_eq!(
+            written.as_array().map(Vec::len),
+            Some(DEFAULT_PROFILE_LIMIT + extra + 1),
+            "nothing past the limit is lost on the next save"
+        );
     }
 
     #[test]
@@ -1610,10 +1788,7 @@ mod tests {
         assert_eq!(emission_label(OperationKind::Cut), "Laser (Line)");
         assert_eq!(emission_label(OperationKind::Engrave), "Laser (Fill)");
         assert_eq!(emission_label(OperationKind::KissCut), "Laser (Kiss cut)");
-        assert_eq!(
-            emission_label(OperationKind::Perforate),
-            "Laser (Perforate)"
-        );
+        assert_eq!(emission_label(OperationKind::Perforate), "Perforate");
     }
 
     #[test]
@@ -1643,6 +1818,7 @@ mod tests {
             &mut profiles,
             DefinitionChoice::Pair(Process::Laser, Strategy::Raster),
             "#000000",
+            DEFAULT_PROFILE_LIMIT,
         )
         .expect("raster profile");
         let profile = &profiles[index];
@@ -1672,7 +1848,12 @@ mod tests {
         };
         let mut definitions: Lenient<Definition> = Lenient::default();
         let mut profiles: Lenient<Profile> = Lenient::default();
-        let first = extract_profiles(&mut profiles, &mut definitions, std::slice::from_ref(&op));
+        let first = extract_profiles(
+            &mut profiles,
+            &mut definitions,
+            std::slice::from_ref(&op),
+            DEFAULT_PROFILE_LIMIT,
+        );
         assert_eq!(first.added, 1);
         assert_eq!(definitions[0].strategy, Strategy::Raster);
         assert_eq!(
@@ -1680,7 +1861,12 @@ mod tests {
             Some(Strategy::Raster),
             "raster must not be extracted as fill"
         );
-        let second = extract_profiles(&mut profiles, &mut definitions, &[op]);
+        let second = extract_profiles(
+            &mut profiles,
+            &mut definitions,
+            &[op],
+            DEFAULT_PROFILE_LIMIT,
+        );
         assert_eq!(second.added, 0, "repeated extraction adds nothing");
     }
 }

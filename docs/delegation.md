@@ -13,12 +13,12 @@ request open or merged (Candidate links it).
 |---|---|---|---|
 | `apps/stencilcraft` | local | — | This app's panels, menus and document session. The shared control surface is `craft-automation`'s, not ours (below). |
 | `apps/stencilcraft-cli` | local | — | The verbs, flags and MCP wiring of this app. |
-| `crates/craft-stencilcraft-document` | promote | https://github.com/storytold/craft-libs/pull/5292 | A vendored copy of the craft-libs crate of the same name, so the laser work is not blocked on the merge. Delete it and depend on the rev when #5292 merges. |
+| `apps/stencilcraft-e2e` | local | — | Drives this app’s real-window scenarios under Weston. |
 | `crates/dispatch` | local | — | One consumer: tool and strategy dispatch for this app's output. Admit it when a second app dispatches tools. |
-| `crates/doc` | local | — | This app's format dispatch and recovery. The shared format is `craft-stencilcraft-format`. |
+| `crates/doc` | local | — | Format dispatch and recovery over `craft-stencilcraft-document` (including laser strategies and placed images) and `craft-stencilcraft-format`. |
 | `crates/dxf` | local | — | Adapter: builds `craft-dxf`'s input from a StencilCraft document. |
 | `crates/engine` | local | — | The command model and the undo history of this document. |
-| `crates/gcode` | candidate | craft-gcode | A Grbl writer with reply and export parsers is reusable codec work. Moves when `craft-gcode` takes an operation's power, feed and passes without app types. |
+| `crates/gcode` | local | — | Maps this document’s operations to the `craft-gcode` writer and builds previews. |
 | `crates/generate` | local | — | The effect catalogue (hatch, stipple, rhinestones, struts, puzzles, warps) is this app's design domain. |
 | `crates/geom` | candidate | craft-geom | kurbo re-exports, millimetre helpers and flattening belong to `craft-geom`; folds in when the app can drop its own copy. |
 | `crates/import` | local | — | Adapter: maps `craft-file-import`'s results onto this document. |

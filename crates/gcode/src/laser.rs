@@ -2,7 +2,7 @@
 //!
 //! A [`Block`] is one operation and its flattened polylines. The [`Laser`] driver's `prepare`
 //! applies the operation's effective power, feed and passes to the shared writer; its strategies
-//! (Line, Fill, KissCut, DieCut, Perforate) write the contours. The dispatch in
+//! (Line, Fill, KissCut, DieCut) write the contours. The dispatch in
 //! [`crate::default_registry`] decides which tools reach this driver: under ADR 0003 policy 2A
 //! only the Laser process is registered, so driverless tools are skipped, never burned as laser.
 
@@ -71,6 +71,20 @@ pub struct Sink<'w> {
     pub warnings: &'w mut Vec<String>,
     /// The S word chosen by `prepare` and used by the strategy bodies.
     pub power: u32,
+    /// A preview job's stop request and stroke count, when the export is watched.
+    pub watch: Option<&'w crate::ExportWatch>,
+}
+
+impl Sink<'_> {
+    /// Called before each stroke: counts it, or fails the export when it was stopped.
+    pub(crate) fn stroke(&self) -> Result<(), DispatchError> {
+        match self.watch {
+            Some(watch) => watch
+                .stroke()
+                .map_err(|e| DispatchError::Failed(e.to_string())),
+            None => Ok(()),
+        }
+    }
 }
 
 /// The Laser tool driver: effective power, feed and passes, plus the contour strategies.
@@ -87,8 +101,7 @@ impl<'a, 'w> ToolDriver<Process, Strategy, Block<'a>, Sink<'w>> for Laser {
         let failed =
             |message: String| DispatchError::Failed(GcodeError::Invalid(message).to_string());
 
-        // Effective passes: the operation's own count when it asks for more than one; an
-        // operation left at the neutral 1 takes the export default. Clamp above max.
+        // Effective passes: operation value when above 1, else the export default; clamp above max.
         let mut passes = if op.settings.passes > 1 {
             op.settings.passes
         } else {
@@ -142,7 +155,6 @@ impl<'a, 'w> ToolDriver<Process, Strategy, Block<'a>, Sink<'w>> for Laser {
             Strategy::Raster => Some(&crate::raster_out::Raster),
             Strategy::KissCut => Some(&KissCut),
             Strategy::DieCut => Some(&DieCut),
-            Strategy::Perforate => Some(&Perforate),
             _ => None,
         }
     }
@@ -158,6 +170,7 @@ pub(crate) fn trace<'a, 'w>(
     warn_unburned_images(block, sink, strategy);
     let power = sink.power;
     for contour in &block.contour {
+        sink.stroke()?;
         sink.writer
             .contour(&contour.points, contour.closed, power)
             .map_err(|e| DispatchError::Failed(GcodeError::Write(e.to_string()).to_string()))?;
@@ -190,6 +203,7 @@ macro_rules! trace_strategy {
     };
 }
 
-// Outline strategies trace exactly as the legacy exporter did. Fill and Raster have their
-// own bodies in sweep_out and raster_out.
-trace_strategy!(Line, KissCut, DieCut, Perforate);
+// Outline strategies trace exactly as the exporter on main does; Perforate is reported and
+// skipped there, so it is not traced. Fill and Raster have their own bodies in sweep_out and
+// raster_out.
+trace_strategy!(Line, KissCut, DieCut);
