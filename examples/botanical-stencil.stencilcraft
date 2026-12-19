@@ -51,16 +51,6 @@
       ],
       "name": "Botanical cut paths",
       "visible": true
-    },
-    {
-      "members": [
-        34,
-        35,
-        36,
-        37
-      ],
-      "name": "Engrave guides",
-      "visible": true
     }
   ],
   "next-shape-id": 38,
@@ -104,18 +94,6 @@
         33
       ],
       "name": "Botanical cut paths",
-      "visible": true
-    },
-    {
-      "id": 2,
-      "kind": "engrave",
-      "members": [
-        34,
-        35,
-        36,
-        37
-      ],
-      "name": "Engrave guides",
       "visible": true
     }
   ],
@@ -1198,74 +1176,6 @@
           }
         },
         "ClosePath"
-      ]
-    },
-    {
-      "id": 34,
-      "path": [
-        {
-          "MoveTo": {
-            "x": 118,
-            "y": 317
-          }
-        },
-        {
-          "LineTo": {
-            "x": 147,
-            "y": 225
-          }
-        }
-      ]
-    },
-    {
-      "id": 35,
-      "path": [
-        {
-          "MoveTo": {
-            "x": 147,
-            "y": 225
-          }
-        },
-        {
-          "LineTo": {
-            "x": 250,
-            "y": 290
-          }
-        }
-      ]
-    },
-    {
-      "id": 36,
-      "path": [
-        {
-          "MoveTo": {
-            "x": 250,
-            "y": 290
-          }
-        },
-        {
-          "LineTo": {
-            "x": 359,
-            "y": 215
-          }
-        }
-      ]
-    },
-    {
-      "id": 37,
-      "path": [
-        {
-          "MoveTo": {
-            "x": 359,
-            "y": 215
-          }
-        },
-        {
-          "LineTo": {
-            "x": 388,
-            "y": 317
-          }
-        }
       ]
     }
   ],
