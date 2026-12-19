@@ -51,7 +51,7 @@ through its queue, its token — is a separate change with its own risk, not a p
      makes it a finding.
    Steps aim at what the app reports, never at a coordinate written in a feature file.
 3. **Scenarios are Gherkin**, in `apps/stencilcraft/specs/weston/*.feature`, tagged `@weston`, run by
-   the `stencilcraft-e2e` crate (`tests/weston.rs`, no libtest harness). Its step vocabulary
+   the `stencilcraft-e2e` crate (`tests/weston.rs`, using the standard test harness). Its step vocabulary
    (`steps.rs`) is small on purpose and grows with the scenarios.
 4. **Where each kind of test lives:**
 
