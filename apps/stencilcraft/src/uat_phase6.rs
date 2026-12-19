@@ -330,3 +330,101 @@ fn uat16_the_imported_photo_matches_its_golden() {
     let expected = std::fs::read_to_string(golden).expect("read golden");
     assert_eq!(text, expected, "the photo export matches its golden");
 }
+
+/// The reported journey: one Line operation holding a shape and a placed image, then a
+/// click on the "Laser · Raster" profile. The operation turns Raster, keeps both members,
+/// and the export burns the image's scan lines with no "not burned" warning.
+#[test]
+fn uat21_a_raster_profile_click_turns_a_line_operation_raster() {
+    use stencilcraft_engine::Command;
+    use stencilcraft_engine::document::DocumentCommand;
+
+    let mut h = boot_path("phase6/raster-photo.stencilcraft");
+    // A Line operation over a shape and the photo, as "Add selection to the operation"
+    // leaves it.
+    let state = h.state_mut();
+    let op = state.engine.doc.operations[0].id;
+    let image = state.engine.doc.images[0].id;
+    state
+        .run_command_result(Command::Document(DocumentCommand::OperationSetKind {
+            id: op,
+            kind: stencilcraft_doc::OperationKind::Cut,
+        }))
+        .expect("operation.set-kind");
+    state
+        .run_command_result(Command::Document(DocumentCommand::OperationAddMembers {
+            id: op,
+            ids: vec![image],
+        }))
+        .expect("operation.add-members");
+    let first = state.engine.doc.shapes().map(|shape| shape.id).next();
+    let shape = match first {
+        Some(id) => id,
+        None => {
+            state.run_command(Command::ShapeAddRect {
+                x: 0.0,
+                y: 0.0,
+                width: 10.0,
+                height: 10.0,
+            });
+            state
+                .engine
+                .doc
+                .shapes()
+                .map(|shape| shape.id)
+                .next()
+                .expect("a shape")
+        }
+    };
+    state
+        .run_command_result(Command::Document(DocumentCommand::OperationAddMembers {
+            id: op,
+            ids: vec![shape],
+        }))
+        .expect("operation.add-members");
+    // The profile the person clicks: Laser · Raster (Engrave, Raster settings).
+    let mut profile = crate::operations::Profile::new(
+        5,
+        0,
+        "Laser · Raster",
+        stencilcraft_doc::OperationKind::Engrave,
+        "#4fb58a",
+    );
+    profile.settings = stencilcraft_doc::OperationSettings {
+        strategy: Some(stencilcraft_doc::Strategy::Raster),
+        raster: Some(stencilcraft_doc::RasterSettings::default()),
+        ..Default::default()
+    };
+    state.prefs.profiles.push(profile);
+    let index = state.prefs.profiles.len() - 1;
+    state.apply_profile_to_selection(index, &[op]);
+
+    let state = h.state();
+    let op = state
+        .engine
+        .doc
+        .operations
+        .iter()
+        .find(|candidate| candidate.id == op)
+        .expect("the operation");
+    assert_eq!(
+        op.effective_strategy(),
+        stencilcraft_doc::Strategy::Raster,
+        "the click applies the profile's Raster strategy; status: {}",
+        state.status
+    );
+    let mut members = op.members.clone();
+    members.sort_unstable();
+    let mut expected = vec![shape, image];
+    expected.sort_unstable();
+    assert_eq!(members, expected, "the members stay");
+
+    let (text, status) = export_gcode(&mut h);
+    assert!(status.contains("exported G-code"), "status: {status}");
+    assert!(!status.contains("not burned"), "the image burns: {status}");
+    assert!(
+        burns(&text).len() > 100,
+        "the photo's scan lines are burned: {} moves",
+        burns(&text).len()
+    );
+}
