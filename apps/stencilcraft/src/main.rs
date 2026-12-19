@@ -2014,17 +2014,24 @@ type HardwareResult =
 
 /// A row whose delivery is uncertain must remain the last result shown.
 fn run_cut_rows(
+    cancel: &std::sync::atomic::AtomicBool,
     mut rows: impl ExactSizeIterator<Item = Result<stencilcraft_engine::Effect, String>>,
 ) -> Result<stencilcraft_engine::Effect, String> {
     use stencilcraft_engine::Effect;
     let mut last = Err("no jobs".to_string());
+    if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+        return Err(i18n::t("Cancelled before sending any jobs."));
+    }
     while let Some(result) = rows.next() {
         let mut effect = result?;
-        if let Effect::Hardware(value) = &mut effect
-            && value["finished"].as_bool() == Some(false)
-        {
-            value["unsent_rows"] = rows.len().into();
-            return Ok(effect);
+        if let Effect::Hardware(value) = &mut effect {
+            let unconfirmed = value["finished"].as_bool() == Some(false);
+            let cancelled = rows.len() > 0 && cancel.load(std::sync::atomic::Ordering::Relaxed);
+            if unconfirmed || cancelled {
+                // A cancelled queue doesn't change the completion of its last sent row.
+                value["unsent_rows"] = rows.len().into();
+                return Ok(effect);
+            }
         }
         last = Ok(effect);
     }
@@ -6146,13 +6153,13 @@ impl StencilApp {
         let spawned = std::thread::Builder::new()
             .name("cutter-jobs".into())
             .spawn(move || {
-                let outcome = run_cut_rows(jobs.into_iter().map(|(doc, command)| {
-                    if cancel.load(std::sync::atomic::Ordering::Relaxed) {
-                        return Err("cancelled before the next job".to_string());
-                    }
-                    stencilcraft_engine::hardware::run_cancellable(&doc, &command, &cancel)
-                        .map_err(|e| e.to_string())
-                }));
+                let outcome = run_cut_rows(
+                    &cancel,
+                    jobs.into_iter().map(|(doc, command)| {
+                        stencilcraft_engine::hardware::run_cancellable(&doc, &command, &cancel)
+                            .map_err(|e| e.to_string())
+                    }),
+                );
                 if let Ok(mut slot) = result.lock() {
                     *slot = Some(outcome);
                 }
@@ -6278,6 +6285,9 @@ impl StencilApp {
                                 lines.push(i18n::t(reason));
                             }
                             if let Some(n) = value["unsent_rows"].as_u64().filter(|&n| n > 0) {
+                                if value["finished"].as_bool() != Some(false) {
+                                    lines.push(i18n::t("Remaining cutter jobs cancelled."));
+                                }
                                 lines.push(i18n::fill(
                                     "Later rows not sent: {count}",
                                     &[("count", &n.to_string())],
@@ -9503,7 +9513,8 @@ mod tests {
             sent.push(row);
             Ok(Effect::Hardware(serde_json::json!({"finished": row != 1})))
         });
-        let Effect::Hardware(value) = super::run_cut_rows(rows).unwrap() else {
+        let Effect::Hardware(value) = super::run_cut_rows(&Default::default(), rows).unwrap()
+        else {
             panic!("missing hardware report");
         };
         assert_eq!(sent, [0, 1]);
@@ -9512,20 +9523,50 @@ mod tests {
     }
 
     #[test]
+    fn cancelling_between_rows_keeps_the_last_confirmation_and_counts_skipped_rows() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use stencilcraft_engine::Effect;
+        let cancel = AtomicBool::new(false);
+        let mut sent = Vec::new();
+        let rows = (0..4).map(|row| {
+            sent.push(row);
+            cancel.store(true, Ordering::Relaxed);
+            Ok(Effect::Hardware(serde_json::json!({"finished": true})))
+        });
+        let Effect::Hardware(value) = super::run_cut_rows(&cancel, rows).unwrap() else {
+            panic!("missing hardware report");
+        };
+        assert_eq!(sent, [0]);
+        assert_eq!(value["finished"], true);
+        assert_eq!(value["unsent_rows"], 3);
+
+        // A queue already cancelled before its first job must never call the sender.
+        let rows = (0..1).map(|row| {
+            sent.push(row);
+            Ok(Effect::Hardware(serde_json::json!({"finished": true})))
+        });
+        assert!(super::run_cut_rows(&cancel, rows).is_err());
+        assert_eq!(sent, [0]);
+    }
+
+    #[test]
     fn send_tab_reports_the_failure_reason_and_skipped_rows() {
         use egui_kittest::Harness;
-        let mut app = StencilApp::new(None);
+        let app = StencilApp::new(None);
         let reason = "Stopped waiting. Check the cutter before sending again.";
+        let mut h = Harness::builder()
+            .with_size([720.0, 1400.0])
+            .with_context_setup(|ctx| crate::framework::install_headless(ctx).expect("runtime"))
+            .build_ui_state(|ui, app: &mut StencilApp| app.send_tab(ui), app);
+        // Let Send choose a supported connection before the simulated job starts.
+        h.run();
+        let app = h.state_mut();
         app.send.busy = true;
         *app.send.hardware_result.lock().unwrap() = Some(Ok(
             stencilcraft_engine::Effect::Hardware(serde_json::json!({
                 "sent": true, "finished": false, "completion_error": reason, "unsent_rows": 3
             })),
         ));
-        let mut h = Harness::builder()
-            .with_size([720.0, 1400.0])
-            .with_context_setup(|ctx| crate::framework::install_headless(ctx).expect("runtime"))
-            .build_ui_state(|ui, app: &mut StencilApp| app.send_tab(ui), app);
         h.run();
         assert!(!h.state().send.busy);
         let lines = h.state().send.summary.as_ref().unwrap();
