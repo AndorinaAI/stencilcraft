@@ -104,7 +104,8 @@ pub fn run(
     run_cancellable(doc, command, &AtomicBool::new(false))
 }
 
-/// Cancel the wait for confirmation without claiming that physical motion stopped.
+/// Check cancellation before starting work and before handing the program to the
+/// driver. Once sent, cancellation stops the wait without promising a physical stop.
 pub fn run_cancellable(
     doc: &stencilcraft_doc::Document,
     command: &HardwareCommand,
@@ -115,11 +116,21 @@ pub fn run_cancellable(
         .map_err(|e| EngineError::Invalid(e.to_string()))
 }
 
+fn check_cancellation(cancel: &AtomicBool) -> Result<(), machine::MachineError> {
+    if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+        return Err(machine::MachineError::Transport(
+            "Cutter request cancelled before sending.".into(),
+        ));
+    }
+    Ok(())
+}
+
 fn execute(
     doc: &stencilcraft_doc::Document,
     command: &HardwareCommand,
     cancel: &AtomicBool,
 ) -> Result<serde_json::Value, machine::MachineError> {
+    check_cancellation(cancel)?;
     if matches!(command, HardwareCommand::BluetoothDevices) {
         return bluetooth_devices();
     }
@@ -282,6 +293,7 @@ fn execute(
             location,
             &job,
             packet_bytes.unwrap_or(machine::AUTO_PACKET_BYTES),
+            cancel,
         )
     }
 }
@@ -441,6 +453,7 @@ fn send_usb(
     location: &str,
     job: &machine::CutJob,
     packet: usize,
+    cancel: &AtomicBool,
 ) -> Result<serde_json::Value, machine::MachineError> {
     let devices = machine::list_usb_devices()?;
     let device = devices
@@ -458,6 +471,7 @@ fn send_usb(
     let transport =
         machine::PacketTransport::new(machine::UsbTransport::open(Some(location))?, packet);
     let mut driver = machine::MachineDriver::new(caps.clone(), Box::new(transport));
+    check_cancellation(cancel)?;
     let report = driver.send(job, &mut machine::NoHooks)?;
     Ok(serde_json::json!({"sent":true,"bytes":report.bytes,"firmware":report.version}))
 }
@@ -470,6 +484,7 @@ fn send_usb(
     _: &str,
     _: &machine::CutJob,
     _: usize,
+    _: &AtomicBool,
 ) -> Result<serde_json::Value, machine::MachineError> {
     devices()
 }
@@ -532,6 +547,7 @@ fn send_bluetooth(
         )));
     }
     let mut driver = machine::MachineDriver::new(caps.clone(), transport);
+    check_cancellation(cancel)?;
     let report = driver.send(job, &mut machine::NoHooks)?;
     let mut result =
         serde_json::json!({"sent":true,"bytes":report.bytes,"firmware":report.version});
