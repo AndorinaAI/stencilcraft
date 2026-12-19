@@ -437,8 +437,8 @@ the recent-files list, as File › Open and Save do.
 
 ## Cutting machines
 
-`machines_list` returns every registry row (`crates/machine/machines.toml`, see
-`docs/machine-architecture.md`), including Cricut slots marked `unsupported`;
+`machines_list` returns every row from the shared
+[`craft-machine` registry](machine-architecture.md#parts), including Cricut slots marked `unsupported`;
 `machine_capabilities` returns one. Force/speed are in the machine's own units
 (`force.unit` / `speed.unit`). `machine_dry_run` encodes the
 current document for one model and returns the transcript (first 5000 commands; `truncated`

@@ -1,6 +1,6 @@
 # Driving cutting machines
 
-`stencilcraft-machine` encodes cut jobs for vinyl/craft cutters and, when asked
+The shared `craft-machine` driver encodes cut jobs for vinyl/craft cutters and, when asked
 explicitly, sends them. It covers the Silhouette/Graphtec family that speaks the
 ASCII GP-GL dialect over USB (vendor `0b4d`, plus `3844` for the CAMEO 5 Alpha
 line), professional Graphtec CE cutters, and any HP-GL or DMPL sign cutter (Roland,
@@ -35,7 +35,7 @@ architecture (CutJob, Capabilities, Protocol, Transport, DeviceRegistry) is in
 ## Machine catalog
 
 `stencilcraft-cli machines` (or `--json`, `show ID`, or MCP `machines_list` /
-`machine_capabilities`) prints this from `crates/machine/machines.toml`. `?` = not publicly documented. Force/speed are
+`machine_capabilities`) prints the built-in `craft-machine` catalog. `?` = not publicly documented. Force/speed are
 device steps; "panel" means the encoder never sends them.
 
 | id | Model | Dialect | USB | Cut W × L (mm) | Holders | Force | Speed | BT |
@@ -242,7 +242,7 @@ the stock or work area you actually have.
 
 To add a desktop model using existing workflows, declare its stock surface, export
 handoff, supported direct connections, and optional preparation mat group in
-`crates/machine/machines.toml`. A machine with no direct connections gets file
+[the shared machine catalog](machine-architecture.md#parts). A machine with no direct connections gets file
 handoff. Define new mat sizes in `crates/layout/mat-groups.toml`. Each entry gives
 a nominal size and usable cutting area in millimetres. Both layout and the desktop
 read that catalog.
@@ -307,7 +307,7 @@ only; plotters get force/speed from the panel.
 
 The protocol code itself (job to command bytes, device queries, reply parsers) lives in
 craft-libs `craft-plotter` (Silhouette and plain GP-GL, HP-GL, DMPL) and in shared
-`craft-gcode` (G-code lines, Grbl real-time commands and replies). `crates/machine`
+`craft-gcode` (G-code lines, Grbl real-time commands and replies). `craft-machine`
 maps a `CutJob` and a machine's capabilities onto them, validates against `machines.toml`,
 and runs the send sessions over a transport. The `craft-plotter` README carries the same
 provenance record.

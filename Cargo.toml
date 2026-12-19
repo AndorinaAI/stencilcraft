@@ -36,7 +36,7 @@ craft-mcp = { git = "https://github.com/storytold/craft-libs", rev = "ad4262c58b
 craft-dxf = { git = "https://github.com/storytold/craft-libs", rev = "ad4262c58b95e5859d661611a214caf60f7e74a2" }
 craft-eps = { git = "https://github.com/storytold/craft-libs", rev = "ad4262c58b95e5859d661611a214caf60f7e74a2", features = ["paths"] }
 craft-gcode = { git = "https://github.com/storytold/craft-libs", rev = "ad4262c58b95e5859d661611a214caf60f7e74a2" }
-craft-plotter = { git = "https://github.com/storytold/craft-libs", rev = "ad4262c58b95e5859d661611a214caf60f7e74a2", features = ["serde"] }
+craft-machine = { git = "https://github.com/storytold/craft-libs", rev = "ad4262c58b95e5859d661611a214caf60f7e74a2" }
 craft-nest = { git = "https://github.com/storytold/craft-libs", rev = "ad4262c58b95e5859d661611a214caf60f7e74a2" }
 craft-pdf = { git = "https://github.com/storytold/craft-libs", rev = "ad4262c58b95e5859d661611a214caf60f7e74a2", features = ["write", "paths"] }
 craft-silhouette-studio = { git = "https://github.com/storytold/craft-libs", rev = "ad4262c58b95e5859d661611a214caf60f7e74a2" }
