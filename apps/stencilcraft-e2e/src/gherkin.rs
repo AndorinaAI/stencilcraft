@@ -78,11 +78,15 @@ pub fn parse(path: &Path, text: &str) -> Result<Feature, String> {
 
 /// Every `.feature` file directly under `dir`, in name order.
 pub fn load_dir(dir: &Path) -> Result<Vec<Feature>, String> {
-    let mut paths: Vec<PathBuf> = std::fs::read_dir(dir)
-        .map_err(|e| format!("{}: {e}", dir.display()))?
-        .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| p.extension().is_some_and(|x| x == "feature"))
-        .collect();
+    let mut paths: Vec<PathBuf> = Vec::new();
+    for entry in std::fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))? {
+        // An entry that cannot be read is a failure, not a suite that is quietly smaller.
+        let entry = entry.map_err(|e| format!("{}: {e}", dir.display()))?;
+        let path = entry.path();
+        if path.extension().is_some_and(|x| x == "feature") {
+            paths.push(path);
+        }
+    }
     paths.sort();
     paths
         .iter()

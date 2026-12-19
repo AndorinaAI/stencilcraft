@@ -184,7 +184,7 @@ fn bad<T>(name: &str, message: impl std::fmt::Display) -> Result<T, EngineError>
 pub(crate) fn query(doc: &Document, command: &ProductionCommand) -> Result<Effect, EngineError> {
     let wrap = |name: &str, e: layout::LayoutError| EngineError::Invalid(format!("{name}: {e}"));
     let effect = match command {
-        ProductionCommand::Machines {} => ProductionEffect::Machines(layout::MACHINES),
+        ProductionCommand::Machines {} => ProductionEffect::Machines(layout::MACHINES.as_slice()),
         ProductionCommand::Mats(o) => ProductionEffect::Mats(
             layout::layout_mats(doc, o).map_err(|e| wrap("production.mats", e))?,
         ),
@@ -502,9 +502,26 @@ fn checked(doc: &Document, ids: &[u64], name: &str, min: usize) -> Result<Vec<u6
         .collect())
 }
 
-/// Removes the memberships and the shapes, returning where the first one was
-/// `(layer, shape index in Document::shapes)` plus the taken shapes.
-fn take(doc: &mut Document, ids: &[u64]) -> Result<((usize, usize), Vec<Shape>), EngineError> {
+/// Where taken shapes were, so what replaces them lands in the same place: the first one's layer
+/// and index in `Document::shapes`, and the operations it belonged to.
+struct At {
+    layer: usize,
+    index: usize,
+    ops: Vec<u64>,
+}
+
+/// The ids of the operations `id` is a member of.
+fn ops_of(doc: &Document, id: u64) -> Vec<u64> {
+    doc.operations
+        .iter()
+        .filter(|o| o.members.contains(&id))
+        .map(|o| o.id)
+        .collect()
+}
+
+/// Removes the shapes and every layer and operation membership of them (an operation member that
+/// is not a shape makes the document invalid), returning where the first one was plus the shapes.
+fn take(doc: &mut Document, ids: &[u64]) -> Result<(At, Vec<Shape>), EngineError> {
     let id_set: BTreeSet<u64> = ids.iter().copied().collect();
     let mut layer_at = None;
     for (li, layer) in doc.layers.iter_mut().enumerate() {
@@ -514,6 +531,10 @@ fn take(doc: &mut Document, ids: &[u64]) -> Result<((usize, usize), Vec<Shape>),
         layer.members.retain(|m| !id_set.contains(m));
     }
     let shape_at = doc.shapes.iter().position(|s| id_set.contains(&s.id));
+    let ops = shape_at.map_or_else(Vec::new, |i| ops_of(doc, doc.shapes[i].id));
+    for op in doc.operations.iter_mut() {
+        op.members.retain(|m| !id_set.contains(m));
+    }
     let mut taken = Vec::new();
     let mut i = 0;
     while i < doc.shapes.len() {
@@ -524,7 +545,7 @@ fn take(doc: &mut Document, ids: &[u64]) -> Result<((usize, usize), Vec<Shape>),
         }
     }
     match (layer_at, shape_at) {
-        (Some(li), Some(si)) => Ok(((li, si), taken)),
+        (Some(layer), Some(index)) => Ok((At { layer, index, ops }, taken)),
         _ => Err(EngineError::Internal(
             "production: no shapes to take".to_string(),
         )),
@@ -539,11 +560,8 @@ fn alloc_id(doc: &mut Document) -> Result<u64, EngineError> {
     Ok(id)
 }
 
-fn insert(
-    doc: &mut Document,
-    (layer, index): (usize, usize),
-    shapes: Vec<Shape>,
-) -> Result<(), EngineError> {
+fn insert(doc: &mut Document, at: At, shapes: Vec<Shape>) -> Result<(), EngineError> {
+    let At { layer, index, ops } = at;
     if doc.layers.get(layer).is_none() {
         return Err(EngineError::Internal(
             "production: layer vanished".to_string(),
@@ -553,6 +571,9 @@ fn insert(
     let ids: Vec<u64> = shapes.iter().map(|s| s.id).collect();
     doc.shapes.splice(index..index, shapes);
     add_members(doc, layer, &ids);
+    for op in ops {
+        op_add_members(doc, op, &ids);
+    }
     Ok(())
 }
 
@@ -569,7 +590,7 @@ fn expand_flattened(members: Vec<Shape>) -> Vec<Shape> {
 
 fn group_shape(
     doc: &mut Document,
-    at: (usize, usize),
+    at: At,
     template: Option<Shape>,
     path: BezPath,
     kind: GroupKind,
@@ -705,7 +726,9 @@ fn slice(doc: &mut Document, a: u64, b: u64) -> Result<Effect, EngineError> {
         ),
         (both, top),
     ];
+    let source_ops = [(a, ops_of(doc, a)), (b, ops_of(doc, b))];
     let (at, _) = take(doc, &[a, b])?;
+    let mut sources = Vec::new();
     let mut added = Vec::new();
     let mut shapes = Vec::new();
     for (path, source) in pieces {
@@ -721,10 +744,24 @@ fn slice(doc: &mut Document, a: u64, b: u64) -> Result<Effect, EngineError> {
                 production,
                 ..source.clone()
             });
+            sources.push((id, source.id));
             added.push(id);
         }
     }
     insert(doc, at, shapes)?;
+    // `insert` files every piece under the first shape's operations; each keeps its source's.
+    for op in doc.operations.iter_mut() {
+        op.members.retain(|m| !added.contains(m));
+    }
+    for (piece, source) in sources {
+        for (id, ops) in &source_ops {
+            if *id == source {
+                for op in ops {
+                    op_add_members(doc, *op, &[piece]);
+                }
+            }
+        }
+    }
     Ok(Effect::ShapesAdded { ids: added })
 }
 

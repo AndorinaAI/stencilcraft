@@ -26,27 +26,27 @@ Every UI scenario of `specs/features` runs on Weston, with the same `.feature` t
 do, the kittest Gherkin runner (`specs.rs`) and the boot functions only it uses are deleted. One source of
 truth per scenario, never a kittest copy and a Weston copy.
 
-The 20 kittest tests of `ui_e2e.rs` and the 8 of `uat_phase6.rs` that are not Gherkin are not in this
-decision. They are reviewed in the last wave: a user journey moves to a scenario, a pure rendering or logic
-assertion stays a unit test.
+The 14 kittest tests of `ui_e2e.rs` are not in this decision, nor are the unit tests of the other app
+modules that mount no panel. They are reviewed in the last wave: a user journey moves to a scenario, a pure
+rendering or logic assertion stays a unit test.
 
 ## The inventory (what has to move)
 
 | Feature | Scenarios | Steps | What its steps do |
 |---|---|---|---|
-| `operations_panel` | 25 | 138 | select, expand, rename, recolour, set power and kind, double-click rows, drag and shift-drag member rows |
-| `profiles_panel` | 16 | 148 | click profiles and swatches, the palette and colour picker, link glyphs, dialog buttons |
-| `geometry_panel` | 12 | 62 | click geometry rows, expand groups, select on the canvas, bulk actions |
-| `operation_assignment` | 8 | 44 | drag a geometry row or a placed image onto an operation row |
-| `menus_and_panels` | 3 | 12 | open menus, choose items, reach the G-code preview |
+| `operations_panel` | 23 | 123 | select, expand, rename, recolour, set power and kind, double-click rows, drag and shift-drag member rows |
+| `profiles_panel` | 10 | 79 | click profiles and swatches, the palette and colour picker, link glyphs, dialog buttons |
+| `geometry_panel` | 10 | 48 | click geometry rows, expand groups, select on the canvas, bulk actions |
+| `operation_assignment` | 7 | 38 | drag a geometry row or a placed image onto an operation row |
+| `menus_and_panels` | 2 | 6 | open menus, choose items, reach the G-code preview |
 | `inspector` | 2 (`@gap`) | 8 | the inspector header and operation |
 | `bulk_operations` | 1 | 6 | the bulk confirm threshold |
-| **Total** | **55 (53 baseline, 2 gaps)** | **418** | |
+| **Total** | **55 (53 baseline, 2 gaps)** | **308** | |
 
-The 418 steps are about 70 distinct sentences. Counted by sentence: `I click "…"` 56, `"…" is on screen` 34,
-`a nested fixture with groups "…" and "…"` 52 (Given, across the features), `an operation "…" over
-shapes N, N` 31, `I select operation N` 15, `all groups are expanded` 14, `"…" is not on screen` 14,
-`the operations panel shows "…"` 11, then a long tail of one to seven uses.
+The 308 steps are 125 distinct sentences once numbers are blanked. Counted by sentence: a nested fixture
+with two groups 48 (Given, across the features), an operation over three shapes 17, `all groups are
+expanded` 11, an operation over two shapes 10, `I select operation N` 10, then a long tail of one to seven
+uses. The counts per sentence family in the table below are what sizes each wave, not the totals.
 
 ## How each kind of step moves
 
@@ -65,25 +65,34 @@ Each wave ends with its features green on Weston and their kittest steps deleted
 run twice). `cargo xtask e2e --report` (new) lists, per feature, the scenarios the Weston runner can run
 and the sentences it does not know yet: the progress meter.
 
-0. **Done:** `ui.input`, `ui.state`, `ui.find`, the session, five scenarios, `cargo xtask e2e`.
-1. **Foundations.** `app.state`; event modifiers, `double_click` and `drag`; a `text` event; `Given`
-   fixtures through engine commands; a scenario reuses the app (reset by opening its fixture) so a
-   feature does not pay start-up per scenario; runner reads `specs/features` and treats a scenario with an
-   unknown sentence as "not migrated" (reported, not failed) until its wave. Moves `bulk_operations` and
-   `inspector` (the `@gap` report is regenerated from the Weston run).
+0. **Done:** `ui.input` and `ui.state`, `ui.find` from `craft-automation`, the session, two scenarios,
+   `cargo xtask e2e`.
+1. **Foundations.** `app.state`; event modifiers, `double_click` and `drag`; a `text` event; a
+   `Background` in the parser and the runner (`inspector.feature` uses one); `Given` fixtures through
+   engine commands; a scenario reuses the app (reset by opening its fixture) so a feature does not pay
+   start-up per scenario; the migration mechanism (below); the runner reads `specs/features` and fails a
+   migrated scenario whose sentence it does not know (an unmigrated one is reported, not failed). Moves
+   `bulk_operations` and `inspector` (the `@gap` report is regenerated from the Weston run).
+
+   **How a scenario migrates.** The scenario line carries `@weston`; a feature line may carry it to
+   migrate every scenario it holds. The tag is the one state both runners read: the Weston runner runs
+   the tagged scenarios and fails one with an unknown sentence, and the kittest runner in `specs.rs`
+   skips any scenario or feature carrying it. The same wave that moves a feature's text adds the tag and
+   deletes that feature's kittest steps, so a scenario never runs on both runners and a migrated one
+   cannot pass unnoticed.
 2. **Operations panel** (25 scenarios, the largest and the one with the pointer work).
 3. **Geometry panel and assignment** (12 + 8): row clicks, groups, canvas selection, row-to-row drags,
    the placed image.
 4. **Profiles panel and menus** (16 + 3): colour picker, palette, link glyph, dialogs, menus and the
    G-code preview.
-5. **Retire.** Delete the kittest runner and the boot functions only it used, review the 28 other kittest
-   tests, move `specs/README.md` and `docs/development.md` to Weston only, CI job in
+5. **Retire.** Delete the kittest runner and the boot functions only it used, review the 14 kittest
+   tests of `ui_e2e.rs`, move `specs/README.md` and `docs/development.md` to Weston only, CI job in
    `craft-common-actions` (`weston`, `mesa-vulkan-drivers`, `cargo xtask e2e`).
 
 ## Risks and what answers them
 
-- **Time.** Measured today: 5 scenarios in 104 s, about 21 s each, nearly all start-up. At 55 scenarios that
-  is 19 minutes serial against about 3 seconds for the same scenarios on kittest. Answers: reuse one app per
+- **Time.** Measured today: the two current scenarios take about 30 s in total, nearly all start-up. At 55
+  scenarios that is about 14 minutes serial against about 3 seconds for the same scenarios on kittest. Answers: reuse one app per
   feature (reset between scenarios), run several sessions in parallel (each has its own socket, port and homes
   already), and a budget of 6 minutes for the whole suite that the gate fails above. If the budget cannot be
   met, the fast path stays: a scenario tagged `@fast` may run in-process for local loops, but the gate runs all.
@@ -98,6 +107,6 @@ and the sentences it does not know yet: the progress meter.
 
 ## Definition of done
 
-All 55 scenarios run on Weston with the text they have today; the gap report matches the one in
-`specs/GAPS.md`; `specs.rs` and its boot functions are gone; `cargo xtask ci` is unchanged and needs no
-compositor; `cargo xtask e2e` stays under its budget on the CI runner.
+All 55 scenarios run on Weston with the text they have today, each carrying `@weston`; the gap report
+matches the one in `specs/GAPS.md`; `specs.rs` and its boot functions are gone; `cargo xtask ci` is
+unchanged and needs no compositor; `cargo xtask e2e` stays under its budget on the CI runner.

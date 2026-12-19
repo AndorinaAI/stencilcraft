@@ -82,21 +82,24 @@ the other strategies.
 | Decisions (ownership, non-laser policy) and ADR | operator, recorded in StencilCraft ADR | 03-10 | none |
 | Pure tool/strategy dispatch (std only, generic over tool and strategy ids) | StencilCraft `crates/dispatch`, portable to any repo | 03-02 | none |
 | Laser tool, Line/Fill strategies, per-operation settings, `export_report` | StencilCraft `crates/gcode` | 03-05 | none |
-| ~~`Writer::set_passes` (branch from craft-libs origin/main)~~ | ~~craft-libs `crates/gcode`~~ | 03-04 | superseded 06-32: `set_passes` lives in this repo's `crates/gcode/src/writer.rs` |
-| ~~Rev bump to the merged craft-libs revision~~ | ~~StencilCraft `Cargo.toml` / `Cargo.lock`~~ | 03-09 | superseded 06-32: craft-libs is vendored; there is no rev bump |
+| `Writer::set_passes` and GRBL acknowledgements | shared `craft-gcode` | 03-04 | superseded: the shared writer is used as pinned |
+| Rev bump to the merged craft-libs revision | StencilCraft | 03-09 | superseded: no rev bump is part of this change |
 | Profile definitions, dedupe, prefs migration | StencilCraft `apps/stencilcraft` | 03-03 | none |
 | Profiles panel creator | StencilCraft `apps/stencilcraft` | 03-08 | none |
 | Surfaces and parity | StencilCraft CLI, MCP, desktop | 03-06 | none |
 | Round trip, hostile input, docs | StencilCraft | 03-07 | none |
 | `rustfactor` lab crates (`lasercraft-core/cli/io`) | not touched under 1A | `superseded/` | n/a |
 
+The operation and profile editors label 0% power and one pass as G-code export
+defaults, not explicit overrides. The stored values and their legacy meaning remain unchanged.
+
 ### Tests that change under 2A
 
-- One skip test per driverless tool: Score (Creaser), Draw (Pen), Punch (Print), and
+- One skip test per driverless tool: Score (Creaser), Draw (Pen), Punch, and
   PrintThenCut (Print). Each asserts the geometry is absent, exactly one warning is
   produced, and a Cut in the same document still emits.
-- The characterization golden covers only the five laser kinds (Cut, KissCut, DieCut,
-  Engrave, Perforate); the driverless kinds are not in it.
+- The characterization golden keeps exact output for Cut, KissCut, DieCut and Engrave.
+  Perforate is intentionally skipped, with a warning, until it can output gaps.
 - Surface parity tests (03-06) assert the skip warnings reach the desktop, CLI and MCP
   warning channels, with the same wording on each.
 - `export_report` (03-05) returns the skip warnings alongside the G-code.
@@ -167,26 +170,10 @@ ignored and the kind's default pair applies.
 ## Verified git recipe (phase branch)
 
 This worktree is a normal git worktree; the earlier cross-machine `--git-dir/--work-tree`
-recipe does not apply here. Verified 2026-11-30 with:
-
-```
-git -C /home/r2d2/Sandbox/lasercraft/worktrees/stencilcraft-gcode status --short
-git -C /home/r2d2/Sandbox/lasercraft/worktrees/stencilcraft-gcode rev-parse --abbrev-ref HEAD
-```
-
-Observed output:
-
-- `rev-parse --abbrev-ref HEAD` → `phase-03-tool-strategy-output`
-- `status --short` → (empty; clean working tree)
-- `rev-parse HEAD` → `86d44ebea2de8c90d22616ebd1322cdbee840594`
-- git dir in use → `/home/r2d2/Sandbox/lasercraft/refs/stencilcraft/.git/worktrees/stencilcraft-gcode`
-- work tree → `/home/r2d2/Sandbox/lasercraft/worktrees/stencilcraft-gcode`
-
-Command prefix for every commit on this phase:
-
-```
-git -C /home/r2d2/Sandbox/lasercraft/worktrees/stencilcraft-gcode ...
-```
+recipe does not apply here. Verified 2026-11-30 with `git status --short` and `git rev-parse --abbrev-ref HEAD` run
+in the code worktree of this phase. Observed: the branch was `phase-03-tool-strategy-output`
+and the working tree was clean. Local paths are left out on purpose: use `git -C <worktree>`
+with your own worktree path for every commit on this phase.
 
 Branch: **`phase-03-tool-strategy-output`** (cut from the operations-first branch tip;
 already checked out in this worktree).

@@ -13,7 +13,7 @@ HERE="$ROOT/packaging/web"
 
 if [[ "${1:-}" != "--skip-build" ]]; then
   command -v trunk >/dev/null || { echo "error: trunk not found (cargo install trunk --locked)" >&2; exit 1; }
-  (cd "$ROOT/apps/stencilcraft-web" && trunk build --release)
+  (cd "$ROOT/apps/stencilcraft" && trunk build --release --locked)
 fi
 
 SITE="$ROOT/dist/web"
@@ -30,7 +30,7 @@ rm -rf "$WORK"
 mkdir -p "$WORK/$NAME"
 cp -R "$SITE/." "$WORK/$NAME/"
 # Sample server configs (MIME type, caching, compression); harmless where unused.
-cp "$HERE/_headers" "$HERE/.htaccess" "$WORK/$NAME/"
+cp "$HERE/_headers" "$WORK/$NAME/"
 cp "$HERE/README.md" "$WORK/$NAME/HOSTING.md"
 copy_docs "$WORK/$NAME"
 rm -f "$DIST/$NAME.zip"

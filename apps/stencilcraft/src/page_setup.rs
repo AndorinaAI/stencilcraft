@@ -7,6 +7,7 @@ use craft_theme::TypeRole;
 use craft_ui::choice::{Checkbox, Segmented};
 use craft_ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _};
 use craft_ui::display::Text;
+use craft_ui::layout_components::Row;
 use craft_ui::pickers::Select;
 use craft_ui::sections::{Panel, Section};
 use eframe::egui;
@@ -15,7 +16,7 @@ use stencilcraft_engine::Command;
 use stencilcraft_engine::document::DocumentCommand;
 
 use crate::panels::{labelled, number};
-use crate::{CanvasViewCommand, MAT_CHOICES, StencilApp};
+use crate::{CanvasViewCommand, StencilApp};
 
 /// Media sizes offered, as in Silhouette's Media Size list.
 pub const MEDIA_PRESETS: &[(PagePreset, &str)] = &[
@@ -34,6 +35,25 @@ pub const MEDIA_PRESETS: &[(PagePreset, &str)] = &[
     ),
     (PagePreset::Custom, "Custom"),
 ];
+
+fn media_preset_available(model: &str, preset: PagePreset) -> bool {
+    media_preset_available_for(crate::machine_catalog::caps(model), preset)
+}
+
+fn media_preset_available_for(
+    caps: Option<&stencilcraft_machine::Capabilities>,
+    preset: PagePreset,
+) -> bool {
+    use stencilcraft_machine::Mat;
+    let prep_group = caps.and_then(|c| c.preparation_mat_group.as_deref());
+    match preset {
+        PagePreset::Mat12x12 => crate::mat_supported(caps, Mat::Cameo12x12),
+        PagePreset::Mat12x24 => crate::mat_supported(caps, Mat::Cameo12x24),
+        PagePreset::JoyMat4_5x6_5 | PagePreset::JoyMat4_5x12 => prep_group == Some("joy"),
+        PagePreset::JoyXtraMat8_5x12 => prep_group == Some("joy-xtra"),
+        _ => true,
+    }
+}
 
 /// The preset a `width` × `height` page matches in either orientation, else Custom.
 pub fn preset_for(width: f64, height: f64) -> PagePreset {
@@ -65,17 +85,17 @@ impl StencilApp {
             self.engine.doc.board.height_mm,
         );
         let mut preset = preset_for(width, height);
-        let before_preset = preset;
+        // The preset the chooser shows before any edit: Custom when the machine does not offer
+        // the page's size.
+        let mut shown_preset = preset;
         let (mut w, mut h) = (width, height);
         let mut landscape = width > height;
         let mut turns = self.view.quarter_turns % 4;
         let mut mat = self.mat;
         let mat_before = self.mat;
-        let mut model = self.send.model;
-        let model_entries: Vec<Entry<stencilcraft_machine::Model>> = crate::MODEL_CHOICES
-            .iter()
-            .map(|(m, label)| Entry::new(*m, *label))
-            .collect();
+        let model_before = self.send.model;
+        let mut model = model_before;
+        let model_entries = crate::machine_catalog::entries();
         let mut prefs = self.prefs.clone();
         let snap = self.engine.doc.snap.clone();
         let (mut snap_grid, mut smart, mut tolerance) =
@@ -83,14 +103,6 @@ impl StencilApp {
         let grid = self.engine.doc.grid.clone();
         let mut spacing = grid.spacing_mm;
         let mut divisions = f64::from(grid.subdivisions.max(1));
-        let mat_entries: Vec<_> = MAT_CHOICES
-            .iter()
-            .map(|(choice, label)| Entry::new(*choice, *label))
-            .collect();
-        let media_entries: Vec<Entry<PagePreset>> = MEDIA_PRESETS
-            .iter()
-            .map(|(choice, label)| Entry::new(*choice, *label))
-            .collect();
         let orientation_entries = [Entry::new(false, "Portrait"), Entry::new(true, "Landscape")];
         let turn_entries = [
             Entry::new(0, "0°"),
@@ -109,14 +121,40 @@ impl StencilApp {
                                 .id_salt("page-machine")
                                 .show(ui);
                         });
-                        labelled(ui, "Cutting Mat", |ui| {
-                            let _ = Select::new("Cutting mat", Bind::bound(&mut mat), &mat_entries)
-                                .id_salt("page-mat")
+                        if model != model_before {
+                            prefs.preparation_surface.clear();
+                        }
+                        if let Some((pw, ph)) = crate::machine_catalog::prep_controls(
+                            ui,
+                            model,
+                            &mut prefs.preparation_surface,
+                            (w, h),
+                        ) {
+                            w = pw;
+                            h = ph;
+                        }
+                        mat = crate::machine_catalog::compatible_mat(model, mat);
+                        if crate::machine_catalog::has_mats(model) {
+                            let mat_entries = crate::machine_catalog::mat_entries(model);
+                            labelled(ui, "Cutting Mat", |ui| {
+                                let _ =
+                                    Select::new("Cutting mat", Bind::bound(&mut mat), &mat_entries)
+                                        .id_salt("page-mat")
+                                        .show(ui);
+                            });
+                            let _ = Checkbox::new(Bind::bound(&mut prefs.constrain_media))
+                                .label("Constrain Media to Cutting Mat")
                                 .show(ui);
-                        });
-                        let _ = Checkbox::new(Bind::bound(&mut prefs.constrain_media))
-                            .label("Constrain Media to Cutting Mat")
-                            .show(ui);
+                        }
+                        let media_entries: Vec<_> = MEDIA_PRESETS
+                            .iter()
+                            .filter(|(size, _)| media_preset_available(model, *size))
+                            .map(|(choice, label)| Entry::new(*choice, *label))
+                            .collect();
+                        if !media_preset_available(model, preset) {
+                            preset = PagePreset::Custom;
+                        }
+                        shown_preset = preset;
                         labelled(ui, "Media Size", |ui| {
                             let _ =
                                 Select::new("Media size", Bind::bound(&mut preset), &media_entries)
@@ -153,7 +191,7 @@ impl StencilApp {
                         .id_salt("page-orientation")
                         .show(ui);
                         let _ = Text::new("Page colour").role(TypeRole::Label).show(ui);
-                        ui.horizontal_wrapped(|ui| {
+                        Row::new().wrap(true).show(ui, |ui, _| {
                             use craft_ui::choice::Swatch;
                             for (i, colour) in crate::colour_panels::PALETTE.iter().enumerate() {
                                 let Some(c) = stencilcraft_ui_egui::parse_hex_colour(colour) else {
@@ -202,7 +240,7 @@ impl StencilApp {
                         };
                         check(ui, "Show Print Border", &mut prefs.show_print_border);
                         check(ui, "Show Cut Border", &mut prefs.show_cut_border);
-                        ui.horizontal(|ui| {
+                        Row::new().show(ui, |ui, _| {
                             check(ui, "Show Grid", &mut prefs.show_grid);
                             check(ui, "Snap to Grid", &mut snap_grid);
                         });
@@ -263,11 +301,11 @@ impl StencilApp {
                     });
             });
 
+        self.select_machine(model);
         self.mat = mat;
-        self.send.model = model;
         let constrain = prefs.constrain_media;
         let mut target = None;
-        if preset != before_preset {
+        if preset != shown_preset {
             if let Some((pw, ph)) = preset.size_mm() {
                 // Keep the page's current orientation.
                 target = Some(if landscape { (ph, pw) } else { (pw, ph) });
@@ -300,6 +338,9 @@ impl StencilApp {
         if prefs != self.prefs {
             self.prefs = prefs;
             self.save_prefs();
+        }
+        if model != model_before || mat != mat_before {
+            self.remember_machine_prefs();
         }
         let tolerance_changed =
             tolerance.is_finite() && (tolerance - snap.tolerance_mm).abs() > 1e-9;
@@ -372,5 +413,92 @@ mod tests {
         assert_eq!(preset_for(279.4, 215.9), PagePreset::Letter);
         assert_eq!(preset_for(100.0, 150.0), PagePreset::Custom);
         assert_eq!(preset_for(f64::NAN, 1.0), PagePreset::Custom);
+    }
+
+    #[test]
+    fn media_presets_follow_preparation_mat_group_for_custom_models() {
+        let catalog = stencilcraft_machine::DeviceRegistry::from_toml(
+            r#"
+            [[machine]]
+            id = "custom-joy"
+            name = "Custom Joy"
+            protocol = "export-only"
+            support = "export-only"
+            preparation_mat_group = "joy"
+
+            [[machine]]
+            id = "custom-joy-xtra"
+            name = "Custom Joy Xtra"
+            protocol = "export-only"
+            support = "export-only"
+            preparation_mat_group = "joy-xtra"
+        "#,
+        )
+        .expect("custom catalog");
+        let joy = catalog.by_id("custom-joy");
+        let xtra = catalog.by_id("custom-joy-xtra");
+        assert!(media_preset_available_for(joy, PagePreset::JoyMat4_5x6_5));
+        assert!(media_preset_available_for(joy, PagePreset::JoyMat4_5x12));
+        assert!(!media_preset_available_for(
+            joy,
+            PagePreset::JoyXtraMat8_5x12
+        ));
+        assert!(media_preset_available_for(
+            xtra,
+            PagePreset::JoyXtraMat8_5x12
+        ));
+        assert!(!media_preset_available_for(xtra, PagePreset::JoyMat4_5x6_5));
+    }
+
+    #[test]
+    fn page_setup_applies_edits_when_machine_omits_matching_media_preset() {
+        use egui_kittest::{Harness, kittest::Queryable as _};
+
+        // Design only omits 12x24; clicking Landscape must still swap the board.
+        let mut app = StencilApp::new(None);
+        app.select_machine(crate::machine_catalog::DESIGN_ONLY);
+        app.run_command(Command::DocumentSetBoard {
+            width_mm: 304.8,
+            height_mm: 609.6,
+        });
+        let mut h = Harness::builder()
+            .with_size([520.0, 900.0])
+            .with_context_setup(|ctx| {
+                crate::framework::install_headless(ctx).expect("install runtime");
+            })
+            .build_ui_state(|ui, app: &mut StencilApp| app.page_setup_panel(ui), app);
+        h.run();
+        h.get_by_label("Landscape").click();
+        h.run();
+        assert!(
+            (h.state().engine.doc.board.width_mm - 609.6).abs() < 1e-6
+                && (h.state().engine.doc.board.height_mm - 304.8).abs() < 1e-6,
+            "board was {:?}",
+            h.state().engine.doc.board
+        );
+
+        // Cricut Maker omits 12x12 media preset; "Use cut area as page size" must still apply.
+        let mut app = StencilApp::new(None);
+        app.select_machine("cricut-maker");
+        app.run_command(Command::DocumentSetBoard {
+            width_mm: 304.8,
+            height_mm: 304.8,
+        });
+        let mut h = Harness::builder()
+            .with_size([520.0, 900.0])
+            .with_context_setup(|ctx| {
+                crate::framework::install_headless(ctx).expect("install runtime");
+            })
+            .build_ui_state(|ui, app: &mut StencilApp| app.page_setup_panel(ui), app);
+        h.run();
+        h.get_by_label("Use cut area as page size").click();
+        h.run();
+        let mat = &crate::machine_catalog::preparation_mats("cricut-maker")[0];
+        assert!(
+            (h.state().engine.doc.board.width_mm - mat.width_mm).abs() < 1e-6
+                && (h.state().engine.doc.board.height_mm - mat.length_mm).abs() < 1e-6,
+            "board was {:?}",
+            h.state().engine.doc.board
+        );
     }
 }

@@ -2,8 +2,9 @@
 //!
 //! - [`machines`]: mat sizes, roll limits and Print Then Cut limits per machine.
 //! - [`layout_mats`]: pieces grouped onto mats by material, colour and operation (Attach groups
-//!   kept rigid), project copies, column layout or nesting with rotation steps, manual mats,
-//!   mirror per mat, mat-free feed lengths.
+//!   kept rigid), project copies, column layout or nesting with rotation steps (bounding boxes,
+//!   or contour-aware voxel masks that fall back to bounding boxes), manual mats, mirror per
+//!   mat, mat-free feed lengths.
 //! - [`build_job`]: per-mat cut operations with tool holders, passes, cut order (inside first,
 //!   by colour, by layer, shortest travel), line-segment overcut, test cut, weed box and lines,
 //!   origin and feed direction. The machine layer turns these into device commands.

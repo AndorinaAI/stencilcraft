@@ -5,7 +5,7 @@ G17 ; XY plane
 M4 S0 ; laser off until the first cut
 ; operation shallow strip (engrave)
 G0 X9.5000 Y10.6000
-M4
+M4 S0
 G1 X10.0000 Y10.6000 S0 F1200
 G1 X50.0000 Y10.6000 S300 F1200
 G1 X50.5000 Y10.6000 S0 F1200

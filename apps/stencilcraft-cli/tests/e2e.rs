@@ -68,6 +68,22 @@ fn expect_exit1(out: &Output, label: &str) {
 }
 
 #[test]
+fn version_flags_report_package_version() {
+    for flag in ["--version", "-V", "version"] {
+        let mut cmd = bin();
+        cmd.arg(flag);
+        let out = cmd.output().ok().expect("child spawns");
+        let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+        expect_exit0(&out, &stdout);
+        assert_eq!(
+            stdout.trim(),
+            format!("stencilcraft-cli {}", env!("CARGO_PKG_VERSION")),
+            "flag {flag}"
+        );
+    }
+}
+
+#[test]
 fn run_exports_svg_from_the_starter_example() {
     let dir = fresh_out_dir();
     let target = dir.join("starter-out.svg");

@@ -1,0 +1,12 @@
+# Contributor name preferences for release credits.
+# GitHub usernames are credited automatically from repository history.
+# Optional names are opt-in: add only your own entry in your own committed PR.
+# Maintainers may add an entry only with the person's consent, recorded in consent_source.
+# Example (all fields are optional):
+# [people.your-github-username]
+# real_name = "Your Name"
+# display_name = "Nickname"
+# sync_github_name = true
+# Remove your entry to withdraw optional name preferences.
+
+[people]

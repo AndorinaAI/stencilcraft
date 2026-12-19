@@ -13,6 +13,8 @@ path = "src/main.rs"
 [dependencies]
 craft-jsonrpc = { workspace = true }
 craft-atomic = { workspace = true }
+# `ui.find`: named controls over the window's access tree, across every Craft app.
+craft-automation = { workspace = true, features = ["ui"] }
 craft-draw = { workspace = true }
 craft-settings = { workspace = true }
 craft-theme = { workspace = true }
@@ -32,13 +34,13 @@ rfd = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 stencilcraft-doc = { workspace = true }
-stencilcraft-dxf = { workspace = true }
 stencilcraft-engine = { workspace = true }
 stencilcraft-gcode = { workspace = true }
 stencilcraft-import = { workspace = true }
 stencilcraft-generate = { workspace = true }
 stencilcraft-geom = { workspace = true }
 stencilcraft-kerf = { workspace = true }
+stencilcraft-layout = { workspace = true }
 stencilcraft-machine = { workspace = true }
 stencilcraft-studio = { workspace = true }
 stencilcraft-mcp = { workspace = true }
@@ -50,6 +52,14 @@ craft-raster-codecs = { workspace = true }
 kurbo = { workspace = true }
 log = { workspace = true }
 tiny-skia = { workspace = true }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+rfd = { workspace = true, features = ["file-handle-inner"] }
+craft-file-import = { workspace = true }
+js-sys = "0.3"
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3", features = ["Blob", "Document", "File", "HtmlAnchorElement", "HtmlCanvasElement", "KeyboardEvent", "Window", "Url"] }
 
 [build-dependencies]
 # Icon + VERSIONINFO for stencilcraft.exe; build.rs only uses it when the target is Windows.

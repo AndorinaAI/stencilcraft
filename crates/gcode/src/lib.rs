@@ -1,16 +1,10 @@
-//! Grbl-style G-code for StencilCraft: the local writer and Grbl reply parsers, the preview
-//! parser, and the per-operation job policy that maps a document onto them.
-//!
-//! The writer lives here rather than in Craft-Libs so the writer, the preview parser and the
-//! export policy can be validated and developed together; promote it to Craft-Libs once the
-//! dialect is settled.
+//! Per-operation G-code export and preview for StencilCraft documents.
+//! The wire format and GRBL replies belong to shared `craft-gcode`.
 
-pub mod grbl;
 pub mod laser;
 pub mod preview;
 mod raster_out;
 mod sweep_out;
-pub mod writer;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -20,12 +14,9 @@ use stencilcraft_doc::{Document, Operation, OperationKind, Process, Strategy};
 
 use laser::Sink;
 
-pub use writer::{Error as WriterError, LaserMode, ScanMove, Settings, Writer, check_power};
-
-/// Most repeated passes a job may ask for.
-pub const MAX_PASSES: u32 = writer::MAX_PASSES;
-/// Highest power Grbl's `S` word conventionally accepts.
-pub const MAX_POWER: u32 = writer::MAX_POWER;
+pub use craft_gcode::{
+    Error as WriterError, LaserMode, MAX_PASSES, MAX_POWER, ScanMove, Settings, Writer, check_power,
+};
 
 #[derive(Debug, thiserror::Error)]
 pub enum GcodeError {
@@ -55,6 +46,16 @@ impl ExportWatch {
         }
     }
 
+    /// Counts one stroke about to be written, or says the export was stopped. The shared
+    /// writer knows nothing of previews, so the strategy bodies call this between strokes.
+    pub(crate) fn stroke(&self) -> Result<(), GcodeError> {
+        if self.cancelled() {
+            return Err(GcodeError::Cancelled);
+        }
+        self.strokes.fetch_add(1, Ordering::Relaxed);
+        Ok(())
+    }
+
     fn cancelled(&self) -> bool {
         self.cancel.load(Ordering::Relaxed)
     }
@@ -67,7 +68,7 @@ impl Default for ExportWatch {
 }
 
 /// Output settings shared by the CLI and UI. Mapping layers and selecting operation power is
-/// StencilCraft policy; command syntax and encoding belong to [`writer`].
+/// StencilCraft policy; command syntax and encoding belong to [`craft_gcode`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct GcodeSettings {
     pub feed_mm_per_min: f64,
@@ -166,9 +167,6 @@ pub fn export_report_watched(
     );
     let mut writer =
         Writer::new(settings.shared(), &banner).map_err(|e| GcodeError::Invalid(e.to_string()))?;
-    if let Some(watch) = watch {
-        writer.watch(watch.cancel.clone(), watch.strokes.clone());
-    }
     let mut warnings: Vec<String> = Vec::new();
     for op in doc.operations.iter().filter(|op| !op.kind.is_guide()) {
         if watch.is_some_and(ExportWatch::cancelled) {
@@ -190,6 +188,7 @@ pub fn export_report_watched(
                 settings,
                 warnings: &mut warnings,
                 power: settings.power,
+                watch,
             };
             registry.run(
                 op.kind.process(),
@@ -393,7 +392,7 @@ mod tests {
         )
         .unwrap();
         assert!(g.contains("M4 S800"), "{g}");
-        assert!(g.contains("S150 "), "engrave power reached the burn: {g}");
+        assert!(g.contains("M4 S150"), "{g}");
     }
 
     #[test]

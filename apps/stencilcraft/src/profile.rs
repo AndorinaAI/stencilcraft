@@ -23,13 +23,31 @@ pub fn config_dir() -> Option<PathBuf> {
 }
 
 /// The data folder for library and recovery stores. Under a nightly profile, this stays inside
-/// the validated nightly profile root.
+/// the validated nightly profile root; `STENCILCRAFT_CONFIG_DIR` and a portable install keep it
+/// with the settings, so a portable copy reads no other install's library or recovery files.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn data_dir() -> Option<PathBuf> {
     if let Some(root) = crate::launch_profile::current().root() {
         return Some(root.to_path_buf());
     }
-    craft_settings::paths::data_dir("stencilcraft")
+    data_dir_with(
+        |key| std::env::var_os(key),
+        executable_dir().as_deref(),
+        || craft_settings::paths::data_dir("stencilcraft"),
+    )
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn data_dir_with(
+    env: impl Fn(&str) -> Option<OsString>,
+    exe_dir: Option<&Path>,
+    platform: impl FnOnce() -> Option<PathBuf>,
+) -> Option<PathBuf> {
+    match root_with(env, exe_dir) {
+        // An explicitly empty override keeps nothing on disk, as for settings.
+        Some(root) => (!root.is_empty()).then(|| PathBuf::from(root)),
+        None => platform(),
+    }
 }
 
 /// Whether `dir` exists, or can be created, and takes a new file. The nightly profile validator
@@ -180,6 +198,31 @@ mod tests {
             );
         }
         let _ = std::fs::remove_dir_all(&exe);
+    }
+
+    #[test]
+    fn library_and_recovery_follow_the_settings_root() {
+        let platform = || Some(PathBuf::from("/local/stencilcraft"));
+        let exe = install("portable-data", |marker| {
+            std::fs::write(marker, "").unwrap()
+        });
+        assert_eq!(
+            data_dir_with(environment, Some(&exe), platform),
+            Some(exe.join("StencilCraftData"))
+        );
+        let _ = std::fs::remove_dir_all(&exe);
+        let isolated =
+            |key: &str| (key == "STENCILCRAFT_CONFIG_DIR").then(|| OsString::from("/isolated"));
+        assert_eq!(
+            data_dir_with(isolated, None, platform),
+            Some(PathBuf::from("/isolated"))
+        );
+        let empty = |key: &str| (key == "STENCILCRAFT_CONFIG_DIR").then(OsString::new);
+        assert_eq!(data_dir_with(empty, None, platform), None);
+        assert_eq!(
+            data_dir_with(environment, None, platform),
+            Some(PathBuf::from("/local/stencilcraft"))
+        );
     }
 
     #[test]

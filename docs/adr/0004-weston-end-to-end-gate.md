@@ -19,32 +19,41 @@ port could not help: it exposed engine methods (`doc.*`, `app.screenshot`), no i
 "the window is not drawing frames" whenever no window was visible.
 
 Looking for what the suite already had: `craft-libs/crates/automation` (`craft-automation`) drives a
-running Craft app with `ui.click`, `ui.drag`, `ui.key` and `ui.find` over the AccessKit tree, but it
-injects through craft-ui's `WindowHost`. StencilCraft's shell is `eframe::run_native`, so adopting it
-means porting the shell. That is a decision for its own ADR, not a prerequisite for a gate.
+running Craft app with `ui.click`, `ui.drag`, `ui.key` and `ui.find` over the AccessKit tree, through
+craft-ui's `WindowHost`. The app's shell is craft-ui's, so `WindowHost::of(ctx)` is available: `ui.find`
+was taken from it as its own change (`apps/stencilcraft/src/control_access.rs`, "answer ui.find from
+craft-automation") rather than written again here. The rest of the channel — synthetic input, screenshots
+through its queue, its token — is a separate change with its own risk, not a prerequisite for a gate.
 
 ## Decision
 
 1. **The gate that needs a real window runs StencilCraft on a headless Weston** (`--backend=headless`,
    pixman renderer) with software Vulkan (lavapipe, `vulkan-swrast`), in a private `XDG_RUNTIME_DIR`
-   and socket, with `DISPLAY` unset and private `XDG_CONFIG/DATA/STATE/CACHE` homes. It never touches
-   the user's session or preferences, and a machine with a display is not needed.
-2. **The app is driven through `--control`, with two methods added in `e2e_bridge.rs`:**
+   and socket, with `DISPLAY` unset, private `XDG_CONFIG/DATA/STATE/CACHE` homes and
+   `STENCILCRAFT_CONFIG_DIR` pointed at the run's private config (`XDG_CONFIG_HOME` alone is not
+   enough: the app's own override wins over it). It never touches the user's session or preferences,
+   and a machine with a display is not needed.
+2. **The app is driven through `--control`, with `ui.input` and `ui.state` added in `e2e_bridge.rs`
+   and `ui.find` taken from `craft-automation`:**
    - `ui.input` queues pointer and key events (`move`, `down`, `up`, `click`, `key`) in window points.
-     They reach egui one per frame from `raw_input_hook`, so every widget and the canvas do their own
+     Events reach egui one per frame through `raw_input_hook`. The release of an explicit
+     click uses egui’s predicted frame interval so slow rendering cannot turn it into a long
+     press. Separate down, move and up events retain the window clock. Widgets do their own
      hit-testing, exactly as for a real pointer. After the last event the window keeps drawing a few
      frames, because egui hands a widget's click and drag results back a frame late and an idle
      window draws nothing.
    - `ui.state` reports what a test must aim at: the placed images and their corners in window points,
      the picks, the box part under the pointer, the number of events still queued.
-   - `ui.find` `{name?, name_contains?, role?, within?, index?, limit?}` answers from the AccessKit tree of
-     the last frame (an egui plugin keeps it while the control port is on): controls found by accessible
-     name and role, with their place in window points, in reading order. A hidden node and what is below
-     it are not listed, and a control with no size on screen is not "reachable" unless asked for. A control
-     with no name cannot be found, which is what makes it a finding.
+   - `ui.find` `{name, role?, within?, index?}` is `craft-automation`'s, over the access tree the window
+     host keeps while the control port is on: a control is named by its accessible name, role and ancestor
+     and comes back with its place in window points, whether it is enabled and focused, and the state
+     fields the node reports. A name that matches nothing or matches several is an error that says
+     which; a disabled control is returned with `enabled: false`, and the click step is what refuses
+     to press it. Hidden nodes are not listed, so a control with no name cannot be found, which is what
+     makes it a finding.
    Steps aim at what the app reports, never at a coordinate written in a feature file.
 3. **Scenarios are Gherkin**, in `apps/stencilcraft/specs/weston/*.feature`, tagged `@weston`, run by
-   the `stencilcraft-e2e` crate (`tests/weston.rs`, no libtest harness). Its step vocabulary
+   the `stencilcraft-e2e` crate (`tests/weston.rs`, using the standard test harness). Its step vocabulary
    (`steps.rs`) is small on purpose and grows with the scenarios.
 4. **Where each kind of test lives:**
 
@@ -60,15 +69,15 @@ means porting the shell. That is a decision for its own ADR, not a prerequisite 
    the scenarios with `E2E_WESTON=1 E2E_REQUIRE=1`. Without `E2E_WESTON` the e2e test binary prints that it
    skipped and exits 0 (so `cargo test --workspace` needs no compositor). With `E2E_REQUIRE=1` a machine
    without Weston or lavapipe fails the gate and never passes a gate that ran nothing.
-6. **A failed scenario saves a screenshot** to `target/e2e-artifacts/`.
+6. **A failed scenario saves a screenshot** to `target/e2e-artifacts/`, best effort. A session that
+   could not start, or a scenario whose first step is malformed, fails before there is a window to
+   capture; a capture that fails is reported on its own line, never as a screenshot that exists.
 
 ## Consequences
 
-- The first regression found this way is in this change: dragging a corner handle of a placed image
-  scaled it freely, not in proportion. The box dropped its proportional rule a frame into the drag
-  because the app read the part under the pointer (`hovered`), empty once the pointer leaves the
-  handle, and not the part held through the drag (`held`). The shapes' selection box reads its part
-  the same way and was left alone: its behaviour is today's, and changing it is a separate decision.
+- The placed-image scenarios caught a corner handle losing its proportional constraint
+  as the pointer moved. The image box now tracks the handle held throughout the drag.
+  The same scenarios check moving, rotating and undoing a resize in the real window.
 - Writing the first scenarios showed what a driver for egui must do: hover before a press, send a
   press and its release on consecutive frames, wait for the view to stop moving after start-up, keep
   drawing after the last event. `session.rs` and `e2e_bridge.rs` carry those rules.

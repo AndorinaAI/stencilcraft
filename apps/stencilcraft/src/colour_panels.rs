@@ -6,6 +6,7 @@ use craft_theme::{ControlSize, Srgba, TypeRole};
 use craft_ui::choice::Swatch;
 use craft_ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
 use craft_ui::display::Text;
+use craft_ui::layout_components::Row;
 use craft_ui::runtime::env::{LengthUnits, UnitKind};
 use craft_ui::sections::Panel;
 use craft_ui::text::{NumberField, TextField};
@@ -143,7 +144,7 @@ impl StencilApp {
         let _ = Panel::new(title)
             .id_salt(format!("stencilcraft-{id}-colour-panel"))
             .show(ui, |ui, _| {
-                ui.horizontal_wrapped(|ui| {
+                Row::new().wrap(true).show(ui, |ui, _| {
                     for (i, colour) in PALETTE.iter().enumerate() {
                         let Some(c) = stencilcraft_ui_egui::parse_hex_colour(colour) else {
                             continue;
@@ -175,7 +176,7 @@ impl StencilApp {
                 }
                 if target == ColourTarget::Line {
                     self.stroke_width_control(ui);
-                    ui.horizontal(|ui| {
+                    Row::new().show(ui, |ui, _| {
                         if button(ui, "Cut", any) {
                             self.pending_style = Some(CutStyle::Cut);
                         }
@@ -185,7 +186,7 @@ impl StencilApp {
                     });
                     // Silhouette's perforated line style: the lines become dashes that cut.
                     let (mut cut, mut gap) = self.perforate;
-                    ui.horizontal(|ui| {
+                    Row::new().show(ui, |ui, _| {
                         let _ = Text::new("Perforate: cut").role(TypeRole::Label).show(ui);
                         crate::panels::length_drag(
                             ui,
@@ -288,7 +289,7 @@ impl StencilApp {
                     hint(ui, "No shape has a line or fill colour yet.");
                 }
                 for (i, (target, colour, ids)) in colours.iter().enumerate() {
-                    ui.horizontal(|ui| {
+                    Row::new().show(ui, |ui, _| {
                         if let Some(c) = stencilcraft_ui_egui::parse_hex_colour(colour) {
                             let _ = Swatch::new(colour.clone(), Srgba::from(c))
                                 .id_salt(format!("select-colour-{i}"))
@@ -308,7 +309,7 @@ impl StencilApp {
                         }
                     });
                     if recolor_row == Some(i) {
-                        ui.horizontal_wrapped(|ui| {
+                        Row::new().wrap(true).show(ui, |ui, _| {
                             for (k, swatch) in PALETTE.iter().enumerate() {
                                 let Some(c) = stencilcraft_ui_egui::parse_hex_colour(swatch) else {
                                     continue;
@@ -345,6 +346,7 @@ impl StencilApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui_e2e::settle;
 
     #[test]
     fn stroke_panel_edits_and_resets_selected_paths_through_accesskit() {
@@ -371,10 +373,10 @@ mod tests {
                 crate::framework::install_headless(ctx).expect("install runtime");
             })
             .build_ui_state(|ui, app: &mut StencilApp| app.line_style_panel(ui), app);
-        h.run();
+        settle(&mut h);
         h.get_by_role_and_label(egui::accesskit::Role::SpinButton, "Stroke width")
             .set_value_accesskit(2.0);
-        h.run();
+        settle(&mut h);
         assert!(
             h.state()
                 .engine
@@ -384,7 +386,7 @@ mod tests {
         );
         h.get_by_role_and_label(egui::accesskit::Role::Button, "Use default hairline")
             .click();
-        h.run();
+        settle(&mut h);
         assert!(
             h.state()
                 .engine

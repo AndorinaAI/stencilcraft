@@ -1,7 +1,7 @@
 {
   "board": {
-    "height_mm": 12.192,
-    "width_mm": 10.16
+    "height_mm": 150.0,
+    "width_mm": 180.0
   },
   "images": [
     {

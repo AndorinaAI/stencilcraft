@@ -18,8 +18,12 @@ pub struct Fill;
 impl<'a, 'w> StrategyEmit<Block<'a>, Sink<'w>> for Fill {
     fn emit(&self, block: &Block<'a>, sink: &mut Sink<'w>) -> Result<(), DispatchError> {
         let op = block.operation;
+        // A saved job with no Fill settings keeps tracing its outlines, as before the
+        // sweep existed. Choosing Fill in the UI seeds the settings.
+        let Some(settings) = op.settings.fill.clone() else {
+            return crate::laser::trace(block, sink, "Fill");
+        };
         crate::laser::warn_unburned_images(block, sink, "Fill");
-        let settings = op.settings.fill.clone().unwrap_or_default();
         let params = settings.as_scan();
         let max_level = sink.power.max(1);
         let mut lines = Vec::new();
@@ -86,6 +90,7 @@ pub(crate) fn write_scan_lines(
                 },
             })
             .collect();
+        sink.stroke()?;
         sink.writer
             .scan_line(&moves)
             .map_err(|e| failed(name, GcodeError::Write(e.to_string()).to_string()))?;

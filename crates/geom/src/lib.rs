@@ -70,8 +70,8 @@ impl Polyline {
 pub const DEFAULT_FLATTEN_STEPS: usize = 32;
 
 /// Convert a path into polylines by sampling Bézier segments (`steps` samples per
-/// segment). Closed subpaths produce `closed: true` polylines that do not repeat
-/// the start point.
+/// segment, the last of them the segment's end point). Closed subpaths produce
+/// `closed: true` polylines that do not repeat the start point.
 pub fn path_to_polylines(path: &BezPath, steps: usize) -> Vec<Polyline> {
     let steps = steps.max(2);
     let mut out: Vec<Polyline> = Vec::new();
@@ -101,6 +101,16 @@ pub fn path_to_polylines(path: &BezPath, steps: usize) -> Vec<Polyline> {
             kurbo::PathEl::ClosePath => {
                 if let Some(pl) = current.as_mut() {
                     pl.closed = true;
+                    // The closing segment is implied: an end point that came back
+                    // to the start is not kept a second time.
+                    if pl.points.len() > 2
+                        && pl
+                            .points
+                            .last()
+                            .is_some_and(|last| last.distance(start) <= MM_EPSILON)
+                    {
+                        pl.points.pop();
+                    }
                 }
                 cursor = start;
             }
@@ -111,6 +121,7 @@ pub fn path_to_polylines(path: &BezPath, steps: usize) -> Vec<Polyline> {
                         let t = i as f64 / steps as f64;
                         pl.points.push(quad.eval(t));
                     }
+                    pl.points.push(p);
                 }
                 cursor = p;
             }
@@ -121,6 +132,7 @@ pub fn path_to_polylines(path: &BezPath, steps: usize) -> Vec<Polyline> {
                         let t = i as f64 / steps as f64;
                         pl.points.push(cubic.eval(t));
                     }
+                    pl.points.push(p);
                 }
                 cursor = p;
             }
@@ -290,19 +302,78 @@ mod tests {
 
     #[test]
     fn cubic_flattens_to_steps_per_segment() {
+        let end = Point::new(0.0, 20.0);
         let mut p = BezPath::new();
         p.move_to(Point::ZERO);
-        p.curve_to(
-            Point::new(10.0, 0.0),
-            Point::new(20.0, 10.0),
-            Point::new(0.0, 20.0),
-        );
+        p.curve_to(Point::new(10.0, 0.0), Point::new(20.0, 10.0), end);
         p.close_path();
-        let lines = path_to_polylines(&p, 8);
+        let steps = 8;
+        let lines = path_to_polylines(&p, steps);
         assert_eq!(lines.len(), 1);
-        // The move plus 7 interior samples; the segment's endpoint is the move origin
-        // after close, so it is not repeated.
-        assert_eq!(lines[0].points.len(), 8);
+        // The move plus `steps` samples of the segment, the last of them its end
+        // point. The curve ends away from the start, so the close drops nothing.
+        assert_eq!(lines[0].points.len(), 1 + steps);
+        assert_eq!(lines[0].points.last(), Some(&end));
+    }
+
+    #[test]
+    fn an_open_curve_ends_on_its_end_point() {
+        let quad_end = Point::new(100.0, 0.0);
+        let cubic_end = Point::new(100.0, 50.0);
+        let after = Point::new(0.0, 50.0);
+        let mut p = BezPath::new();
+        p.move_to(Point::ZERO);
+        p.quad_to(Point::new(50.0, 30.0), quad_end);
+        p.curve_to(Point::new(130.0, 10.0), Point::new(130.0, 40.0), cubic_end);
+        p.line_to(after);
+        p.move_to(Point::new(0.0, 80.0));
+        p.quad_to(Point::new(50.0, 110.0), Point::new(100.0, 80.0));
+        let lines = path_to_polylines(&p, 4);
+        assert_eq!(lines.len(), 2);
+        let first = &lines[0].points;
+        assert!(!lines[0].closed);
+        assert!(first.contains(&quad_end), "the quad reaches its end point");
+        // The line after the cubic starts from the cubic's end point, not from its
+        // last interior sample.
+        assert_eq!(first.last(), Some(&after));
+        assert_eq!(first.iter().rev().nth(1), Some(&cubic_end));
+        assert_eq!(lines[1].points.last(), Some(&Point::new(100.0, 80.0)));
+    }
+
+    #[test]
+    fn a_closed_curve_back_to_the_start_does_not_repeat_it() {
+        let start = Point::new(10.0, 0.0);
+        let mut lens = BezPath::new();
+        lens.move_to(start);
+        lens.quad_to(Point::new(0.0, 10.0), Point::new(-10.0, 0.0));
+        lens.curve_to(Point::new(-5.0, -10.0), Point::new(5.0, -10.0), start);
+        lens.close_path();
+        let circle = kurbo::Circle::new(Point::new(3.0, 4.0), 25.0).to_path(0.01);
+        // Relative path data adds its steps up, so the end meets the start only
+        // within rounding: 0.1 + 0.2 is not 0.3.
+        let mut summed = BezPath::new();
+        summed.move_to(Point::new(0.3, 0.0));
+        summed.quad_to(Point::new(5.0, 10.0), Point::new(10.0, 0.0));
+        summed.quad_to(Point::new(5.0, -10.0), Point::new(0.1 + 0.2, 0.0));
+        summed.close_path();
+        for path in [lens, circle, summed] {
+            let lines = path_to_polylines(&path, 8);
+            assert_eq!(lines.len(), 1);
+            let pl = &lines[0];
+            assert!(pl.closed);
+            let first = pl.points[0];
+            let last = pl.points[pl.points.len() - 1];
+            let shortest_edge = pl
+                .points
+                .windows(2)
+                .map(|w| w[0].distance(w[1]))
+                .fold(f64::INFINITY, f64::min);
+            // The closing edge is an edge like the others, not a zero-length one.
+            assert!(
+                first.distance(last) >= shortest_edge * 0.5,
+                "the last point repeats the start: {first:?} {last:?}"
+            );
+        }
     }
 
     #[test]

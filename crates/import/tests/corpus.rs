@@ -144,8 +144,8 @@ fn dxf_round_trip_preserves_asymmetric_art_orientation() {
         members: vec![shape.id],
         icon: None,
     });
-    let dxf = stencilcraft_dxf::export(&doc).unwrap();
-    let back = import_bytes(dxf.as_bytes(), "asymmetric.dxf", &ImportOptions::default()).unwrap();
+    let dxf = stencilcraft_import::write_document(&doc, "dxf", 72.0).unwrap();
+    let back = import_bytes(&dxf, "asymmetric.dxf", &ImportOptions::default()).unwrap();
     let shape = &back.get_shape(back.layers[0].members[0]).unwrap();
     let bounds = shape.bounds().unwrap();
     let points: Vec<_> = shape
@@ -178,8 +178,8 @@ fn dxf_round_trip_preserves_asymmetric_art_orientation() {
 #[test]
 fn dxf_round_trips_our_exporter() {
     let doc = sample_doc();
-    let dxf = stencilcraft_dxf::export(&doc).unwrap();
-    let back = import_bytes(dxf.as_bytes(), "rt.dxf", &ImportOptions::default()).unwrap();
+    let dxf = stencilcraft_import::write_document(&doc, "dxf", 72.0).unwrap();
+    let back = import_bytes(&dxf, "rt.dxf", &ImportOptions::default()).unwrap();
     assert_eq!(back.shape_count(), 2);
     let size = |d: &Document| {
         let mut sizes: Vec<(i64, i64)> = d

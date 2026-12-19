@@ -170,6 +170,11 @@ struct State {
     current: Option<usize>,
     position: PreviewPoint,
     path: Option<Vec<PreviewPoint>>,
+    /// Paths already kept, per operation, by position. The writer retraces a
+    /// contour once per pass, and a retrace that coincides in space is one line
+    /// in the preview. When passes differ in height or focus, that value must
+    /// join this key so they stay separate paths.
+    seen: std::collections::HashSet<(usize, Vec<(u64, u64)>)>,
     /// Whether the current operation emitted a move of its own since its header: the writer
     /// opens an operation and then names it again to skip it, with no move between.
     ran: bool,
@@ -287,20 +292,18 @@ impl State {
         for token in code.split_whitespace() {
             let upper = token.to_ascii_uppercase();
             if let Some(rest) = upper.strip_prefix('G') {
-                let value = parse_code(rest, line, token)?;
-                // Every G word is checked, not only the last one: `G91 G1` must not hide the
-                // unsupported mode behind a following supported word.
-                match value {
+                let code = parse_code(rest, line, token)?;
+                match code {
                     2 | 3 => return Err(PreviewError::UnsupportedArc { line }),
                     20 | 91 => {
                         return Err(PreviewError::UnsupportedMode {
                             line,
-                            mode: format!("G{value}"),
+                            mode: format!("G{code}"),
                         });
                     }
                     _ => {}
                 }
-                g = Some(value);
+                g = Some(code);
             } else if let Some(rest) = upper.strip_prefix('M') {
                 m = Some(parse_code(rest, line, token)?);
             } else if let Some(rest) = upper.strip_prefix('X') {
@@ -327,14 +330,6 @@ impl State {
                     self.ran = true;
                     self.cut(x, y, s, line)?;
                 }
-                2 | 3 => return Err(PreviewError::UnsupportedArc { line }),
-                20 | 91 => {
-                    return Err(PreviewError::UnsupportedMode {
-                        line,
-                        mode: format!("G{g}"),
-                    });
-                }
-                17 | 21 | 90 => {}
                 _ => {}
             }
         }
@@ -418,7 +413,13 @@ impl State {
             .is_some_and(|last| (last.x - first.x).hypot(last.y - first.y) <= 0.001);
         let op = &mut self.operations[index];
         if matches!(op.status, PreviewStatus::Emitted | PreviewStatus::Empty(_)) {
-            op.paths.push(PreviewPath { points, closed });
+            let key = points
+                .iter()
+                .map(|p| ((p.x + 0.0).to_bits(), (p.y + 0.0).to_bits()))
+                .collect();
+            if self.seen.insert((index, key)) {
+                op.paths.push(PreviewPath { points, closed });
+            }
             return true;
         }
         false
@@ -451,8 +452,9 @@ impl State {
         let op = &mut self.operations[index];
         if wrote {
             op.status = PreviewStatus::Emitted;
-        } else if !matches!(op.status, PreviewStatus::Skipped(_)) {
-            // The operation ran but wrote no burn path of its own.
+        } else if op.paths.is_empty() && !matches!(op.status, PreviewStatus::Skipped(_)) {
+            // The operation ran but wrote no burn path of its own. Settling twice (at the
+            // final tool-off and again at the end) must not demote one that did write.
             op.status = PreviewStatus::Empty("no path emitted".to_string());
         }
     }
@@ -484,47 +486,28 @@ fn split_comment(line: &str) -> (&str, Option<&str>) {
     }
 }
 
-/// The kind words the writer prints in an operation header.
-const KIND_WORDS: [&str; 10] = [
-    "cut",
-    "kiss-cut",
-    "die-cut",
-    "draw",
-    "score",
-    "engrave",
-    "perforate",
-    "print-then-cut",
-    "punch",
-    "guide",
-];
-
 /// Split `name (kind)` or `name (kind) skipped: reason`. The writer owns both formats, so the
 /// suffix is matched from the right against a known kind word: an operation whose own name
 /// contains `) skipped: ` keeps its name instead of being read as a skipped pass.
 fn split_header(rest: &str) -> (String, String, Option<String>) {
-    let mut bare: Option<(usize, &'static str)> = None;
-    for kind in KIND_WORDS {
-        let marker = format!(" ({kind})");
-        let mut from = rest.len();
-        while let Some(at) = rest[..from].rfind(&marker) {
-            let after = &rest[at + marker.len()..];
-            if let Some(reason) = after.strip_prefix(" skipped: ") {
-                return (
-                    rest[..at].to_string(),
-                    kind.to_string(),
-                    Some(reason.to_string()),
-                );
-            }
-            if after.is_empty() && bare.is_none() {
-                bare = Some((at, kind));
-            }
-            from = at;
-        }
-    }
-    match bare {
-        Some((at, kind)) => (rest[..at].to_string(), kind.to_string(), None),
-        None => (rest.to_string(), String::new(), None),
-    }
+    // A plain header ends in the `(kind)` group, and a kind is one bare word. Anything else that
+    // contains `) skipped: ` is the skip header; the same words inside an operation name stay name.
+    let plain = rest.ends_with(')')
+        && rest
+            .rfind(" (")
+            .is_some_and(|i| !rest[i + 2..].contains([' ', ':']));
+    let (body, skip) = match rest.rfind(") skipped: ") {
+        Some(index) if !plain => (
+            &rest[..=index],
+            Some(rest[index + ") skipped: ".len()..].to_string()),
+        ),
+        _ => (rest, None),
+    };
+    let (name, kind) = match body.rfind(" (") {
+        Some(index) if body.ends_with(')') => (&body[..index], &body[index + 2..body.len() - 1]),
+        _ => (body, ""),
+    };
+    (name.to_string(), kind.to_string(), skip)
 }
 
 fn power_comment(comment: &str) -> Option<(u32, u32)> {

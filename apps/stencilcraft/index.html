@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>StencilCraft browser preview</title>
+  <link rel="icon" href="data:,">
+  <link data-trunk rel="rust" data-cargo-no-default-features>
+  <style>
+    html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; background: #242424; color: #f4f4f4; }
+    canvas { display: block; width: 100%; height: 100%; }
+    #startup { position: absolute; left: 1rem; top: 1rem; margin: 0; font: 1rem system-ui; }
+  </style>
+</head>
+<body>
+  <canvas id="stencilcanvas" aria-label="StencilCraft editor"></canvas>
+  <p id="startup" role="status">Loading StencilCraft browser preview…</p>
+  <noscript>StencilCraft requires JavaScript and WebAssembly.</noscript>
+</body>
+</html>

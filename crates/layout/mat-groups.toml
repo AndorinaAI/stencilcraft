@@ -1,0 +1,86 @@
+# Ordinary mat sizes. Nominal and usable dimensions are in millimetres.
+# Manufacturer guides and known limits are recorded in docs/machine.md.
+
+[[cricut]]
+name = "12x12"
+nominal_width_mm = 304.8
+nominal_length_mm = 304.8
+width_mm = 292.1
+length_mm = 292.1
+
+[[cricut]]
+name = "12x24"
+nominal_width_mm = 304.8
+nominal_length_mm = 609.6
+width_mm = 292.1
+length_mm = 596.9
+
+[[joy]]
+name = "4.5x6.5"
+nominal_width_mm = 114.3
+nominal_length_mm = 165.1
+width_mm = 107.95
+length_mm = 158.75
+
+[[joy]]
+name = "4.5x12"
+nominal_width_mm = 114.3
+nominal_length_mm = 304.8
+width_mm = 107.95
+length_mm = 298.45
+
+[[joy-xtra]]
+name = "8.5x12"
+nominal_width_mm = 215.9
+nominal_length_mm = 304.8
+width_mm = 209.55
+length_mm = 298.45
+
+[[venture]]
+name = "24x12"
+nominal_width_mm = 609.6
+nominal_length_mm = 304.8
+width_mm = 596.9
+length_mm = 292.1
+
+[[venture]]
+name = "24x28"
+nominal_width_mm = 609.6
+nominal_length_mm = 711.2
+width_mm = 596.9
+length_mm = 698.5
+
+[[cameo]]
+name = "12x12"
+nominal_width_mm = 304.8
+nominal_length_mm = 304.8
+width_mm = 304.8
+length_mm = 304.8
+
+[[cameo]]
+name = "12x24"
+nominal_width_mm = 304.8
+nominal_length_mm = 609.6
+width_mm = 304.8
+length_mm = 609.6
+
+[[silhouette-cameo-plus]]
+name = "15x15"
+nominal_width_mm = 381.0
+nominal_length_mm = 381.0
+width_mm = 381.0
+length_mm = 381.0
+
+[[silhouette-cameo-pro]]
+name = "24x24"
+nominal_width_mm = 609.6
+nominal_length_mm = 609.6
+width_mm = 609.6
+length_mm = 609.6
+
+[[silhouette-portrait]]
+name = "8x12"
+nominal_width_mm = 203.2
+nominal_length_mm = 304.8
+width_mm = 203.2
+length_mm = 304.8

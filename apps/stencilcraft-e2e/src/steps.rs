@@ -111,25 +111,35 @@ impl Target {
     }
 }
 
-/// The one control a target names, or why there is not exactly one.
+/// The one control a target names, or why there is not exactly one: `ui.find` is
+/// `craft-automation`'s and names a control, or the reason no control answers.
 fn locate(session: &Session, target: &Target) -> Result<Value, String> {
-    let found = session.call("ui.find", target.params())?;
-    match found["matches"].as_array().map(Vec::as_slice) {
-        Some([one]) => Ok(one.clone()),
-        Some([]) | None => Err(format!("no {} on screen", target.describe())),
-        Some(many) => Err(format!(
-            "{} {} on screen; name one with `within \"…\"`",
-            many.len(),
-            target.describe()
-        )),
+    session
+        .call("ui.find", target.params())
+        .map_err(|error| format!("{}: {error}", target.describe()))
+}
+
+/// Whether a control the target names is on screen. An error that is not "nothing matches"
+/// (an ambiguous name, for one) is not an answer.
+fn on_screen(session: &Session, target: &Target) -> Result<bool, String> {
+    match session.call("ui.find", target.params()) {
+        Ok(_) => Ok(true),
+        Err(error) if error.starts_with(craft_automation::access::NO_CONTROL) => Ok(false),
+        Err(error) => Err(error),
     }
 }
 
+/// Where a control is, in window points: the middle of the rect `ui.find` reports.
 fn centre(control: &Value) -> Result<(f64, f64), String> {
-    Ok((
-        control["center"][0].as_f64().ok_or("center x")?,
-        control["center"][1].as_f64().ok_or("center y")?,
-    ))
+    let rect = control["rect"]
+        .as_array()
+        .ok_or("the control has no place on the screen")?;
+    let at = |i: usize| {
+        rect.get(i)
+            .and_then(Value::as_f64)
+            .ok_or("the control's rect is not four numbers")
+    };
+    Ok((at(0)? + at(2)? / 2.0, at(1)? + at(3)? / 2.0))
 }
 
 impl World {
@@ -139,8 +149,6 @@ impl World {
         match step {
             "I click inside the image" => {
                 let at = inside(image(&state)?)?;
-                // A click is one request: a press and release on consecutive frames, as a real one is.
-                // (Down and up in separate requests, 100 ms apart, is not read as a click.)
                 session.input(json!([{"t": "click", "x": at.0, "y": at.1}]))
             }
             "the image is picked" => {
@@ -208,7 +216,7 @@ impl World {
                 let target = Target::parse(&s["I click ".len()..])
                     .ok_or_else(|| format!("`{s}`: name the control in quotes"))?;
                 let control = locate(session, &target)?;
-                if control["disabled"] == true {
+                if control["enabled"] == false {
                     return Err(format!("{} is disabled", target.describe()));
                 }
                 let at = centre(&control)?;
@@ -221,12 +229,9 @@ impl World {
                     .trim_end_matches(" is on screen");
                 let target = Target::parse(text)
                     .ok_or_else(|| format!("`{s}`: name the control in quotes"))?;
-                let count = session.call("ui.find", target.params())?["count"]
-                    .as_u64()
-                    .unwrap_or(0);
-                match (present, count) {
-                    (true, 0) => Err(format!("no {} on screen", target.describe())),
-                    (false, n) if n > 0 => Err(format!("{n} {} on screen", target.describe())),
+                match (present, on_screen(session, &target)?) {
+                    (true, false) => Err(format!("no {} on screen", target.describe())),
+                    (false, true) => Err(format!("{} is on screen", target.describe())),
                     _ => Ok(()),
                 }
             }
@@ -250,12 +255,11 @@ impl World {
                 let [dx, dy] = by.as_slice() else {
                     return Err(format!("`{s}` needs two numbers"));
                 };
-                let found = session.call("ui.find", json!({"name_contains": "otate"}))?;
-                let knob = found["matches"]
-                    .as_array()
-                    .and_then(|m| m.first())
-                    .ok_or("no control named Rotate on screen")?;
-                drag(session, centre(knob)?, (*dx, *dy))
+                let knob = session.call(
+                    "ui.find",
+                    json!({"name": "Rotate", "role": "Button", "within": "Image box"}),
+                )?;
+                drag(session, centre(&knob)?, (*dx, *dy))
             }
             "the image is turned" => {
                 let turned = image(&state)?["rotation_deg"].as_f64().unwrap_or(0.0);

@@ -55,11 +55,6 @@ pub enum PipelineError {
     User(String),
 }
 
-/// Load a document, then operate:
-/// 1. if `kerf_mm` is Some, kerf-compensate into a derived document;
-/// 2. if `tiling` is Some, produce per-sheet documents and export each one;
-/// 3. otherwise export the single document.
-///
 /// The lines to print plus any warnings the exporter raised (skipped operations, clamped passes).
 #[derive(Debug, Clone, PartialEq)]
 pub struct PipelineOutput {
@@ -91,7 +86,12 @@ pub(crate) fn sanitize_line(text: &str) -> String {
         .collect()
 }
 
-/// Returns human-readable one-line reports, one per exported file.
+/// Load a document, then operate:
+/// 1. if `kerf_mm` is Some, kerf-compensate into a derived document;
+/// 2. if `tiling` is Some, produce per-sheet documents and export each one;
+/// 3. otherwise export the single document.
+///
+/// Returns one human-readable report line per exported file, plus the exporter's warnings.
 pub fn run_pipeline(
     doc: &Document,
     kerf_mm: Option<f64>,

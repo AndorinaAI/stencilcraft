@@ -56,19 +56,39 @@ fn engrave_with_fill_sweeps_the_region() -> Result<(), Box<dyn std::error::Error
 }
 
 #[test]
-fn engrave_without_fill_settings_sweeps_with_defaults() -> Result<(), Box<dyn std::error::Error>> {
+fn engrave_without_fill_settings_keeps_tracing_the_closed_outline()
+-> Result<(), Box<dyn std::error::Error>> {
     let mut doc = doc_with_layers();
     let shape = square(&mut doc)?;
     doc.operations
         .push(op(1, "engrave", OperationKind::Engrave, vec![shape]));
 
     let report = export_report(&doc, &GcodeSettings::default())?;
-    assert!(report.warnings.is_empty());
-    assert!(
-        report.text.matches("\nG1 ").count() > 3,
-        "Fill is the Engrave default, even without stored fill parameters:\n{}",
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+    assert_eq!(
+        report.text.matches("\nG1 ").count(),
+        4,
+        "a closed square is traced as its four edges, not swept:\n{}",
         report.text
     );
+    Ok(())
+}
+
+#[test]
+fn engrave_without_fill_settings_keeps_tracing_the_open_path()
+-> Result<(), Box<dyn std::error::Error>> {
+    let mut doc = doc_with_layers();
+    let shape = open_square(&mut doc)?;
+    doc.operations
+        .push(op(1, "engrave", OperationKind::Engrave, vec![shape]));
+
+    let report = export_report(&doc, &GcodeSettings::default())?;
+    assert!(
+        report.warnings.is_empty(),
+        "an open path is traced, not skipped: {:?}",
+        report.warnings
+    );
+    assert!(report.text.matches("\nG1 ").count() >= 3, "{}", report.text);
     Ok(())
 }
 

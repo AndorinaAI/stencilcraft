@@ -6,15 +6,21 @@ static site in `stencilcraft-web-<version>/`:
 | File | What it is |
 |---|---|
 | `index.html` | The page. It loads everything through relative URLs. |
-| `stencilcraft-web-<hash>.js` | wasm-bindgen glue (generated, ES module) |
-| `stencilcraft-web-<hash>_bg.wasm` | The app, about 13 MB, or 5 MB with compression |
-| `_headers`, `.htaccess` | Sample header rules for Netlify/Cloudflare Pages and Apache |
+| `stencilcraft-<hash>.js` | wasm-bindgen glue (generated, ES module) |
+| `stencilcraft-<hash>_bg.wasm` | The app, compress when serving |
+| `_headers` | Sample header rules for Netlify/Cloudflare Pages |
 
-There is no server-side code. Upload the folder's contents anywhere that serves static files.
+There is no server-side code. Serve the folder from a static host that supports the size of
+each unpacked asset. The preview ships one WebAssembly file. Check its size before uploading:
+[Cloudflare Pages](https://developers.cloudflare.com/pages/platform/limits/#file-size) and
+[Workers Static Assets](https://developers.cloudflare.com/workers/platform/limits/#static-assets)
+cap each asset at 25 MiB. If the Wasm file exceeds that limit, the ZIP's compressed size and
+the sample `_headers` file do not make it deployable there. For a local preview, use the
+loopback server below; no upload is needed.
 
 ## Any path works
 
-All URLs in `index.html` are relative (`public_url = "./"` in `apps/stencilcraft-web/Trunk.toml`),
+All URLs in `index.html` are relative (`public_url = "./"` in `apps/stencilcraft/Trunk.toml`),
 so the site works at a domain root (`https://example.com/`), under a prefix
 (`https://example.com/tools/stencilcraft/`) and from a CDN bucket. The asset names carry a content
 hash, so they can be cached forever. Only `index.html` needs revalidation.
@@ -25,12 +31,12 @@ hash, so they can be cached forever. Only `index.html` needs revalidation.
   any other type, and the app then loads slowly or not at all. Serve `.js` as `text/javascript`.
   Most hosts already do both. For nginx, check that `mime.types` has `application/wasm wasm;`.
 - **Compression:** turn on gzip or Brotli for `.wasm`, `.js` and `.html`. That takes the
-  download from about 13 MB to about 5 MB. You can also precompress (`brotli -k *.wasm`) and let
+  download size substantially. You can also precompress (`brotli -k *.wasm`) and let
   the server send `Content-Encoding: br`.
 - **Caching:** `Cache-Control: public, max-age=31536000, immutable` on the hashed `.wasm` and
   `.js` files, and `no-cache` on `index.html`.
-- **HTTPS:** WebGPU (and the clipboard) only work in a secure context, which means `https://`
-  or `http://localhost`. Over plain HTTP elsewhere, the app falls back to WebGL2.
+- **HTTPS:** WebGPU (and the clipboard) require a secure context, typically `https://`
+  or `http://localhost`.
 - **No special isolation headers:** StencilCraft doesn't use `SharedArrayBuffer`, so it doesn't
   need `Cross-Origin-Opener-Policy` or `Cross-Origin-Embedder-Policy`. If your site already sends
   COEP `require-corp`, also send `Cross-Origin-Resource-Policy: same-origin` (or `cross-origin`
@@ -50,18 +56,22 @@ location /stencilcraft/ {
 
 Local test: `python3 -m http.server 8765` inside the folder, then open http://localhost:8765/.
 
-## Fonts folder
+## Preview scope
 
-Builds made with craft-fonts (`CRAFT_FONTS_DIR`, all releases) have a `fonts/` folder beside the
-wasm: the Arabic fonts the app fetches instead of embedding (about 8 MB, each next to its OFL
-licence). Serve it with the rest of the site. Noto Sans Arabic is fetched before the app starts;
-the other families load in the background and appear in the font menus as they arrive.
+The browser runs the same editor and document model as desktop. Open a `.stencilcraft`
+file or import SVG/SVGZ. File → Download Document (Ctrl/Command+S) and SVG export
+request a new copy, not an overwrite of the source file. The browser does not confirm
+that the copy was written, so document downloads do not clear the unsaved-changes warning.
+Check your downloads before closing the document.
+This preview does not connect to a cutter. Desktop-only features such as the local design
+library, paper printing and the automation listener are not available.
 
-- Serve `.ttf` as `font/ttf` (the browser checks each file's SHA-256, so a wrong type or a
-  rewritten file makes the app skip that font and log `web font …` in the console).
-- The folder names are the files' SHA-256 prefixes, so `fonts/*` can be cached forever
-  (`Cache-Control: public, max-age=31536000, immutable`); `_headers` and `.htaccess` do this.
-- Without the folder the app still runs, but Arabic text shows as boxes.
+Build locally with a matching Rust toolchain and `wasm32-unknown-unknown` installed:
+
+```sh
+cd apps/stencilcraft
+trunk serve --locked
+```
 
 ## Embedding in a page (iframe)
 
@@ -86,17 +96,7 @@ the other families load in the background and appear in the font menus as they a
   downloads) are blocked.
 - Don't send `X-Frame-Options: DENY` or a `frame-ancestors` CSP that excludes the embedding page.
 
-## Renderer selection and fallback flags
+## Renderer
 
-StencilCraft renders with wgpu. It uses **WebGPU** when the browser has it and falls back to
-**WebGL2** on its own. URL query flags override this, and they work on the iframe `src` too:
-
-| Flag | Effect |
-|---|---|
-| *(none)* | WebGPU if available, otherwise WebGL2 |
-| `?webgl` | Force the WebGL2 backend (useful when a WebGPU driver misbehaves) |
-| `?cpu` | Force the CPU canvas path (slowest, most compatible) |
-
-For example: `<iframe src="https://example.com/stencilcraft/?webgl" ...>`.
-
-A browser with neither WebGPU nor WebGL2 gets a message in place of the app.
+The preview uses eframe's wgpu renderer. Use a browser with WebGPU enabled and
+serve over HTTPS or localhost. This preview does not promise a WebGL or CPU fallback.

@@ -146,11 +146,11 @@ impl StencilApp {
 
     /// F7 opens Spelling… (not while typing).
     pub fn handle_spelling_key(&mut self, ctx: &egui::Context) -> bool {
-        if ctx.text_edit_focused() || self.text_session.is_some() {
+        if crate::framework::editing_text(ctx) || self.text_session.is_some() {
             return false;
         }
-        let pressed = ctx
-            .input_mut(|input| crate::consume_exact(input, egui::Modifiers::NONE, egui::Key::F7));
+        let pressed =
+            crate::framework::take_shortcut(ctx, craft_keymap::Mods::NONE, craft_keymap::Key::F7);
         if pressed {
             self.open_spelling();
         }

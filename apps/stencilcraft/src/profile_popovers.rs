@@ -3,9 +3,10 @@ use crate::{StencilApp, live_number, operations, panels};
 use craft_ui::choice::Checkbox;
 use craft_ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
 use craft_ui::dialog::Dialog;
-use craft_ui::display::{Shade, Text};
+use craft_ui::display::{Divider, Shade, Text};
+use craft_ui::layout_components::{Row, Stack};
 use craft_ui::sections::{DialogRole, FooterButton};
-use craft_ui::text::NumberField;
+use craft_ui::text::{DetailText, NumberField};
 use eframe::egui;
 use stencilcraft_engine::Command;
 use stencilcraft_engine::document::DocumentCommand;
@@ -68,10 +69,8 @@ impl StencilApp {
             &self.detached_ops,
         );
         let mut open = self.profile_edit_open || self.profile_edit.is_some();
-        let warn_on_id_clash = ui.ctx().options(|options| options.warn_on_id_clash);
-        ui.ctx()
-            .options_mut(|options| options.warn_on_id_clash = false);
         let shown = Dialog::new(format!("Profile: {}", profile.name))
+            .id_salt(("profile-settings", index))
             .opened(Bind::bound(&mut open))
             .buttons([
                 FooterButton::new("Apply", DialogRole::Accept),
@@ -89,12 +88,14 @@ impl StencilApp {
             })
             .show(ui, |ui, _| {
                 ui.set_min_width(460.0);
-                ui.horizontal(|ui| {
-                    ui.label("Runs as");
-                    let _ = Text::new("(i)")
-                        .shade(Shade::Muted)
-                        .show(ui)
-                        .on_hover_text("The tool and strategy this profile applies to operations.");
+                Row::new().show(ui, |ui, _| {
+                    let _ = Text::new(crate::i18n::t("Runs as")).show(ui);
+                    let _ = DetailText::new(
+                        "(i)",
+                        crate::i18n::t("The tool and strategy this profile applies to operations."),
+                    )
+                    .shade(Shade::Muted)
+                    .show(ui);
                     let _ = Text::new(operations::profile_pair_label(&profile)).show(ui);
                 });
                 ui.add_space(8.0);
@@ -104,19 +105,19 @@ impl StencilApp {
                               value: &mut f64,
                               range: std::ops::RangeInclusive<f64>,
                               unit: &str| {
-                    ui.horizontal(|ui| {
-                        ui.allocate_ui_with_layout(
-                            egui::vec2(190.0, 24.0),
-                            egui::Layout::left_to_right(egui::Align::Center),
-                            |ui| {
-                                let _ = Text::new(label.to_owned()).show(ui);
-                                let _ = Text::new("(i)")
-                                    .shade(Shade::Muted)
-                                    .show(ui)
-                                    .on_hover_text(help);
-                            },
-                        );
-                        let (shown, range, unit, per) = panels::in_display(*value, range, unit);
+                    Row::new().show(ui, |ui, _| {
+                        Stack::new()
+                            .width(craft_ui::contract::LeastWidth::SideMenu)
+                            .show(ui, |ui, _| {
+                                Row::new().show(ui, |ui, _| {
+                                    let _ = Text::new(label.to_owned()).show(ui);
+                                    let _ = DetailText::new("(i)", crate::i18n::t(help))
+                                        .shade(Shade::Muted)
+                                        .show(ui);
+                                });
+                            });
+                        let (shown, range, unit, per) =
+                            panels::in_display(*value, range.clone(), unit);
                         let edit = NumberField::new(label.to_owned(), Bind::given(Some(shown)))
                             .id_salt(("profile", label))
                             .range(range)
@@ -144,19 +145,22 @@ impl StencilApp {
                     0.0..=100_000.0,
                     "{n} mm/min",
                 );
-                ui.horizontal(|ui| {
-                    ui.allocate_ui_with_layout(
-                        egui::vec2(190.0, 24.0),
-                        egui::Layout::left_to_right(egui::Align::Center),
-                        |ui| {
-                            let _ = Text::new("Passes").show(ui);
-                            let _ = Text::new("(i)")
+                Row::new().show(ui, |ui, _| {
+                    Stack::new()
+                        .width(craft_ui::contract::LeastWidth::SideMenu)
+                        .show(ui, |ui, _| {
+                            Row::new().show(ui, |ui, _| {
+                                let _ = Text::new("Passes").show(ui);
+                                let _ = DetailText::new(
+                                    "(i)",
+                                    crate::i18n::t("How many times the operation runs."),
+                                )
                                 .shade(Shade::Muted)
-                                .show(ui)
-                                .on_hover_text("How many times the operation runs.");
-                        },
-                    );
+                                .show(ui);
+                            });
+                        });
                     let edit = NumberField::new("Passes", Bind::given(Some(draft.0.passes as f64)))
+                        .id_salt(("profile", "Passes"))
                         .range(1.0..=100.0)
                         .max_decimals(0)
                         .show(ui);
@@ -164,6 +168,9 @@ impl StencilApp {
                         draft.0.passes = v.round().max(1.0) as u32;
                     }
                 });
+                let _ = Text::new("For G-code, 0% power and 1 pass use the export defaults.")
+                    .shade(Shade::Muted)
+                    .show(ui);
                 number(
                     ui,
                     "Focus",
@@ -191,7 +198,7 @@ impl StencilApp {
                 // The strategy's own parameters, exactly as the operation popover shows them:
                 // strictly after the scalar fields, which share their editable names.
                 ui.add_space(4.0);
-                ui.separator();
+                Divider::horizontal().show(ui);
                 ui.add_space(4.0);
                 let _ =
                     crate::operation_popovers::strategy_parameters(ui, &mut draft.0, profile.kind);
@@ -203,8 +210,6 @@ impl StencilApp {
                 };
                 let _ = Text::new(linked_text).shade(Shade::Muted).show(ui);
             });
-        ui.ctx()
-            .options_mut(|options| options.warn_on_id_clash = warn_on_id_clash);
         let apply = shown.output.picked == Some(0);
         let cancel = shown.output.picked == Some(1) || shown.output.closed.is_some() || !open;
         if apply {

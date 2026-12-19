@@ -11,6 +11,7 @@ use craft_ui::buttons::{Button, IconButton};
 use craft_ui::choice::{Checkbox, Segmented};
 use craft_ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _};
 use craft_ui::display::{Divider, Shade, Text};
+use craft_ui::layout_components::Row;
 use craft_ui::sections::{Panel, Section};
 use craft_ui::text::NumberField;
 use eframe::egui;
@@ -23,6 +24,17 @@ use stencilcraft_geom::BezPath;
 use stencilcraft_kerf::JoinStyle;
 
 use crate::{AlignCommand, StencilApp, align_command};
+
+/// A read-only data colour, without a focusable colour picker.
+pub(crate) fn colour_sample(ui: &mut egui::Ui, colour: egui::Color32) {
+    let face = craft_ui::choice::SwatchFace::new(craft_theme::Srgba::from(colour));
+    craft_ui::display::Picture::painter(
+        stencilcraft_raster::hex([colour.r(), colour.g(), colour.b()]),
+        craft_ui::list::ThumbAspect::SQUARE,
+        move |cx, rect| face.paint(cx, rect),
+    )
+    .show(ui);
+}
 
 /// A side as the user sees it on the canvas. The canvas draws document y downwards while the
 /// engine's sides are y-up (`above` = larger y), so screen Above is the engine's `below`.
@@ -479,7 +491,7 @@ pub(crate) fn align_bar(
         ),
     ];
     let mut picked = None;
-    ui.horizontal_wrapped(|ui| {
+    Row::new().wrap(true).show(ui, |ui, _| {
         for (i, (action, icon, label)) in BUTTONS.into_iter().enumerate() {
             if i == 4 {
                 Divider::vertical().show(ui);
@@ -552,8 +564,8 @@ pub(crate) fn len(mm: f64) -> String {
     stencilcraft_ui_egui::length_unit().format(mm, 0)
 }
 
-pub(crate) fn labelled(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui)) {
-    ui.horizontal(|ui| {
+pub(crate) fn labelled(ui: &mut egui::Ui, label: &str, mut add: impl FnMut(&mut egui::Ui)) {
+    Row::new().show(ui, |ui, _| {
         let _ = Text::new(label.to_owned()).role(TypeRole::Label).show(ui);
         add(ui);
     });
@@ -883,7 +895,7 @@ impl StencilApp {
                     ("rep-mirror", "Mirror", true),
                 ] {
                     let _ = Section::new(title).id_salt(id).show(ui, |ui, _| {
-                        ui.horizontal_wrapped(|ui| {
+                        Row::new().wrap(true).show(ui, |ui, _| {
                             for side in ScreenSide::ALL {
                                 let label = format!("{title} {}", side.label());
                                 let b = Button::new(side.label())
@@ -921,7 +933,7 @@ impl StencilApp {
                                 &numbers,
                             );
                         });
-                        ui.horizontal_wrapped(|ui| {
+                        Row::new().wrap(true).show(ui, |ui, _| {
                             if button(ui, "Row", any) {
                                 action = Some(EditAction::Array(DistributionAxis::Horizontal));
                             }
@@ -953,7 +965,7 @@ impl StencilApp {
                                 &numbers,
                             );
                         });
-                        ui.horizontal_wrapped(|ui| {
+                        Row::new().wrap(true).show(ui, |ui, _| {
                             for n in [2.0, 4.0, 6.0, 8.0] {
                                 if button(ui, &format!("{n:.0}"), any) {
                                     state.rotate_count = n;
@@ -1094,7 +1106,7 @@ impl StencilApp {
                 if let Some(error) = &error {
                     let _ = Text::new(error.clone()).shade(Shade::Muted).show(ui);
                 }
-                ui.horizontal(|ui| {
+                Row::new().show(ui, |ui, _| {
                     cancel = Button::new("Cancel")
                         .size(ControlSize::Sm)
                         .enabled(draft.armed)
@@ -1145,7 +1157,7 @@ impl StencilApp {
                 let _ = Section::new("Combine")
                     .id_salt("modify-weld")
                     .show(ui, |ui, _| {
-                        ui.horizontal_wrapped(|ui| {
+                        Row::new().wrap(true).show(ui, |ui, _| {
                             for (label, o) in [
                                 ("Weld", BooleanOperation::Union),
                                 ("Subtract", BooleanOperation::Difference),
@@ -1164,7 +1176,7 @@ impl StencilApp {
                 let _ = Section::new("Pathfinder")
                     .id_salt("modify-pathfinder")
                     .show(ui, |ui, _| {
-                        ui.horizontal_wrapped(|ui| {
+                        Row::new().wrap(true).show(ui, |ui, _| {
                             for (label, o) in [
                                 ("Trim", BooleanOperation::Trim),
                                 ("Merge", BooleanOperation::Merge),
@@ -1180,7 +1192,7 @@ impl StencilApp {
                 let _ = Section::new("Compound paths")
                     .id_salt("modify-compound")
                     .show(ui, |ui, _| {
-                        ui.horizontal_wrapped(|ui| {
+                        Row::new().wrap(true).show(ui, |ui, _| {
                             for (label, a, enabled) in [
                                 ("Make Compound", EditAction::MakeCompound, count >= 2),
                                 ("Release Compound", EditAction::ReleaseCompound, count >= 1),
@@ -1270,7 +1282,7 @@ impl StencilApp {
                 let _ = Section::new("Nodes")
                     .id_salt("points-nodes")
                     .show(ui, |ui, _| {
-                        ui.horizontal_wrapped(|ui| {
+                        Row::new().wrap(true).show(ui, |ui, _| {
                             for (label, a, enabled) in [
                                 ("Delete", EditAction::DeleteNodes, nodes),
                                 ("Break", EditAction::Break, nodes),
@@ -1288,7 +1300,7 @@ impl StencilApp {
                 let _ = Section::new("Segments")
                     .id_salt("points-segments")
                     .show(ui, |ui, _| {
-                        ui.horizontal_wrapped(|ui| {
+                        Row::new().wrap(true).show(ui, |ui, _| {
                             for (label, a, enabled) in [
                                 ("Make Flat", EditAction::Segment(SegmentType::Line), segment),
                                 (
@@ -1319,7 +1331,7 @@ impl StencilApp {
                                 &numbers,
                             );
                         });
-                        ui.horizontal_wrapped(|ui| {
+                        Row::new().wrap(true).show(ui, |ui, _| {
                             if button(ui, "Simplify", !ids.is_empty()) {
                                 action = Some(EditAction::Simplify);
                             }
@@ -1377,7 +1389,7 @@ impl StencilApp {
                                 &numbers,
                             );
                         });
-                        ui.horizontal_wrapped(|ui| {
+                        Row::new().wrap(true).show(ui, |ui, _| {
                             for (label, axis) in [
                                 ("Space Horizontally", DistributionAxis::Horizontal),
                                 ("Space Vertically", DistributionAxis::Vertical),
@@ -1428,7 +1440,7 @@ impl StencilApp {
                                 &numbers,
                             );
                         });
-                        ui.horizontal_wrapped(|ui| {
+                        Row::new().wrap(true).show(ui, |ui, _| {
                             for deg in [-90.0, -45.0, 45.0, 90.0, 180.0] {
                                 if button(ui, &format!("{deg:+.0}°"), any) {
                                     command = Some(transform(0.0, 0.0, 1.0, 1.0, deg));
@@ -1442,7 +1454,7 @@ impl StencilApp {
                 let _ = Section::new("Scale")
                     .id_salt("transform-scale")
                     .show(ui, |ui, _| {
-                        ui.horizontal(|ui| {
+                        Row::new().show(ui, |ui, _| {
                             let [mut w, mut h] = state.scale_pct;
                             let wc = number(
                                 ui,
@@ -1476,7 +1488,7 @@ impl StencilApp {
                             }
                             state.scale_pct = [w, h];
                         });
-                        ui.horizontal_wrapped(|ui| {
+                        Row::new().wrap(true).show(ui, |ui, _| {
                             for pct in [33.0, 50.0, 100.0, 200.0, 300.0] {
                                 if button(ui, &format!("{pct:.0}%"), any) {
                                     command =
@@ -1503,7 +1515,7 @@ impl StencilApp {
                                 &numbers,
                             );
                         });
-                        ui.horizontal_wrapped(|ui| {
+                        Row::new().wrap(true).show(ui, |ui, _| {
                             for (label, axis) in [
                                 ("Shear Horizontally", DistributionAxis::Horizontal),
                                 ("Shear Vertically", DistributionAxis::Vertical),
@@ -1523,7 +1535,7 @@ impl StencilApp {
                 let _ = Section::new("Move by")
                     .id_salt("transform-move")
                     .show(ui, |ui, _| {
-                        ui.horizontal(|ui| {
+                        Row::new().show(ui, |ui, _| {
                             let [mut dx, mut dy] = state.move_mm;
                             let _ = Text::new("X").role(TypeRole::Label).show(ui);
                             number(

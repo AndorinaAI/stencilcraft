@@ -6,6 +6,8 @@ runtime-version: '26.08'
 sdk: org.freedesktop.Sdk
 command: stencilcraft
 finish-args:
+  # Read fonts kept in Craft apps only from the shared store.
+  - --filesystem=xdg-data/craft-fonts:ro
   - --socket=wayland
   - --socket=fallback-x11
   - --share=ipc

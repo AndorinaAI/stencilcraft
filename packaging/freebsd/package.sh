@@ -29,10 +29,18 @@ done
 
 # FreeBSD calls x86_64 "amd64"; release names use the Rust/Linux spelling.
 case "$(uname -m)" in
-  amd64 | x86_64) ARCH=x86_64 ;;
-  arm64 | aarch64) ARCH=aarch64 ;;
+  amd64 | x86_64) HOST_ARCH=x86_64 ;;
+  arm64 | aarch64) HOST_ARCH=aarch64 ;;
   *) echo "unsupported architecture $(uname -m)" >&2; exit 2 ;;
 esac
+ARCH="$HOST_ARCH"
+if [[ -n "${CARGO_BUILD_TARGET:-}" ]]; then
+  case "$CARGO_BUILD_TARGET" in
+    aarch64-unknown-freebsd) ARCH=aarch64 ;;
+    x86_64-unknown-freebsd) ARCH=x86_64 ;;
+    *) echo "unsupported FreeBSD target $CARGO_BUILD_TARGET" >&2; exit 2 ;;
+  esac
+fi
 BASENAME="stencilcraft-$VERSION-freebsd-$ARCH"
 
 echo "==> StencilCraft $VERSION for FreeBSD $ARCH"
@@ -40,7 +48,7 @@ echo "==> StencilCraft $VERSION for FreeBSD $ARCH"
 if [[ "$SKIP_BUILD" = 0 ]]; then
   (cd "$ROOT" && cargo build --release --locked -p stencilcraft -p stencilcraft-cli)
 fi
-BIN="$CARGO_TARGET_DIR/release"
+BIN="$CARGO_TARGET_DIR/${CARGO_BUILD_TARGET:+$CARGO_BUILD_TARGET/}release"
 WORK="$CARGO_TARGET_DIR/freebsd-package"
 STAGE="$WORK/$BASENAME"
 rm -rf "$WORK"
@@ -65,6 +73,9 @@ done
 tar -C "$WORK" -czf "$DIST/$BASENAME.tar.gz" "$BASENAME"
 echo "wrote $DIST/$BASENAME.tar.gz"
 
-"$STAGE/bin/stencilcraft-cli" --version
+# A target binary can only be smoke-tested on a matching FreeBSD host.
+if [[ "$(uname -s)" == FreeBSD && "$ARCH" == "$HOST_ARCH" ]]; then
+  "$STAGE/bin/stencilcraft-cli" --version
+fi
 echo "==> done"
 ls -lh "$DIST"
