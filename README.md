@@ -48,9 +48,9 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/images/stencilcraft-botanical-stencil-dark.png">
-    <img src="docs/images/stencilcraft-botanical-stencil-light.png" alt="StencilCraft with three flowers on the canvas and separate cut and engrave operations" width="100%">
+    <img src="docs/images/stencilcraft-botanical-stencil-light.png" alt="StencilCraft showing three flowers and six diamonds in a single cut operation" width="100%">
   </picture>
-  <br><sub>Botanical stencil in StencilCraft’s default Linux workspace. <a href="examples/botanical-stencil.stencilcraft">Open the project file</a></sub>
+  <br><sub>Botanical stencil · 33 closed paths in one cut operation. <a href="examples/botanical-stencil.stencilcraft">Open the project file</a></sub>
 </p>
 
 > [!NOTE]
