@@ -3,6 +3,9 @@
 //! mode uses (`crates/mcp`). Agents drive the running app without window tricks.
 //!
 //! Classic inventory is document-independent and runs on the connection thread.
+//! Standalone hardware requests obtain a live document snapshot from the UI
+//! before the frame deadline and execute on the connection thread. The client
+//! then receives the actual result, even if a cut lasts longer than the deadline.
 //! Other requests are queued for the UI
 //! thread, which runs it against the engine backing the visible canvas and hands
 //! the response back. That way an agent edits the document the user is looking at,
@@ -32,10 +35,19 @@ pub const NO_FRAMES_ERROR: &str = "the window is not drawing frames (screen lock
 /// Resolution of the headless `app.screenshot` fallback render.
 const FALLBACK_DPI: f64 = 96.0;
 
-/// One control request waiting for the UI thread, with the channel to answer on.
+/// The document and cancellation flag for a hardware request accepted by the editor.
+pub struct HardwareWork {
+    pub doc: Document,
+    pub cancel: Arc<std::sync::atomic::AtomicBool>,
+    /// Dropping this releases the editor's busy state on its next frame.
+    pub done: Sender<()>,
+}
+
+/// One control request waiting for the UI thread.
 pub struct Job {
     pub line: String,
     pub reply: Sender<String>,
+    pub hardware: Option<mpsc::SyncSender<Result<HardwareWork, String>>>,
     /// After this the socket thread has already answered with a timeout.
     deadline: Instant,
 }
@@ -128,16 +140,20 @@ fn serve_with_timeout(
     Some(Jobs { rx, port, snapshot })
 }
 
-fn classic_inventory(value: &serde_json::Value) -> bool {
+fn hardware_command(value: &serde_json::Value) -> Option<&str> {
     let params = &value["params"];
-    let command = match value["method"].as_str() {
-        Some("command.execute") => &params["command"],
-        Some("tools/call") if params["name"] == "command_execute" => {
-            &params["arguments"]["command"]
-        }
-        _ => return false,
+    let command = match value["method"].as_str()? {
+        "command.execute" => &params["command"],
+        "tools/call" if params["name"] == "command_execute" => &params["arguments"]["command"],
+        _ => return None,
     };
-    command == "hardware.bluetooth_classic_devices"
+    command
+        .as_str()
+        .filter(|name| name.starts_with("hardware."))
+}
+
+fn classic_inventory(value: &serde_json::Value) -> bool {
+    hardware_command(value) == Some("hardware.bluetooth_classic_devices")
 }
 
 fn handle_connection(
@@ -204,9 +220,13 @@ fn handle_connection(
                 }
                 continue;
             }
+            let hardware = value.as_ref().and_then(hardware_command).is_some();
+            // A zero-capacity handoff cannot deliver work after the client was told it timed out.
+            let (offer, accepted) = mpsc::sync_channel(0);
             if jobs
                 .send(Job {
-                    line: request,
+                    hardware: hardware.then_some(offer),
+                    line: request.clone(),
                     reply,
                     deadline: Instant::now() + timeout,
                 })
@@ -216,11 +236,34 @@ fn handle_connection(
                 return;
             }
             notify();
-            // `answered` is dropped with this iteration, so a late answer is discarded.
-            let response = match answered.recv_timeout(timeout) {
-                Ok(response) => response,
-                Err(mpsc::RecvTimeoutError::Timeout) => no_frame_answer(value.as_ref(), &snapshot),
-                Err(mpsc::RecvTimeoutError::Disconnected) => return,
+            let response = if hardware {
+                match accepted.recv_timeout(timeout) {
+                    Ok(Ok(work)) => {
+                        let engine = stencilcraft_engine::Engine::new(work.doc);
+                        let mut session = stencilcraft_mcp::Session::with_engine(engine)
+                            .with_hardware_cancel(work.cancel);
+                        let result = session.handle_stdio_line(&request);
+                        drop(work.done);
+                        notify();
+                        match result {
+                            Ok(response) => response.unwrap_or_default(),
+                            Err(_) => return,
+                        }
+                    }
+                    Ok(Err(error)) => error,
+                    Err(mpsc::RecvTimeoutError::Timeout) => {
+                        no_frame_answer(value.as_ref(), &snapshot)
+                    }
+                    Err(mpsc::RecvTimeoutError::Disconnected) => return,
+                }
+            } else {
+                match answered.recv_timeout(timeout) {
+                    Ok(response) => response,
+                    Err(mpsc::RecvTimeoutError::Timeout) => {
+                        no_frame_answer(value.as_ref(), &snapshot)
+                    }
+                    Err(mpsc::RecvTimeoutError::Disconnected) => return,
+                }
             };
             if response.is_empty() {
                 continue;
@@ -315,6 +358,94 @@ mod tests {
         .expect("bounded control reply")
         .expect("server replied");
         String::from_utf8(bytes).expect("UTF-8 reply")
+    }
+
+    #[test]
+    fn hardware_is_run_by_the_connection_after_receiving_the_visible_document() {
+        let (notice, queued) = mpsc::channel();
+        let jobs = serve(0, move || {
+            let _ = notice.send(());
+        })
+        .unwrap();
+        let port = jobs.port();
+        let mut app = crate::StencilApp::new(None);
+        app.send.model = "cameo-5";
+        app.mat = stencilcraft_machine::Mat::Cameo12x24;
+        let command = app.cut_command(false);
+        let request = serde_json::json!({"id":42,"method":"command.execute","params":command});
+        let client = std::thread::spawn(move || ask(port, &request.to_string()));
+        queued.recv_timeout(Duration::from_secs(5)).unwrap();
+        let job = jobs.try_recv().unwrap();
+        let (done, finished) = mpsc::channel();
+        let doc = crate::machine_menu::test_cut_document((304.8, 304.8)).unwrap();
+        let work = HardwareWork {
+            doc,
+            cancel: Arc::default(),
+            done,
+        };
+        assert!(job.hardware.unwrap().send(Ok(work)).is_ok());
+        let reply: serde_json::Value = serde_json::from_str(&client.join().unwrap()).unwrap();
+        assert_eq!(reply["id"], 42);
+        assert_eq!(reply["result"]["Hardware"]["sent"], false, "{reply}");
+        assert!(matches!(
+            finished.try_recv(),
+            Err(mpsc::TryRecvError::Disconnected)
+        ));
+    }
+
+    #[test]
+    fn mcp_cut_uses_the_worker_and_is_rejected_inside_an_editor_batch() {
+        let mut app = crate::StencilApp::new(None);
+        app.send.model = "cameo-5";
+        app.mat = stencilcraft_machine::Mat::Cameo12x24;
+        let request = serde_json::json!({
+            "jsonrpc":"2.0", "method":"tools/call", "id":42,
+            "params":{"name":"command_execute","arguments":app.cut_command(false)}
+        });
+        assert_eq!(hardware_command(&request), Some("hardware.cut"));
+        let doc = crate::machine_menu::test_cut_document((304.8, 304.8)).unwrap();
+        let mut worker =
+            stencilcraft_mcp::Session::with_engine(stencilcraft_engine::Engine::new(doc))
+                .with_hardware_cancel(Arc::default());
+        let reply = worker
+            .handle_stdio_line(&request.to_string())
+            .unwrap()
+            .unwrap();
+        let result: serde_json::Value = serde_json::from_str(&reply).unwrap();
+        assert_eq!(result["result"]["isError"], false, "{reply}");
+        let mut editor = stencilcraft_mcp::Session::new().on_editor_thread();
+        let batch = serde_json::json!([request,{"id":43,"jsonrpc":"2.0","method":"ping"}]);
+        let reply = editor
+            .handle_stdio_line(&batch.to_string())
+            .unwrap()
+            .unwrap();
+        let result: serde_json::Value = serde_json::from_str(&reply).unwrap();
+        assert!(
+            result[0].to_string().contains("standalone requests"),
+            "{reply}"
+        );
+        assert_eq!(result[1]["result"], serde_json::json!({}));
+    }
+
+    #[test]
+    fn expired_hardware_request_cannot_take_a_snapshot_later() {
+        let (notice, queued) = mpsc::channel();
+        let jobs = serve_with_timeout(0, Duration::from_millis(100), move || {
+            let _ = notice.send(());
+        })
+        .unwrap();
+        let port = jobs.port();
+        let client = std::thread::spawn(move || {
+            ask(
+                port,
+                r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"command_execute","arguments":{"command":"hardware.cut"}}}"#,
+            )
+        });
+        queued.recv_timeout(Duration::from_secs(5)).unwrap();
+        let job = jobs.rx.recv().unwrap();
+        let reply = client.join().unwrap();
+        assert!(reply.contains(NO_FRAMES_ERROR));
+        assert!(job.hardware.unwrap().send(Err("too late".into())).is_err());
     }
 
     #[test]

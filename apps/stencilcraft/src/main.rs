@@ -1989,6 +1989,7 @@ pub struct StencilApp {
     pub control_port: Option<u16>,
     /// Queued control requests, handled on the UI thread against `engine`.
     pub control_jobs: Option<control::Jobs>,
+    control_hardware: Option<std::sync::mpsc::Receiver<()>>,
     /// Settings of the Transform, Replicate, Offset, Modify and Point Editing panels.
     pub panels: panels::PanelState,
     /// Nightly session-health handle (empty in stable builds).
@@ -2350,6 +2351,7 @@ impl StencilApp {
             settings_store: None,
             control_port: None,
             control_jobs: None,
+            control_hardware: None,
             panels: panels::PanelState::default(),
             nightly_session: nightly_session::shared(),
             unclean_notice_shown: false,
@@ -2360,6 +2362,15 @@ impl StencilApp {
     /// hands work to the UI thread, so an agent edits what the user sees (and the
     /// user can undo it) instead of a private copy of the file.
     fn drain_control_requests(&mut self, ctx: &egui::Context) {
+        if self.control_hardware.as_ref().is_some_and(|done| {
+            matches!(
+                done.try_recv(),
+                Err(std::sync::mpsc::TryRecvError::Disconnected)
+            )
+        }) {
+            self.control_hardware = None;
+            self.send.busy = false;
+        }
         let Some(jobs) = self.control_jobs.as_ref() else {
             return;
         };
@@ -2368,6 +2379,29 @@ impl StencilApp {
             pending.push(job);
         }
         for job in pending {
+            if let Some(offer) = job.hardware {
+                if self.send.busy {
+                    let _ = offer.send(Err(control_document_error(
+                        &job.line,
+                        "A cutter job is in progress.",
+                    )));
+                } else {
+                    let (done, finished) = std::sync::mpsc::channel();
+                    self.send
+                        .cancel
+                        .store(false, std::sync::atomic::Ordering::Relaxed);
+                    let work = control::HardwareWork {
+                        doc: self.engine.doc.clone(),
+                        cancel: self.send.cancel.clone(),
+                        done,
+                    };
+                    if offer.send(Ok(work)).is_ok() {
+                        self.send.busy = true;
+                        self.control_hardware = Some(finished);
+                    }
+                }
+                continue;
+            }
             if let Some(reply) = control_access::request(ctx, &job.line) {
                 let _ = job.reply.send(reply);
                 continue;
@@ -2422,7 +2456,7 @@ impl StencilApp {
         } else {
             std::mem::take(&mut self.engine)
         };
-        let mut session = stencilcraft_mcp::Session::with_engine(engine);
+        let mut session = stencilcraft_mcp::Session::with_engine(engine).on_editor_thread();
         let reply = match session.handle_stdio_line(line) {
             Ok(Some(response)) => response,
             Ok(None) => String::new(),
