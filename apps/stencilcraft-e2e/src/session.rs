@@ -329,26 +329,23 @@ mod tests {
     }
 
     #[cfg(unix)]
-    fn probe_fake_app(name: &str, version: &str) -> Result<(), Unavailable> {
+    fn probe_fake_app(version: &str) -> Result<(), Unavailable> {
         use std::os::unix::fs::PermissionsExt;
         // A concurrent fork can inherit the other script's open writer until
         // exec, making that script fail to launch with ETXTBSY on Linux.
         static PROBE: std::sync::Mutex<()> = std::sync::Mutex::new(());
         let _guard = PROBE.lock().unwrap();
-        let dir = std::env::temp_dir().join(format!("{name}-{}-probe", std::process::id()));
-        std::fs::create_dir(&dir).unwrap();
-        let bin = dir.join("app");
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("app");
         std::fs::write(&bin, format!("#!/bin/sh\necho '{version}'\n")).unwrap();
         std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let result = refuse_nightly(&bin);
-        std::fs::remove_dir_all(&dir).unwrap();
-        result
+        refuse_nightly(&bin)
     }
 
     #[test]
     #[cfg(unix)]
     fn a_nightly_binary_is_refused_before_launch() {
-        let nightly = probe_fake_app("e2e-nightly", "StencilCraft 0.1.0 (nightly-v1)");
+        let nightly = probe_fake_app("StencilCraft 0.1.0 (nightly-v1)");
         let Err(Unavailable::Failed(message)) = nightly else {
             panic!("a nightly build must be refused");
         };
@@ -358,7 +355,7 @@ mod tests {
     #[test]
     #[cfg(unix)]
     fn a_stable_binary_is_not_refused() {
-        probe_fake_app("e2e-stable", "StencilCraft 0.1.0").expect("stable version probe");
+        probe_fake_app("StencilCraft 0.1.0").expect("stable version probe");
         assert!(!is_nightly_version_line("StencilCraft 0.1.0"));
     }
 
