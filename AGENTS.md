@@ -142,7 +142,7 @@ crates/
   kerf/             # contour offsetting (kerf compensation)
   tiling/           # oversized-artboard → sheet tiling with overlap
   svg/              # SVG import/export
-  dxf/              # DXF (R14 ASCII, LWPOLYLINE) export
+  import/           # shared file import and export adapters, including DXF
   gcode/            # per-operation G-code export policy and preview (writer: craft-gcode)
   dispatch/         # tool and strategy dispatch for output, std only
   engine/           # command model + undo/redo (serde-tagged commands)

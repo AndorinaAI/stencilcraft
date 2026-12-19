@@ -18,7 +18,7 @@ stencilcraft-raster = { workspace = true }
 stencilcraft-svg = { workspace = true }
 
 [dev-dependencies]
-stencilcraft-dxf = { workspace = true }
+craft-dxf = { workspace = true }
 stencilcraft-pdf = { workspace = true }
 
 [lints]

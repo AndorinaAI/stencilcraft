@@ -372,7 +372,7 @@ fn file(app: &StencilApp) -> Vec<MenuEntry<A>> {
                 )
                 .into(),
                 item("Print & Cut SVG…", A::ExportPrintCutSvg).into(),
-                item("DXF (R14 ASCII)…", A::ExportDxf).into(),
+                item("DXF (R2000 ASCII)…", A::ExportDxf).into(),
                 item("G-code (Grbl)…", A::ExportGcode).into(),
                 item("Tiled SVG Sheets…", A::ExportTiledSvg).into(),
             ],

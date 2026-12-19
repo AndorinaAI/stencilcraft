@@ -104,7 +104,7 @@ Explore two original designs created from blank documents using StencilCraft’s
   Fallible operations return `Result`; errors become calm messages, never aborts. The
   document reader is corpus-tested against thousands of malformed inputs.
 - **Documented format.** The native document is plain JSON with the extension
-  `.stencilcraft`; the current shared document format is version 2. SVG, DXF R14 and G-code export.
+  `.stencilcraft`; the current shared document format is version 2. SVG, DXF R2000 and G-code export.
 - **Agent-native.** The CLI doubles as a JSON-lines control channel and MCP server, so
   agents can load, edit, kerf-apply, tile, export and *dry-run cut* files the way a person
   does — or drive the window that is already open.
