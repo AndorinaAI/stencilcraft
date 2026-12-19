@@ -303,7 +303,8 @@ pub struct BleTransport {
     reservation: Option<Reservation>,
     peripheral: Peripheral,
     writer: Characteristic,
-    notifications: Option<BoxStream<'static, Vec<u8>>>,
+    notifications: BoxStream<'static, Vec<u8>>,
+    reply: super::ble_reply::Reply,
     pending: VecDeque<u8>,
     name: String,
 }
@@ -341,7 +342,8 @@ impl BleTransport {
             reservation: Some(reservation),
             peripheral,
             writer,
-            notifications: Some(notifications),
+            notifications,
+            reply: Default::default(),
             pending: VecDeque::new(),
             name: format!("Bluetooth LE {id}"),
         })
@@ -367,17 +369,15 @@ impl Drop for BleTransport {
     }
 }
 
-fn reply_timeout() -> MachineError {
-    MachineError::Transport(
-        "Bluetooth LE cutter reply timed out. Check the cutter before retrying.".into(),
-    )
-}
-
 impl Transport for BleTransport {
+    fn status_pending(&self) -> bool {
+        self.reply.status_pending()
+    }
+
     fn write(&mut self, data: &[u8]) -> Result<usize, MachineError> {
         super::ensure_blocking_context()?;
-        // An expired query has no reply id. Never reuse its stream for another command.
-        let notifications = self.notifications.as_mut().ok_or_else(reply_timeout)?;
+        self.reply.start(data)?;
+        let notifications = &mut self.notifications;
         self.pending.clear();
         while notifications.next().now_or_never().flatten().is_some() {}
         for chunk in data.chunks(PACKET) {
@@ -406,7 +406,7 @@ impl Transport for BleTransport {
     fn read_timeout(&mut self, buf: &mut [u8], timeout: Duration) -> Result<usize, MachineError> {
         super::ensure_blocking_context()?;
         if self.pending.is_empty() && !buf.is_empty() {
-            let notifications = self.notifications.as_mut().ok_or_else(reply_timeout)?;
+            let notifications = &mut self.notifications;
             let next = self
                 .central
                 .runtime
@@ -424,12 +424,15 @@ impl Transport for BleTransport {
                     ));
                 }
                 Err(_) => {
-                    self.notifications = None;
-                    return Err(reply_timeout());
+                    self.reply.received(0);
+                    return Ok(0);
                 }
             }
         }
         let n = buf.len().min(self.pending.len());
+        if !buf.is_empty() {
+            self.reply.received(n);
+        }
         for byte in buf.iter_mut().take(n) {
             if let Some(value) = self.pending.pop_front() {
                 *byte = value;
