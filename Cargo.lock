@@ -6422,6 +6422,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "stencilcraft-e2e"
+version = "0.1.0"
+dependencies = [
+ "craft-automation",
+ "serde_json",
+]
+
+[[package]]
 name = "stencilcraft-engine"
 version = "0.1.0"
 dependencies = [

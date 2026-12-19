@@ -1,0 +1,22 @@
+[package]
+name = "stencilcraft-e2e"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "End-to-end gate: the real StencilCraft window on a headless Weston, driven like a user (see docs/adr/0004)"
+publish = false
+
+# The Gherkin scenarios under apps/stencilcraft/specs/weston run here. The binary is not a libtest
+# harness: it runs only when `cargo xtask e2e` asks (E2E_WESTON=1), so `cargo test --workspace`
+# stays fast and needs no compositor.
+[[test]]
+name = "weston"
+harness = false
+
+[dependencies]
+serde_json = { workspace = true }
+craft-automation = { workspace = true, features = ["ui"] }
+
+[lints]
+workspace = true
