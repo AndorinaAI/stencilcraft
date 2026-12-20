@@ -113,7 +113,7 @@
       <Files Include="$(var.DocsDir)\**" />
     </ComponentGroup>
     <ComponentGroup Id="StencilcraftFiles" Directory="INSTALLFOLDER">
-      <Component Id="StencilcraftApp" Guid="0E8C6C5E-DE4A-4E1D-9DB0-44E8E38C2103">
+      <Component Id="StencilcraftApp" Guid="267D3B53-D091-4AB3-8DF8-AB7DCA3E7169">
         <File Id="StencilcraftExe" Source="$(var.BinDir)\stencilcraft.exe" KeyPath="yes">
           <Shortcut Id="StartMenuShortcut" Directory="ProgramMenuFolder" Name="StencilCraft"
               Description="StencilCraft cutting preparation app" WorkingDirectory="INSTALLFOLDER" Advertise="yes"
@@ -132,7 +132,7 @@
     <!-- Installed only with INSTALLDESKTOPSHORTCUT set (the Shortcuts page's box); removed with the
          app. A per-machine install puts it on the common desktop. `wix msi validate` reports ICE38,
          ICE43 and ICE57 for it: they take a desktop shortcut for per-user data, which it isn't here. -->
-    <Component Id="DesktopShortcut" Directory="DesktopFolder" Guid="498F2D4C-E655-47F6-B406-2D4C449B8D26" Condition="INSTALLDESKTOPSHORTCUT">
+    <Component Id="DesktopShortcut" Directory="DesktopFolder" Guid="35B603D0-B374-4156-B92C-EB49E9965A13" Condition="INSTALLDESKTOPSHORTCUT">
       <Shortcut Id="DesktopShortcut" Name="StencilCraft" Description="StencilCraft cutting preparation app"
           Target="[#StencilcraftExe]" WorkingDirectory="INSTALLFOLDER" Icon="StencilcraftIcon.ico" IconIndex="0" />
       <RegistryValue Root="HKLM" Key="Software\StencilCraft" Name="DesktopShortcut" Value="1" Type="integer" KeyPath="yes" />
