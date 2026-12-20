@@ -1,6 +1,6 @@
 use crate::StencilApp;
 use crate::rows::{
-    GeoKey, GeoRowInfo, GeoSource, GeometryDrag, RowVisual, TagTarget, image_of_geo_selection,
+    GeoKey, GeoRowInfo, GeoSource, GeometryDrag, RowVisual, TagTarget, images_of_geo_selection,
     parent_group, push_shape_row, shapes_of_geo_selection,
 };
 use craft_behavior::{IconId, Selection};
@@ -35,40 +35,26 @@ impl StencilApp {
     /// select those shapes' rows and open the groups that hold them.
     pub(crate) fn sync_geometry_with_selection(&mut self) {
         use stencilcraft_ui_egui::layers;
-        if !self.selected_images.is_empty() {
-            self.open_geo_groups.insert(layers::UNASSIGNED_GROUP);
-            // The tree lists images after the shapes: a canvas marquee that took both puts
-            // its image rows in the tree too.
-            let mut keys: Vec<GeoKey> = Vec::with_capacity(self.selected_shapes.len());
-            for &id in &self.selected_shapes {
-                if self.engine.doc.get_shape(id).is_some() {
-                    keys.push(GeoKey::Shape(id));
-                }
-            }
-            for &id in &self.selected_images {
-                if self.engine.doc.get_image(id).is_some() {
-                    keys.push(GeoKey::Image(id));
-                }
-            }
-            if self.selected_shapes != self.geo_synced || keys != self.geo_selection.items {
-                // The tree leaves a group it had entered: image rows live under Unassigned.
-                if self.selected_shapes.is_empty() {
-                    self.entered_group = None;
-                }
-                self.geo_selection =
-                    Selection::new(keys.clone(), keys.last().copied(), keys.first().copied());
-                self.geo_synced = self.selected_shapes.clone();
-            }
-            return;
-        }
-        if self.selected_image.is_some() {
+        // The picked placed images: the set, or the lone legacy pick.
+        let mut images: Vec<u64> = if self.selected_images.is_empty() {
+            self.selected_image.into_iter().collect()
+        } else {
+            self.selected_images.clone()
+        };
+        images.retain(|id| self.engine.doc.get_image(*id).is_some());
+        if !images.is_empty() {
+            // The tree lists the images under Unassigned, after the shapes.
             self.open_geo_groups.insert(layers::UNASSIGNED_GROUP);
         }
-        if self.selected_shapes == self.geo_synced {
+        let mut tree_images = images_of_geo_selection(&self.geo_selection.items);
+        let mut wanted_images = images.clone();
+        tree_images.sort_unstable();
+        wanted_images.sort_unstable();
+        if self.selected_shapes == self.geo_synced && tree_images == wanted_images {
             return;
         }
         let ids = self.selected_shapes.clone();
-        let mut keys: Vec<GeoKey> = Vec::with_capacity(ids.len());
+        let mut keys: Vec<GeoKey> = Vec::with_capacity(ids.len() + images.len());
         let mut entered_ok = self.entered_group.is_none();
         for &id in &ids {
             if self.engine.doc.get_shape(id).is_none() {
@@ -89,15 +75,16 @@ impl StencilApp {
                 }
             }
         }
-        // A selected placed image lives in the Unassigned group's list (opened
-        // above); a group the tree had entered no longer holds the selection.
-        if self.selected_image.is_some() && keys.is_empty() {
+        // A selected placed image lives in the Unassigned group's list (opened above); a
+        // group the tree had entered no longer holds a selection made of images alone.
+        if !images.is_empty() && keys.is_empty() {
             self.entered_group = None;
         }
         // A selected shape outside the group the tree entered leaves that group.
         if !entered_ok && !keys.is_empty() {
             self.entered_group = None;
         }
+        keys.extend(images.iter().map(|id| GeoKey::Image(*id)));
         let lead = keys.last().copied();
         let anchor = keys.first().copied();
         self.geo_selection = Selection::new(keys, lead, anchor);
@@ -449,10 +436,15 @@ impl StencilApp {
         if (tree_changed || !shapes.is_empty()) && shapes != self.selected_shapes {
             self.select_exact(shapes);
         }
-        // An image row stands for the placed image, never for a shape: shapes and an
-        // image are not selected together.
-        if tree_changed && self.selected_shapes.is_empty() {
-            self.selected_image = image_of_geo_selection(&self.geo_selection.items);
+        // Image rows stand for placed images, whatever shapes are picked beside them; the
+        // whole set follows the tree, so deselecting one row drops that image only.
+        if tree_changed {
+            self.selected_images = images_of_geo_selection(&self.geo_selection.items);
+            self.selected_image = if self.selected_shapes.is_empty() {
+                self.selected_images.last().copied()
+            } else {
+                None
+            };
         }
         // The tree itself made (or left) this selection: nothing to follow.
         self.geo_synced = self.selected_shapes.clone();

@@ -3333,6 +3333,10 @@ impl StencilApp {
         self.operation_highlight = None;
         let ids: Vec<u64> = ids.into_iter().flat_map(|id| self.with_group(id)).collect();
         self.select_exact(ids);
+        // A new selection replaces the picked images too (Deselect, Esc, a click on a shape).
+        // A caller that wants images beside the shapes picks them after this call.
+        self.selected_images.clear();
+        self.selected_image = None;
     }
 
     pub fn select_latest_shape(&mut self) {
@@ -3364,6 +3368,12 @@ impl StencilApp {
             && self.engine.doc.get_image(id).is_none()
         {
             self.selected_image = None;
+        }
+        let before = self.selected_images.len();
+        self.selected_images
+            .retain(|id| self.engine.doc.get_image(*id).is_some());
+        if self.selected_images.len() != before {
+            self.selected_image = self.selected_images.last().copied();
         }
     }
 
@@ -3985,10 +3995,11 @@ impl StencilApp {
             }
             return;
         }
-        // Shapes and images can be picked together (Select All, a marquee): delete them all.
+        // Shapes and images can be picked together (Select All, a marquee): delete them all
+        // as one step, so one Undo brings the whole selection back.
         let images = std::mem::take(&mut self.selected_images);
         self.selected_image = None;
-        if !self.selected_shapes.is_empty() {
+        if images.is_empty() {
             let ids = self.selected_shapes.clone();
             match self.engine.run(Command::ShapesRemove { ids }) {
                 Ok(_) => {
@@ -3997,9 +4008,18 @@ impl StencilApp {
                 }
                 Err(error) => self.status = error.to_string(),
             }
+            return;
         }
-        for id in images {
-            self.run_command(Command::ImageRemove { id });
+        let shape_ids = self.selected_shapes.clone();
+        match self.engine.run(Command::ObjectsRemove {
+            shape_ids,
+            image_ids: images,
+        }) {
+            Ok(_) => {
+                self.set_selection([]);
+                self.status = "deleted".to_string();
+            }
+            Err(error) => self.status = error.to_string(),
         }
     }
 
@@ -4955,15 +4975,18 @@ impl StencilApp {
         let before: std::collections::BTreeSet<u64> =
             self.engine.doc.images.iter().map(|i| i.id).collect();
         self.run_command(Command::ImagePlace { image });
-        self.selected_image = self
+        let placed = self
             .engine
             .doc
             .images
             .iter()
             .map(|i| i.id)
             .find(|id| !before.contains(id));
-        if self.selected_image.is_some() {
+        if let Some(id) = placed {
+            // The new image replaces whatever was picked.
             self.set_selection([]);
+            self.selected_image = Some(id);
+            self.selected_images = vec![id];
             self.status = "placed image (trace it from the Trace panel)".to_string();
         }
     }
@@ -8721,7 +8744,11 @@ impl StencilApp {
                         // down. The shapes already picked stay picked: a marquee that took them
                         // is not thrown away by pressing one of its images.
                         self.selected_image = Some(image);
-                        self.selected_images = vec![image];
+                        // Pressing an image that is already picked keeps the whole pick, as
+                        // pressing a picked shape does; the drag moves the pressed one.
+                        if !self.selected_images.contains(&image) {
+                            self.selected_images = vec![image];
+                        }
                         self.image_drag = Some((image, pointer));
                     }
                 } else {
@@ -8744,6 +8771,11 @@ impl StencilApp {
                     // or a placed image. Shapes and images are picked in one selection, which
                     // is what Nesting and Delete act on.
                     if let Some(id) = hit {
+                        // The images picked now stay picked; the press only changes shapes.
+                        let mut kept = self.selected_images.clone();
+                        if kept.is_empty() {
+                            kept.extend(self.selected_image);
+                        }
                         let mut ids = self.selected_shapes.clone();
                         let members = self.with_group(id);
                         if ids.contains(&id) {
@@ -8752,8 +8784,12 @@ impl StencilApp {
                             ids.extend(members);
                         }
                         self.set_selection(ids);
-                        self.selected_images = self.canvas_image_base.clone();
-                        self.selected_image = self.selected_images.last().copied();
+                        self.selected_images = kept;
+                        self.selected_image = if self.selected_shapes.is_empty() {
+                            self.selected_images.last().copied()
+                        } else {
+                            None
+                        };
                     } else if let Some(id) = image {
                         let mut images = self.selected_images.clone();
                         if images.contains(&id) {
@@ -8881,14 +8917,26 @@ impl StencilApp {
                 );
                 self.set_selection(ids);
                 // The placed images in the same box join the same selection.
-                let image_rect = egui::Rect::from_two_pos(start, end);
-                let mut images = self.canvas_image_base.clone();
-                images.extend(
+                let found_images = if self.active_tool == ActiveTool::LassoSelect {
+                    // The lasso's own outline, as for shapes, not the box from its start to
+                    // its end.
+                    stencilcraft_ui_egui::select_image_ids_in_lasso(
+                        &doc,
+                        &view,
+                        &self.canvas_selection_points,
+                        drag_mode,
+                    )
+                } else {
+                    let image_rect = egui::Rect::from_two_pos(start, end);
                     stencilcraft_ui_egui::select_image_ids_in_rect(
                         &doc, &view, image_rect, drag_mode,
                     )
-                    .into_iter()
-                    .filter(|id| !self.canvas_image_base.contains(id)),
+                };
+                let mut images = self.canvas_image_base.clone();
+                images.extend(
+                    found_images
+                        .into_iter()
+                        .filter(|id| !self.canvas_image_base.contains(id)),
                 );
                 self.selected_images = images;
                 self.selected_image = self.selected_images.last().copied();
@@ -12311,6 +12359,124 @@ mod tests {
         press_key(&mut app, egui::Key::Delete, egui::Modifiers::NONE);
         assert!(app.engine.doc.images.is_empty());
         assert_eq!(app.engine.doc.shapes().count(), 0);
+    }
+
+    #[test]
+    fn a_marquee_in_the_empty_corner_of_a_turned_image_does_not_take_it() {
+        use craft_raster_codecs::common::{Pixel, Pixels};
+        let mut app = StencilApp::new(None);
+        app.engine.doc.board.width_mm = 100.0;
+        app.engine.doc.board.height_mm = 100.0;
+        app.view = stencilcraft_ui_egui::View {
+            zoom: 1.0,
+            pan_mm: egui::Vec2::ZERO,
+            quarter_turns: 0,
+        };
+        let pixels = Pixels::from_pixel(120, 120, Pixel([20, 200, 20, 255]));
+        let placed = stencilcraft_raster::place(&pixels, "p.png", 300.0).expect("placed");
+        app.place_image(placed);
+        let id = app.engine.doc.images[0].id;
+        if let Some(image) = app.engine.doc.images.iter_mut().find(|i| i.id == id) {
+            image.x_mm = 20.0;
+            image.y_mm = 20.0;
+            image.rotation_deg = 45.0;
+        }
+        let [a, b] = {
+            let c = stencilcraft_ui_egui::image_corners(&app.engine.doc.images[0]);
+            let min = |f: fn(&stencilcraft_geom::Point) -> f64| {
+                c.iter().map(f).fold(f64::INFINITY, f64::min)
+            };
+            [min(|p| p.x), min(|p| p.y)]
+        };
+        let near_corner = egui::Rect::from_min_size(
+            app.view
+                .world_to_screen(stencilcraft_geom::Point::new(a + 0.2, b + 0.2)),
+            egui::vec2(1.0, 1.0),
+        );
+        let empty = stencilcraft_ui_egui::select_image_ids_in_rect(
+            &app.engine.doc,
+            &app.view,
+            near_corner,
+            stencilcraft_ui_egui::SelectionMode::Intersect,
+        );
+        assert!(
+            empty.is_empty(),
+            "no pixel is under that corner of the bounds"
+        );
+        let [cx, cy] = {
+            let c = stencilcraft_ui_egui::image_corners(&app.engine.doc.images[0]);
+            [
+                c.iter().map(|p| p.x).sum::<f64>() / 4.0,
+                c.iter().map(|p| p.y).sum::<f64>() / 4.0,
+            ]
+        };
+        let centre = egui::Rect::from_center_size(
+            app.view
+                .world_to_screen(stencilcraft_geom::Point::new(cx, cy)),
+            egui::vec2(2.0, 2.0),
+        );
+        let hit = stencilcraft_ui_egui::select_image_ids_in_rect(
+            &app.engine.doc,
+            &app.view,
+            centre,
+            stencilcraft_ui_egui::SelectionMode::Intersect,
+        );
+        assert_eq!(hit, vec![id]);
+        // A lasso that goes round the image and comes back near its start still takes it.
+        let ring: Vec<egui::Pos2> = [
+            (-5.0, -5.0),
+            (130.0, -5.0),
+            (130.0, 130.0),
+            (-5.0, 130.0),
+            (-4.0, -4.0),
+        ]
+        .iter()
+        .map(|(x, y)| egui::pos2(*x, *y))
+        .collect();
+        let inside = stencilcraft_ui_egui::select_image_ids_in_lasso(
+            &app.engine.doc,
+            &app.view,
+            &ring,
+            stencilcraft_ui_egui::SelectionMode::Contain,
+        );
+        assert_eq!(inside, vec![id]);
+    }
+
+    #[test]
+    fn selection_state_follows_deselect_delete_and_undo() {
+        use craft_raster_codecs::common::{Pixel, Pixels};
+        let mut app = StencilApp::new(None);
+        let pixels = Pixels::from_pixel(60, 60, Pixel([20, 200, 20, 255]));
+        for name in ["a.png", "b.png"] {
+            let placed = stencilcraft_raster::place(&pixels, name, 300.0).expect("placed");
+            app.place_image(placed);
+        }
+        app.run_command(Command::ShapeAddRect {
+            x: 30.0,
+            y: 30.0,
+            width: 2.0,
+            height: 2.0,
+        });
+        app.select_all_shapes();
+        assert_eq!(app.selected_images.len(), 2);
+        // Deselect then Delete removes nothing.
+        app.set_selection([]);
+        assert!(app.selected_images.is_empty());
+        press_key(&mut app, egui::Key::Delete, egui::Modifiers::NONE);
+        assert_eq!(app.engine.doc.images.len(), 2);
+        // Delete of a mixed pick is one undo step; an undone image leaves no stale id behind.
+        app.select_all_shapes();
+        press_key(&mut app, egui::Key::Delete, egui::Modifiers::NONE);
+        assert!(app.engine.doc.images.is_empty());
+        assert!(app.engine.undo());
+        assert_eq!(app.engine.doc.images.len(), 2);
+        assert_eq!(app.engine.doc.shapes().count(), 1);
+        app.select_all_shapes();
+        let gone = app.selected_images[0];
+        app.engine.doc.images.retain(|image| image.id != gone);
+        app.retain_valid_selection();
+        assert!(!app.selected_images.contains(&gone));
+        assert_eq!(app.selected_images.len(), 1);
     }
 
     #[test]

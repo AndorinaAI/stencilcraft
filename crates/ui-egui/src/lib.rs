@@ -1677,8 +1677,67 @@ pub fn select_image_ids_in_rect(
             match mode {
                 SelectionMode::Contain => rect.contains_rect(bounds),
                 // A placed image is its pixels: the box touching it takes it, like a shape's
-                // outline.
-                SelectionMode::Intersect => rect.intersects(bounds),
+                // outline. The turned image is a quad, so the corners of its bounds, which
+                // hold no pixel, do not count.
+                SelectionMode::Intersect => {
+                    rect.intersects(bounds) && quad_touches_rect(&screen_quad(view, image), rect)
+                }
+            }
+        })
+        .map(|image| image.id)
+        .collect()
+}
+
+/// The image's four corners on screen, clockwise from its top left.
+fn screen_quad(view: &View, image: &stencilcraft_doc::RasterImage) -> [egui::Pos2; 4] {
+    image_corners(image).map(|point| view.world_to_screen(point))
+}
+
+/// Whether a convex quad and a rectangle share any point.
+fn quad_touches_rect(quad: &[egui::Pos2; 4], rect: egui::Rect) -> bool {
+    quad.iter().any(|point| rect.contains(*point))
+        || [
+            rect.left_top(),
+            rect.right_top(),
+            rect.right_bottom(),
+            rect.left_bottom(),
+        ]
+        .iter()
+        .any(|corner| point_in_lasso(*corner, quad))
+        || (0..4).any(|index| rects_intersect_segment(rect, quad[index], quad[(index + 1) % 4]))
+}
+
+/// The placed images a lasso takes: those wholly inside it (`Contain`) or whose turned box
+/// touches its outline or interior (`Intersect`), in document order.
+pub fn select_image_ids_in_lasso(
+    doc: &stencilcraft_doc::Document,
+    view: &View,
+    polygon: &[egui::Pos2],
+    mode: SelectionMode,
+) -> Vec<u64> {
+    if polygon.len() < 3 || polygon.len() > 10_000 || !view.zoom.is_finite() || view.zoom <= 0.0 {
+        return Vec::new();
+    }
+    let Some(lasso) = lasso_path(polygon) else {
+        return Vec::new();
+    };
+    doc.images
+        .iter()
+        .filter(|image| {
+            let quad = screen_quad(view, image);
+            if quad.iter().any(|p| !p.x.is_finite() || !p.y.is_finite()) {
+                return false;
+            }
+            match mode {
+                SelectionMode::Contain => quad.iter().all(|point| in_lasso(&lasso, *point)),
+                SelectionMode::Intersect => {
+                    quad.iter().any(|point| in_lasso(&lasso, *point))
+                        || polygon.iter().any(|point| point_in_lasso(*point, &quad))
+                        || (0..polygon.len()).any(|i| {
+                            let (a, b) = (polygon[i], polygon[(i + 1) % polygon.len()]);
+                            (0..4).any(|k| segments_intersect(a, b, quad[k], quad[(k + 1) % 4]))
+                        })
+                }
             }
         })
         .map(|image| image.id)
