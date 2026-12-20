@@ -50,9 +50,11 @@ impl StencilApp {
                     keys.push(GeoKey::Image(id));
                 }
             }
-            if self.selected_shapes != self.geo_synced
-                || keys.len() != self.geo_selection.items.len()
-            {
+            if self.selected_shapes != self.geo_synced || keys != self.geo_selection.items {
+                // The tree leaves a group it had entered: image rows live under Unassigned.
+                if self.selected_shapes.is_empty() {
+                    self.entered_group = None;
+                }
                 self.geo_selection =
                     Selection::new(keys.clone(), keys.last().copied(), keys.first().copied());
                 self.geo_synced = self.selected_shapes.clone();

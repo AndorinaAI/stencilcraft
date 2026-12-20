@@ -490,6 +490,52 @@ mod tests {
     }
 
     #[test]
+    fn the_tree_follows_a_switch_between_two_picked_images() {
+        let mut app = StencilApp::new(None);
+        let mut ids = Vec::new();
+        for x_mm in [0.0, 50.0] {
+            let image = stencilcraft_doc::RasterImage {
+                id: 0,
+                name: "photo".to_string(),
+                x_mm,
+                y_mm: 0.0,
+                width_mm: 10.0,
+                height_mm: 10.0,
+                rotation_deg: 0.0,
+                width_px: 1,
+                height_px: 1,
+                png_base64: "x".into(),
+                original_png_base64: None,
+            };
+            if let Ok(stencilcraft_engine::Effect::ImageAdded { id }) =
+                app.engine.run(Command::ImagePlace { image })
+            {
+                ids.push(id);
+            }
+        }
+        let [first, second] = ids[..] else {
+            panic!("two images placed");
+        };
+        app.selected_images = vec![first];
+        app.selected_image = Some(first);
+        app.sync_geometry_with_selection();
+        app.selected_images = vec![second];
+        app.selected_image = Some(second);
+        app.sync_geometry_with_selection();
+        assert!(
+            app.geo_selection
+                .items
+                .contains(&crate::rows::GeoKey::Image(second)),
+            "the tree row follows the canvas pick"
+        );
+        assert!(
+            !app.geo_selection
+                .items
+                .contains(&crate::rows::GeoKey::Image(first))
+        );
+    }
+
+    #[test]
     fn selecting_members_leaves_group_mates_outside_the_operation_unselected() {
         let mut app = StencilApp::new(None);
         for x in [0.0, 20.0] {
