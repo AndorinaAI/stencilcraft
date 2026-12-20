@@ -7728,23 +7728,33 @@ impl StencilApp {
                 stencilcraft_ui_egui::paint_gcode_rasters(&painter, &view, rasters);
                 stencilcraft_ui_egui::paint_gcode_preview(&painter, &view, overlay);
             }
-            // The picked image: its outline, moved with a drag in progress.
-            if let Some(image) = self
-                .selected_image
-                .and_then(|id| self.engine.doc.get_image(id))
-            {
+            // The picked images: an outline for each, so a multi-image pick is visible on the
+            // canvas. The lead image also carries the drag in progress and the transform box.
+            let lead = self.selected_image;
+            let picked: Vec<u64> = if self.selected_images.is_empty() {
+                lead.into_iter().collect()
+            } else {
+                self.selected_images.clone()
+            };
+            for id in picked {
+                let Some(image) = self.engine.doc.get_image(id) else {
+                    continue;
+                };
+                let is_lead = Some(id) == lead;
                 let shift = match self.image_drag {
-                    Some((id, from)) if id == image.id => gesture
+                    Some((drag, from)) if is_lead && drag == image.id => gesture
                         .pointer
                         .pick_pos
                         .map(|now| self.view.screen_delta_to_world(now - from))
                         .unwrap_or_default(),
                     _ => stencilcraft_geom::Vec2::ZERO,
                 };
-                let corners = self
-                    .image_box_preview
-                    .unwrap_or_else(|| image.corners())
-                    .map(|p| p + shift);
+                let corners = if is_lead {
+                    self.image_box_preview.unwrap_or_else(|| image.corners())
+                } else {
+                    image.corners()
+                }
+                .map(|p| p + shift);
                 let mut outline = stencilcraft_geom::BezPath::new();
                 for (i, corner) in corners.into_iter().enumerate() {
                     if i == 0 {
@@ -8128,6 +8138,9 @@ impl StencilApp {
                 && self.canvas_drag_shape.is_none()
                 && self.canvas_selection_start.is_none()
                 && self.image_drag.is_none()
+                // One image picked means one box. With several, the boxes would all drive the
+                // same handles: the outlines above say what is picked, the box stays for one.
+                && self.selected_images.len() <= 1
                 && let Some(image) = self
                     .selected_image
                     .and_then(|id| self.engine.doc.get_image(id))
