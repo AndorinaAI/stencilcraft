@@ -107,17 +107,42 @@ impl StencilApp {
         };
     }
 
+    /// Every picked shape and placed image, once each: what an operation takes as geometry.
+    pub(crate) fn picked_geometry(&self) -> Vec<u64> {
+        let mut ids = self.selected_shapes.clone();
+        for image in self
+            .selected_images
+            .iter()
+            .chain(self.selected_image.iter())
+        {
+            if !ids.contains(image) {
+                ids.push(*image);
+            }
+        }
+        ids
+    }
+
+    /// The picked shapes' and images' joint bounds in millimetres.
+    pub(crate) fn picked_bounds(&self) -> Option<stencilcraft_geom::Rect> {
+        let shapes =
+            stencilcraft_ui_egui::selected_world_bounds(&self.engine.doc, &self.selected_shapes);
+        self.selected_images
+            .iter()
+            .chain(self.selected_image.iter())
+            .filter_map(|id| self.engine.doc.get_image(*id))
+            .flat_map(|image| image.corners())
+            .fold(shapes, |bounds, p| {
+                let point = stencilcraft_geom::Rect::new(p.x, p.y, p.x, p.y);
+                Some(bounds.map_or(point, |b| b.union(point)))
+            })
+    }
+
     /// Bulk "new operation" actions: confirm first when the affected object
     /// count exceeds `UserPrefs.bulk_confirm_threshold` (D-07). The selection is taken as
     /// it is — shapes and the selected image alike — because creating an operation is the
     /// person's action, not a reaction to the kind of geometry selected.
     pub(crate) fn request_bulk(&mut self, kind: BulkKind) {
-        let mut geometry = self.selected_shapes.clone();
-        if let Some(image) = self.selected_image
-            && !geometry.contains(&image)
-        {
-            geometry.push(image);
-        }
+        let geometry = self.picked_geometry();
         if geometry.is_empty() {
             self.status = "select geometry first".to_string();
             return;
@@ -226,12 +251,7 @@ impl StencilApp {
             });
         self.assign_dialog = open;
         if let Some(id) = chosen {
-            let mut ids = self.selected_shapes.clone();
-            if let Some(image) = self.selected_image
-                && !ids.contains(&image)
-            {
-                ids.push(image);
-            }
+            let ids = self.picked_geometry();
             self.run_command(Command::Document(DocumentCommand::OperationAddMembers {
                 id,
                 ids,

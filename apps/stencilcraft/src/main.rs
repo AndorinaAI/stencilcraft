@@ -5670,7 +5670,7 @@ impl StencilApp {
                 self.pending_view_command = Some(CanvasViewCommand::ZoomPercent(100))
             }
             TopMenuAction::ZoomSelection => {
-                if self.selected_shapes.is_empty() {
+                if self.picked_geometry().is_empty() {
                     self.status = "zoom to selection: select shapes first".to_string();
                 } else {
                     self.pending_view_command = Some(CanvasViewCommand::Selection);
@@ -7456,10 +7456,7 @@ impl StencilApp {
             self.view_initialized = true;
         }
         if let Some(command) = view_command {
-            let selection = stencilcraft_ui_egui::selected_world_bounds(
-                &self.engine.doc,
-                &self.selected_shapes,
-            );
+            let selection = self.picked_bounds();
             apply_canvas_view_command(
                 &mut self.view,
                 command,

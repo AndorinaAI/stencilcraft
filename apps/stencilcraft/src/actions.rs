@@ -41,6 +41,13 @@ fn retarget(step: &Value, selection: &[u64]) -> Value {
     step
 }
 
+/// Whether a recorded step acts on a placed image (`image.*` commands), whose id is fixed.
+fn targets_an_image(step: &Value) -> bool {
+    step.get("command")
+        .and_then(Value::as_str)
+        .is_some_and(|name| name.starts_with("image."))
+}
+
 impl StencilApp {
     pub fn start_recording(&mut self) {
         self.engine.recorder = Some(Vec::new());
@@ -72,6 +79,16 @@ impl StencilApp {
         let Some(action) = self.prefs.actions.get(index).cloned() else {
             return;
         };
+        // A step on a placed image names that image; it cannot follow another selection. Refuse
+        // before anything runs, so a half-played action never leaves earlier steps applied.
+        if let Some(n) = action.steps.iter().position(targets_an_image) {
+            self.status = format!(
+                "{}: step {} edits a placed image and cannot be replayed on another selection",
+                action.name,
+                n + 1
+            );
+            return;
+        }
         let mut selection = self.selected_shapes.clone();
         for (n, step) in action.steps.iter().enumerate() {
             let step = retarget(step, &selection);
@@ -207,5 +224,31 @@ mod tests {
             app.status
         );
         assert!(app.status.starts_with("played"), "{}", app.status);
+    }
+
+    #[test]
+    fn an_action_with_an_image_step_is_refused_before_anything_runs() {
+        let mut app = StencilApp::new(None);
+        app.run_command(Command::ShapeAddRect {
+            x: 0.0,
+            y: 0.0,
+            width: 20.0,
+            height: 20.0,
+        });
+        let Some(id) = app.engine.doc.shapes().map(|s| s.id).next() else {
+            panic!("a shape");
+        };
+        app.prefs.actions.push(SavedAction {
+            name: "Mixed".into(),
+            steps: vec![
+                json!({"command": "shape.remove", "params": {"id": id}}),
+                json!({"command": "image.remove", "params": {"id": 99}}),
+            ],
+        });
+        app.set_selection([id]);
+        let before = app.engine.doc.shapes().count();
+        app.play_action(0);
+        assert_eq!(app.engine.doc.shapes().count(), before, "nothing ran");
+        assert!(app.status.contains("placed image"), "{}", app.status);
     }
 }

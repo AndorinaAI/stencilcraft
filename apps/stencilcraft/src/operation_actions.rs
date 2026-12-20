@@ -176,12 +176,7 @@ impl StencilApp {
             self.status = "select an operation to add the geometry to".to_string();
             return;
         };
-        let mut ids = self.selected_shapes.clone();
-        if let Some(image) = self.selected_image
-            && !ids.contains(&image)
-        {
-            ids.push(image);
-        }
+        let ids = self.picked_geometry();
         self.add_shapes_to_operation(id, &ids);
     }
 
@@ -458,6 +453,40 @@ mod tests {
             "status names an image: {}",
             app.status
         );
+    }
+
+    #[test]
+    fn every_picked_image_counts_as_geometry_and_in_the_bounds() {
+        let mut app = StencilApp::new(None);
+        let mut place = |x_mm: f64| {
+            let image = stencilcraft_doc::RasterImage {
+                id: 0,
+                name: "photo".to_string(),
+                x_mm,
+                y_mm: 0.0,
+                width_mm: 10.0,
+                height_mm: 10.0,
+                rotation_deg: 0.0,
+                width_px: 1,
+                height_px: 1,
+                png_base64: "x".into(),
+                original_png_base64: None,
+            };
+            match app.engine.run(Command::ImagePlace { image }) {
+                Ok(stencilcraft_engine::Effect::ImageAdded { id }) => Some(id),
+                _ => None,
+            }
+        };
+        let (Some(near), Some(far)) = (place(0.0), place(100.0)) else {
+            panic!("images placed");
+        };
+        app.selected_images = vec![near, far];
+        app.selected_image = Some(far);
+        let geometry = app.picked_geometry();
+        assert!(geometry.contains(&near) && geometry.contains(&far));
+        assert_eq!(geometry.len(), 2, "no id twice");
+        let bounds = app.picked_bounds().expect("bounds of two images");
+        assert!(bounds.width() > 100.0, "the box spans both images");
     }
 
     #[test]
