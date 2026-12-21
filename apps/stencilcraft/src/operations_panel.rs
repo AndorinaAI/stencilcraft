@@ -372,6 +372,16 @@ impl StencilApp {
     /// the selected operation wins, and the arrange shortcut leaves the keys unconsumed
     /// then (`arrange_owns_bracket_keys`).
     fn move_selected_operation(&mut self, ui: &egui::Ui) {
+        if self.modal_open()
+            || crate::framework::editing_text(ui.ctx())
+            || craft_ui::runtime::overlay::any_open(
+                ui.ctx(),
+                craft_ui::runtime::overlay::OpenFilter::Modal,
+            )
+            || !craft_ui::runtime::overlay::open_popups(ui.ctx()).is_empty()
+        {
+            return;
+        }
         if let Some(OpKey::Op(id)) = self.op_selection.lead {
             let up = crate::framework::take_shortcut(
                 ui.ctx(),
@@ -568,7 +578,13 @@ impl StencilApp {
             self.operation_context_menu(ui, index, &out.response, list.hits);
         }
         // F2 renames the selected operation, as the Rename menu item does.
-        let f2 = !craft_ui::runtime::focus::has_any(ui.ctx())
+        let f2 = !self.modal_open()
+            && !crate::framework::editing_text(ui.ctx())
+            && !craft_ui::runtime::overlay::any_open(
+                ui.ctx(),
+                craft_ui::runtime::overlay::OpenFilter::Modal,
+            )
+            && craft_ui::runtime::overlay::open_popups(ui.ctx()).is_empty()
             && crate::framework::take_shortcut(
                 ui.ctx(),
                 craft_keymap::Mods::NONE,

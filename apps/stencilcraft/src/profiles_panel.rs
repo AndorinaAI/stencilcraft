@@ -639,7 +639,7 @@ pub fn import_profile_list(
             outcome.over_limit += 1;
             continue;
         }
-        if profile.id == 0 || ids.is_taken(profile.id) {
+        if profile.id == 0 || profile.id > operations::MAX_PROFILE_ID || ids.is_taken(profile.id) {
             let Some(id) = ids.allocate() else {
                 outcome.skipped += 1;
                 continue;

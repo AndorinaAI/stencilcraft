@@ -240,6 +240,24 @@ pub fn make_export_counts(doc: &stencilcraft_doc::Document) -> (usize, usize) {
     (included, total)
 }
 
+/// Count placed images assigned to visible non-guide Raster operations (which G-code burns).
+pub fn make_export_raster_image_count(doc: &stencilcraft_doc::Document) -> usize {
+    let assigned: std::collections::BTreeSet<_> = doc
+        .operations
+        .iter()
+        .filter(|op| {
+            !op.kind.is_guide()
+                && op.visible
+                && op.effective_strategy() == stencilcraft_doc::Strategy::Raster
+        })
+        .flat_map(|op| op.members.iter().copied())
+        .collect();
+    doc.images
+        .iter()
+        .filter(|img| assigned.contains(&img.id))
+        .count()
+}
+
 impl StencilApp {
     #[cfg(target_arch = "wasm32")]
     fn export_make_vector(&mut self, _extension: &str) {
@@ -249,13 +267,16 @@ impl StencilApp {
     #[cfg(not(target_arch = "wasm32"))]
     fn export_make_vector(&mut self, extension: &str) {
         let label = extension.to_ascii_uppercase();
-        if let Some(path) = rfd::FileDialog::new()
-            .add_filter(&label, &[extension])
-            .set_file_name(format!("export.{extension}"))
-            .save_file()
-        {
+        let suggested = format!("export.{extension}");
+        if let Some(path) = self.picker.save(&[(&label, &[extension])], &suggested) {
             let filtered = make_export_document(&self.engine.doc);
-            match stencilcraft_import::write_document(&filtered, extension, 300.0) {
+            let export_res = stencilcraft_kerf::apply_for_export(&filtered, &Default::default())
+                .map_err(|e| e.to_string())
+                .and_then(|working| {
+                    stencilcraft_import::write_document(&working, extension, 300.0)
+                        .map_err(|e| e.to_string())
+                });
+            match export_res {
                 Ok(bytes) => {
                     if let Err(e) = std::fs::write(&path, bytes) {
                         self.status = format!("export failed: {e}");
@@ -301,34 +322,34 @@ impl StencilApp {
             let _ = Text::new(width_label.clone())
                 .role(TypeRole::Label)
                 .show(ui);
-            let edit_w = NumberField::new(width_label, Bind::given(Some(width)))
+            let (shown_w, range_w, unit_w, per_w) =
+                crate::panels::in_display(width, 1.0..=100000.0, "{n} mm");
+            let edit_w = NumberField::new(width_label, Bind::given(Some(shown_w)))
                 .id_salt("send-matless-width")
-                .range(1.0..=100000.0)
-                .max_decimals(1)
-                .unit("mm")
+                .range(range_w)
+                .max_decimals(2)
+                .unit(crate::panels::unit_text(unit_w))
                 .show(ui);
             let mut changed_w = false;
-            if let Some(Some(v)) = edit_w.events.value().copied()
-                && v.is_finite()
-            {
-                width = v.clamp(1.0, 100000.0);
+            if let Some(v) = crate::committed_number(&edit_w.events) {
+                width = (v / per_w).clamp(1.0, 100000.0);
                 changed_w = true;
             }
             let length_label = i18n::t("Length");
             let _ = Text::new(length_label.clone())
                 .role(TypeRole::Label)
                 .show(ui);
-            let edit_h = NumberField::new(length_label, Bind::given(Some(height)))
+            let (shown_h, range_h, unit_h, per_h) =
+                crate::panels::in_display(height, 1.0..=100000.0, "{n} mm");
+            let edit_h = NumberField::new(length_label, Bind::given(Some(shown_h)))
                 .id_salt("send-matless-height")
-                .range(1.0..=100000.0)
-                .max_decimals(1)
-                .unit("mm")
+                .range(range_h)
+                .max_decimals(2)
+                .unit(crate::panels::unit_text(unit_h))
                 .show(ui);
             let mut changed_h = false;
-            if let Some(Some(v)) = edit_h.events.value().copied()
-                && v.is_finite()
-            {
-                height = v.clamp(1.0, 100000.0);
+            if let Some(v) = crate::committed_number(&edit_h.events) {
+                height = (v / per_h).clamp(1.0, 100000.0);
                 changed_h = true;
             }
             if changed_w || changed_h {
@@ -353,6 +374,7 @@ impl StencilApp {
         self.preparation_surface_ui(ui);
         self.stock_size_ui(ui);
         let (included, total) = make_export_counts(&self.engine.doc);
+        let raster_images = make_export_raster_image_count(&self.engine.doc);
         let _ = Text::new(i18n::fill(
             "Export includes {included} of {total} visible paths.",
             &[
@@ -368,11 +390,19 @@ impl StencilApp {
             .show(ui);
         }
         if !self.engine.doc.images.is_empty() {
-            let _ = Text::new(i18n::t("These exports include vector paths only.")).show(ui);
+            if gcode && raster_images > 0 {
+                let _ = Text::new(i18n::fill(
+                    "Export includes {count} raster image(s).",
+                    &[("count", &raster_images.to_string())],
+                ))
+                .show(ui);
+            } else if !gcode {
+                let _ = Text::new(i18n::t("These exports include vector paths only.")).show(ui);
+            }
         }
         if gcode {
             if Button::new(i18n::t("Export G-code…"))
-                .enabled(included > 0)
+                .enabled(included > 0 || raster_images > 0)
                 .id_salt(("make-export", "Export G-code…"))
                 .show(ui)
                 .clicked()

@@ -79,12 +79,19 @@ impl FileStores {
 
 impl StencilApp {
     /// Snapshot the document when it has unsaved changes and the last snapshot is old enough.
+    /// When the document returns to its saved state (e.g. via Undo), discard any stale snapshot.
     pub fn autosave_tick(&mut self) {
+        if self.engine.doc == self.saved_document {
+            if self.stores.last_snapshot.take().is_some() {
+                self.discard_own_snapshot();
+            }
+            return;
+        }
         let due = self
             .stores
             .last_snapshot
             .is_none_or(|t| t.elapsed().as_secs() >= AUTOSAVE_SECS);
-        if !due || self.engine.doc == self.saved_document {
+        if !due {
             return;
         }
         self.stores.last_snapshot = Some(std::time::Instant::now());
@@ -104,30 +111,38 @@ impl StencilApp {
     }
 
     /// Open `doc` as the current document. A recovered or library design is unsaved until
-    /// saved to a file.
-    fn load_design(&mut self, doc: stencilcraft_doc::Document, what: &str) {
+    /// saved to a file. Returns `false` when the tab limit prevented opening it.
+    fn load_design(&mut self, doc: stencilcraft_doc::Document, what: &str) -> bool {
         if !self.tab_for_new_document() {
-            return;
+            return false;
         }
+        self.end_live_drafts();
         self.engine = stencilcraft_engine::Engine::new(doc);
         self.saved_document = stencilcraft_doc::Document::default();
         self.set_selection([]);
+        self.selected_image = None;
         self.reset_geo_state();
         self.open_path = None;
         self.view_initialized = false;
         self.last_board = None;
         self.kerf_preview_cache = None;
+        self.gcode_preview_cache = Default::default();
         self.status = format!("opened {what}");
+        true
     }
 
     pub fn open_recovered(&mut self, id: &str) {
         let restored = self.stores.recovery.as_ref().map(|r| r.restore(id));
         match restored {
             Some(Ok(doc)) => {
-                self.load_design(doc, "the recovered design (save it to keep it)");
+                if !self.load_design(doc, "the recovered design (save it to keep it)") {
+                    return;
+                }
                 if let Some(r) = &self.stores.recovery {
+                    let _ = r.snapshot(&self.recovery_key(self.tabs.active), &self.engine.doc);
                     let _ = r.discard(id);
                 }
+                self.stores.last_snapshot = Some(std::time::Instant::now());
                 self.stores.recovered.retain(|e| e.id != id);
             }
             Some(Err(e)) => self.status = format!("recovery: {e}"),
@@ -159,7 +174,9 @@ impl StencilApp {
     pub fn open_library_item(&mut self, rel: &str) {
         let opened = self.stores.library.as_ref().map(|l| l.open(rel));
         match opened {
-            Some(Ok(doc)) => self.load_design(doc, rel),
+            Some(Ok(doc)) => {
+                let _ = self.load_design(doc, rel);
+            }
             Some(Err(e)) => self.status = e.to_string(),
             None => {}
         }

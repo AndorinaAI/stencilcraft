@@ -97,7 +97,18 @@ impl Picker {
                 for (name, extensions) in filters {
                     dialog = dialog.add_filter(*name, extensions);
                 }
-                dialog.set_file_name(suggested).save_file()
+                let suggested_path = std::path::Path::new(suggested);
+                if let Some(parent) = suggested_path
+                    .parent()
+                    .filter(|parent| !parent.as_os_str().is_empty())
+                {
+                    dialog = dialog.set_directory(parent);
+                }
+                let file_name = suggested_path
+                    .file_name()
+                    .and_then(std::ffi::OsStr::to_str)
+                    .unwrap_or(suggested);
+                dialog.set_file_name(file_name).save_file()
             }
         }
     }

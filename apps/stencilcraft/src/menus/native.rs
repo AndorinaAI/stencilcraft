@@ -105,7 +105,7 @@ fn layout(bar: &MenuBar) -> Layout {
     } else {
         "StencilCraft"
     };
-    mac_layout(bar, &LayoutOptions::new(name))
+    mac_layout(bar, &LayoutOptions::new(name).label(&crate::i18n::t))
 }
 
 // Edit commands invoked via a native click must stay with the focused editor, just as key
@@ -211,14 +211,16 @@ fn nodes(
             // Include the current target for dynamic rows so a queued click cannot select a new
             // file/layer just because the slot was reused. The debug string is an internal enum tag,
             // not parsed, exposed as a shortcut command, or used as a persistence format.
-            let target =
-                match action {
-                    A::OpenRecent(index) => app.recent_files.get(index).cloned(),
-                    A::SendToLayer(index) => app.engine.doc.layers.get(index).map(|layer| {
-                        format!("{}:{:?}:{}", app.tabs.active, layer.members, layer.name)
-                    }),
-                    _ => None,
-                };
+            let target = match action {
+                A::OpenRecent(index) => app.recent_files.get(index).cloned(),
+                A::SendToLayer(index) => app
+                    .engine
+                    .doc
+                    .layers
+                    .get(index)
+                    .map(|layer| format!("{}:{index}:{}", app.tabs.active, layer.name)),
+                _ => None,
+            };
             let command = CommandRef::with_params(
                 "stencil.menu",
                 json!({"action": format!("{action:?}"), "target": target}),
@@ -227,7 +229,9 @@ fn nodes(
                 actions.push((command.clone(), action));
             }
             let mut item = Item::new(command, label(row)).enabled(enabled);
-            if let Some(shortcut) = row.shortcut {
+            if let Some(shortcut) = row.shortcut
+                && action != A::ShowPanel(P::Preferences)
+            {
                 item = item.shortcut(shortcut);
             }
             item = match row.mark {

@@ -1940,3 +1940,121 @@ fn cmd_z_and_cmd_shift_z_work_after_clicking_history_panel_row() {
     assert_eq!(h.state().engine.undo_labels().len(), 1);
     assert_eq!(h.state().engine.redo_labels().len(), 1);
 }
+
+#[test]
+fn clipboard_events_and_shortcuts_work_on_canvas_and_with_floating_panel() {
+    use craft_keymap::{Key, Mods};
+    let mut h = boot_app();
+    h.state_mut().run_command(Command::ShapeAddRect {
+        x: 10.0,
+        y: 10.0,
+        width: 30.0,
+        height: 20.0,
+    });
+    h.state_mut().select_latest_shape();
+    h.run_steps(6);
+    assert_eq!(h.state().engine.doc.shape_count(), 1);
+
+    // Copy & Paste via desktop clipboard events (the path winit/eframe sends).
+    h.event(egui::Event::Copy);
+    h.run_steps(4);
+    h.event(egui::Event::Paste(String::new()));
+    h.run_steps(4);
+    assert_eq!(
+        h.state().engine.doc.shape_count(),
+        2,
+        "Copy + Paste via egui clipboard events must duplicate shape"
+    );
+
+    // Cut removes the selected shape; Paste restores it.
+    h.event(egui::Event::Cut);
+    h.run_steps(4);
+    assert_eq!(h.state().engine.doc.shape_count(), 1);
+    h.event(egui::Event::Paste(String::new()));
+    h.run_steps(4);
+    assert_eq!(h.state().engine.doc.shape_count(), 2);
+
+    // Floating a dock panel must NOT kill Delete, tool shortcuts, or zoom shortcuts.
+    h.state_mut()
+        .handle_menu_action(crate::TopMenuAction::ShowPanel(
+            crate::WorkspacePanel::History,
+        ));
+    h.run_steps(6);
+    let mut workspace = std::sync::Arc::clone(&h.state().workspace);
+    let result = std::sync::Arc::make_mut(&mut workspace).apply(
+        craft_behavior::dock::Action::float(
+            crate::WorkspacePanel::History,
+            egui::Rect::from_min_size(egui::pos2(420.0, 140.0), egui::vec2(280.0, 320.0)),
+        ),
+        false,
+        crate::panel_permissions,
+    );
+    assert!(result.is_ok(), "float History panel: {result:?}");
+    h.state_mut().workspace = workspace;
+    h.run_steps(6);
+
+    press_chord(&mut h, Mods::NONE, Key::I);
+    assert_eq!(h.state().active_tool, crate::ActiveTool::TraceImage);
+    press_chord(&mut h, Mods::NONE, Key::Delete);
+    assert_eq!(
+        h.state().engine.doc.shape_count(),
+        1,
+        "Delete must still remove selected shape while a panel is floating"
+    );
+
+    // Advertised Zoom & New shortcuts dispatch on canvas.
+    let zoom_before = h.state().view.zoom;
+    press_chord(&mut h, Mods::CMD, Key::Plus);
+    h.run_steps(4);
+    assert!(
+        h.state().view.zoom > zoom_before,
+        "Cmd++ must zoom in ({} -> {})",
+        zoom_before,
+        h.state().view.zoom
+    );
+
+    // Home screen blocks canvas-mutating shortcuts (Delete/Select All).
+    h.state_mut().home.shown = true;
+    h.run_steps(4);
+    press_chord(&mut h, Mods::CMD, Key::A);
+    press_chord(&mut h, Mods::NONE, Key::Delete);
+    assert_eq!(
+        h.state().engine.doc.shape_count(),
+        1,
+        "canvas shortcuts must not mutate hidden doc behind Home screen"
+    );
+}
+
+#[test]
+fn locked_operation_reports_locked_state_in_row_source() {
+    use craft_behavior::ItemSource as _;
+    let mut h = boot_app();
+    h.state_mut().run_command(Command::ShapeAddRect {
+        x: 10.0,
+        y: 10.0,
+        width: 20.0,
+        height: 20.0,
+    });
+    let op_id = h.state().engine.doc.operations[0].id;
+    h.state_mut().run_command(Command::Document(
+        stencilcraft_engine::document::DocumentCommand::OperationSetLocked {
+            id: op_id,
+            locked: true,
+        },
+    ));
+    let rows = vec![crate::rows::OpRowInfo {
+        key: crate::rows::OpKey::Op(op_id),
+        depth: 0,
+        has_children: true,
+        open: false,
+        linked: false,
+    }];
+    let source = crate::rows::OpSource {
+        rows: &rows,
+        doc: &h.state().engine.doc,
+    };
+    assert!(
+        source.toggled(0, &crate::rows::LOCK_COLUMN),
+        "locked operation must report toggled=true so the UI toggle can unlock it"
+    );
+}

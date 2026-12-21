@@ -704,13 +704,18 @@ pub fn next_profile_id(profiles: &[Profile]) -> Option<u64> {
 pub struct IdPool {
     used: std::collections::HashSet<u64>,
     next: u64,
+    fallback: u64,
 }
 
 impl IdPool {
     pub fn new(profiles: &[Profile]) -> Self {
         let used: std::collections::HashSet<u64> = profiles.iter().map(|p| p.id).collect();
         let next = used.iter().copied().max().unwrap_or(0).saturating_add(1);
-        Self { used, next }
+        Self {
+            used,
+            next,
+            fallback: 1,
+        }
     }
 
     /// Whether `id` is already in the library or was handed out.
@@ -733,7 +738,14 @@ impl IdPool {
                 return Some(id);
             }
         }
-        (1..=MAX_PROFILE_ID).find(|id| self.used.insert(*id))
+        while self.fallback <= MAX_PROFILE_ID {
+            let id = self.fallback;
+            self.fallback += 1;
+            if self.used.insert(id) {
+                return Some(id);
+            }
+        }
+        None
     }
 }
 

@@ -208,7 +208,8 @@ pub fn images_under(doc: &stencilcraft_doc::Document, [x, y, w, h]: [f64; 4]) ->
     doc.images
         .iter()
         .filter(|i| {
-            i.x_mm < x + w && x < i.x_mm + i.width_mm && i.y_mm < y + h && y < i.y_mm + i.height_mm
+            let b = i.bounds();
+            b.x0 < x + w && x < b.x1 && b.y0 < y + h && y < b.y1
         })
         .map(|i| i.id)
         .collect()
@@ -224,7 +225,7 @@ pub struct PreviewPiece {
 /// What the preview was built from, so it is rebuilt only when that changes.
 #[derive(Clone, Debug, PartialEq)]
 struct PreviewKey {
-    images: Vec<(u64, usize, [f64; 4])>,
+    images: Vec<(u64, usize, [f64; 5])>,
     area: [f64; 4],
     options: TraceOptions,
     outline: bool,
@@ -254,7 +255,7 @@ fn preview_key(
                 (
                     i.id,
                     std::sync::Arc::as_ptr(&i.png_base64).cast::<u8>() as usize,
-                    [i.x_mm, i.y_mm, i.width_mm, i.height_mm],
+                    [i.x_mm, i.y_mm, i.width_mm, i.height_mm, i.rotation_deg],
                 )
             })
             .collect(),
@@ -282,16 +283,16 @@ fn build_piece(
         image.height_mm / f64::from(image.height_px.max(1)),
     );
     let (fx, fy) = (f64::from(ox), f64::from(oy));
-    let x0 = image.x_mm + fx * sx;
-    let y0 = image.y_mm + fy * sy;
+    // `image.to_world` maps image-local millimetres (origin at the image's top-left corner)
+    // into document space, applying rotation and translating by `(x_mm, y_mm)`.
+    let local_x0 = fx * sx;
+    let local_y0 = fy * sy;
     let (cw, ch) = crop.dimensions();
-    // The crop's rectangle in the image's own millimetres, placed in the document (a turned
-    // image puts the preview where the pixels will burn).
-    let corners =
-        area_corners([x0, y0, f64::from(cw) * sx, f64::from(ch) * sy]).map(|p| image.to_world(p));
+    let corners = area_corners([local_x0, local_y0, f64::from(cw) * sx, f64::from(ch) * sy])
+        .map(|p| image.to_world(p));
     if outline {
         let traced = stencilcraft_raster::trace(&crop, options).map_err(|e| e.to_string())?;
-        let map = |p: Point| image.to_world(Point::new(x0 + p.x * sx, y0 + p.y * sy));
+        let map = |p: Point| image.to_world(Point::new(local_x0 + p.x * sx, local_y0 + p.y * sy));
         let outlines = traced
             .contours
             .iter()
@@ -816,12 +817,19 @@ impl StencilApp {
         if select_area {
             self.panels.trace.picking = true;
             self.panels.trace.area = None;
+            self.panels.trace.palette.clear();
+            self.trace_area_drag = None;
+            self.trace_area_grab = None;
+            self.trace_preview = None;
             self.active_tool = crate::ActiveTool::Select;
         }
         if clear_area {
             self.panels.trace.picking = false;
             self.panels.trace.area = None;
+            self.panels.trace.palette.clear();
             self.trace_area_drag = None;
+            self.trace_area_grab = None;
+            self.trace_preview = None;
         }
         if let Some(mode) = action {
             self.trace_area(mode);
@@ -947,5 +955,43 @@ mod tests {
         );
         assert!(area_between(Point::new(0.0, 0.0), Point::new(0.1, 9.0)).is_none());
         assert!(area_between(Point::new(f64::NAN, 0.0), Point::new(3.0, 3.0)).is_none());
+    }
+
+    #[test]
+    fn build_piece_places_translated_image_preview_without_double_offset() {
+        use craft_raster_codecs::common::{Pixel, Pixels};
+        use stencilcraft_geom::Shape as _;
+        let ctx = egui::Context::default();
+        let pixels = Pixels::from_fn(20, 20, |x, y| {
+            if (4..16).contains(&x) && (4..16).contains(&y) {
+                Pixel([0, 0, 0, 255])
+            } else {
+                Pixel([255, 255, 255, 255])
+            }
+        });
+        let mut image = stencilcraft_raster::place(&pixels, "offset", 25.4).expect("placed");
+        image.x_mm = 40.0;
+        image.y_mm = 30.0;
+        let area = [40.0, 30.0, 20.0, 20.0];
+        let piece = build_piece(
+            &ctx,
+            &image,
+            area,
+            &TraceOptions::default(),
+            true,
+            egui::Color32::YELLOW,
+        )
+        .expect("piece")
+        .expect("overlap");
+        assert!(
+            (piece.corners[0].x - 40.0).abs() < 0.5 && (piece.corners[0].y - 30.0).abs() < 0.5,
+            "preview corners must start at image origin, not double-offset: {:?}",
+            piece.corners
+        );
+        let bounds = piece.outlines[0].bounding_box();
+        assert!(
+            bounds.x0 >= 40.0 && bounds.x1 <= 60.0 && bounds.y0 >= 30.0 && bounds.y1 <= 50.0,
+            "preview outlines must lie inside image bounds: {bounds:?}"
+        );
     }
 }

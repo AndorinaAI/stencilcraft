@@ -126,6 +126,41 @@ fn line_start(text: &str, at: usize) -> usize {
         .map_or(0, |i| i + 1)
 }
 
+/// The caret position one line above `at`, preserving the character column when possible.
+fn line_up(text: &str, at: usize) -> usize {
+    let start = line_start(text, at);
+    if start == 0 {
+        return 0;
+    }
+    let col = text.get(start..at).map_or(0, |s| s.chars().count());
+    let prev_end = start.saturating_sub(1);
+    let prev_start = line_start(text, prev_end);
+    advance_chars(text, prev_start, prev_end, col)
+}
+
+/// The caret position one line below `at`, preserving the character column when possible.
+fn line_down(text: &str, at: usize) -> usize {
+    let start = line_start(text, at);
+    let end = line_end(text, at);
+    if end >= text.len() {
+        return text.len();
+    }
+    let col = text.get(start..at).map_or(0, |s| s.chars().count());
+    let next_start = end.saturating_add(1).min(text.len());
+    let next_end = line_end(text, next_start);
+    advance_chars(text, next_start, next_end, col)
+}
+
+fn advance_chars(text: &str, from: usize, to: usize, count: usize) -> usize {
+    let Some(slice) = text.get(from..to) else {
+        return from;
+    };
+    slice
+        .char_indices()
+        .nth(count)
+        .map_or(to, |(offset, _)| from.saturating_add(offset))
+}
+
 /// The end of the line holding `at` (before its newline).
 fn line_end(text: &str, at: usize) -> usize {
     text.get(at..)
@@ -424,6 +459,35 @@ impl StencilApp {
         self.set_session_text(text, from);
     }
 
+    /// Paste plain text into the active canvas text session.
+    pub(crate) fn text_paste(&mut self, text: &str) {
+        self.text_insert(&pasted(text));
+    }
+
+    pub(crate) fn move_text_caret_left(&mut self) {
+        self.move_caret(prev_boundary);
+    }
+
+    pub(crate) fn move_text_caret_right(&mut self) {
+        self.move_caret(next_boundary);
+    }
+
+    pub(crate) fn move_text_caret_up(&mut self) {
+        self.move_caret(line_up);
+    }
+
+    pub(crate) fn move_text_caret_down(&mut self) {
+        self.move_caret(line_down);
+    }
+
+    pub(crate) fn move_text_caret_home(&mut self) {
+        self.move_caret(line_start);
+    }
+
+    pub(crate) fn move_text_caret_end(&mut self) {
+        self.move_caret(line_end);
+    }
+
     fn move_caret(&mut self, to: impl FnOnce(&str, usize) -> usize) {
         let text = self.session_text();
         if let Some(session) = self.text_session.as_mut() {
@@ -433,8 +497,18 @@ impl StencilApp {
     }
 
     /// Undo or redo while typing: the caret stays in the text; undoing its first letter ends
-    /// the shape but keeps typing at the same place.
+    /// the shape but keeps typing at the same place, and redoing re-attaches to the restored shape.
     pub(crate) fn text_session_history(&mut self, redo: bool) {
+        let before_ids: Vec<u64> = if redo
+            && self
+                .text_session
+                .as_ref()
+                .is_some_and(|session| session.id.is_none())
+        {
+            self.engine.doc.shapes().map(|shape| shape.id).collect()
+        } else {
+            Vec::new()
+        };
         let done = if redo {
             self.engine.redo()
         } else {
@@ -442,6 +516,31 @@ impl StencilApp {
         };
         if !done {
             return;
+        }
+        if redo && self.text_session.as_ref().is_some_and(|s| s.id.is_none()) {
+            let anchor = self.text_session.as_ref().map(|s| s.anchor);
+            let restored = self
+                .engine
+                .doc
+                .shapes()
+                .filter(|shape| shape.text.is_some() && !before_ids.contains(&shape.id))
+                .find(|shape| {
+                    anchor.is_none_or(|a| {
+                        shape.text.as_ref().is_some_and(|spec| {
+                            (spec.x - a.x).abs() < 1e-3 && (spec.y - a.y).abs() < 1e-3
+                        })
+                    })
+                })
+                .or_else(|| {
+                    self.engine
+                        .doc
+                        .shapes()
+                        .find(|shape| shape.text.is_some() && !before_ids.contains(&shape.id))
+                })
+                .map(|shape| shape.id);
+            if let (Some(id), Some(s)) = (restored, self.text_session.as_mut()) {
+                s.id = Some(id);
+            }
         }
         let gone = self
             .text_session
@@ -483,6 +582,8 @@ impl StencilApp {
                     Key::Delete => self.text_erase(true),
                     Key::Left => self.move_caret(prev_boundary),
                     Key::Right => self.move_caret(next_boundary),
+                    Key::Up => self.move_caret(line_up),
+                    Key::Down => self.move_caret(line_down),
                     Key::Home => self.move_caret(line_start),
                     Key::End => self.move_caret(line_end),
                     Key::Enter => self.text_insert("\n"),

@@ -1346,8 +1346,11 @@ pub fn mat_backdrop(mat: stencilcraft_machine::Mat) -> stencilcraft_ui_egui::Mat
 }
 
 /// Flatten every visible shape into machine paths (document mm coordinates:
-/// x right, y down), closing closed polylines.
+/// x right, y down), closing closed polylines. Applies kerf compensation when enabled.
 fn machine_paths(doc: &stencilcraft_doc::Document) -> Vec<Vec<(f64, f64)>> {
+    let working = stencilcraft_kerf::apply_for_export(doc, &Default::default())
+        .unwrap_or(std::borrow::Cow::Borrowed(doc));
+    let doc = working.as_ref();
     let mut paths = Vec::new();
     for layer in &doc.layers {
         if !layer.visible {
@@ -1450,7 +1453,9 @@ pub(crate) fn export_gcode_text(
     doc: &stencilcraft_doc::Document,
     settings: &stencilcraft_gcode::GcodeSettings,
 ) -> Result<stencilcraft_gcode::GcodeReport, stencilcraft_gcode::GcodeError> {
-    stencilcraft_gcode::export_report(doc, settings)
+    let working = stencilcraft_kerf::apply_for_export(doc, &Default::default())
+        .map_err(|e| stencilcraft_gcode::GcodeError::Invalid(e.to_string()))?;
+    stencilcraft_gcode::export_report(&working, settings)
 }
 
 /// The G-code settings the desktop exports and previews with: the CLI's defaults, since the
@@ -1941,6 +1946,10 @@ pub struct StencilApp {
     pub text_dialog: bool,
     /// File › Quit was chosen; the next frame closes the window.
     pub quit_requested: bool,
+    /// A Quit or window close was requested while at least one tab has unsaved changes.
+    pub pending_quit: bool,
+    /// The user explicitly confirmed discarding unsaved changes before quitting.
+    pub quit_confirmed: bool,
     /// File › New's dialog.
     pub new_doc: new_doc::NewDocState,
     saved_document: stencilcraft_doc::Document,
@@ -2282,19 +2291,114 @@ fn machine_index_of_media(id: u16) -> usize {
         .unwrap_or(0)
 }
 
+struct OpenedDocument {
+    doc: stencilcraft_doc::Document,
+    writable: bool,
+    source_kind: Option<&'static str>,
+}
+
+fn file_stem_title(path: &str) -> Option<String> {
+    std::path::Path::new(path)
+        .file_stem()
+        .and_then(std::ffi::OsStr::to_str)
+        .map(str::trim)
+        .filter(|stem| !stem.is_empty())
+        .map(str::to_string)
+}
+
+/// Loads any document format StencilCraft can open from disk: native `.stencilcraft` projects
+/// (writable), Silhouette Studio files, SVG/DXF/PDF/EPS/AI vector files, and raster images
+/// (opened as unsaved StencilCraft documents so Save never overwrites the original source file).
+fn load_document_from_path(
+    path: &str,
+    options: &stencilcraft_import::ImportOptions,
+) -> Result<OpenedDocument, String> {
+    match stencilcraft_studio::import_path(path) {
+        Ok(Some(imported)) => {
+            return Ok(OpenedDocument {
+                doc: imported.doc,
+                writable: false,
+                source_kind: Some("Silhouette Studio"),
+            });
+        }
+        Ok(None) => {}
+        Err(error) => return Err(error),
+    }
+    let ext = std::path::Path::new(path)
+        .extension()
+        .and_then(std::ffi::OsStr::to_str);
+    if ext.is_some_and(|e| e.eq_ignore_ascii_case(stencilcraft_doc::FORMAT_EXTENSION)) {
+        return stencilcraft_doc::load_from(path)
+            .map(|doc| OpenedDocument {
+                doc,
+                writable: true,
+                source_kind: None,
+            })
+            .map_err(|e| e.to_string());
+    }
+    match stencilcraft_import::import_file(path, options) {
+        Ok(doc) => {
+            let label = match ext.map(str::to_ascii_lowercase).as_deref() {
+                Some("svg" | "svgz") => "SVG",
+                Some("dxf") => "DXF",
+                Some("pdf") => "PDF",
+                Some("eps" | "ps" | "ai") => "Vector",
+                _ => "Imported",
+            };
+            Ok(OpenedDocument {
+                doc,
+                writable: false,
+                source_kind: Some(label),
+            })
+        }
+        Err(import_error) => {
+            let known_import = ext.is_some_and(|e| {
+                stencilcraft_import::FORMAT_CAPABILITIES.iter().any(|cap| {
+                    cap.extensions
+                        .iter()
+                        .any(|candidate| candidate.eq_ignore_ascii_case(e))
+                })
+            });
+            if known_import {
+                return Err(import_error.to_string());
+            }
+            stencilcraft_doc::load_from(path)
+                .map(|doc| OpenedDocument {
+                    doc,
+                    writable: true,
+                    source_kind: None,
+                })
+                .map_err(|_| import_error.to_string())
+        }
+    }
+}
+
 impl StencilApp {
     pub fn new(open_path: Option<&str>) -> Self {
         let mut engine = stencilcraft_engine::Engine::default();
         let mut status = String::from("ready");
-        let open_path = open_path.and_then(|path| match stencilcraft_doc::load_from(path) {
-            Ok(doc) => {
-                engine = stencilcraft_engine::Engine::new(doc);
-                status = format!("opened {path}");
-                Some(path.to_string())
-            }
-            Err(e) => {
-                status = format!("could not open: {e}");
-                None
+        let mut doc_title = String::from("Untitled");
+        let mut recent_open: Option<String> = None;
+        let open_path = open_path.and_then(|path| {
+            match load_document_from_path(path, &stencilcraft_import::ImportOptions::default()) {
+                Ok(opened) => {
+                    engine = stencilcraft_engine::Engine::new(opened.doc);
+                    if let Some(title) = file_stem_title(path) {
+                        doc_title = title;
+                    }
+                    recent_open = Some(path.to_string());
+                    status = match opened.source_kind {
+                        Some(kind) => {
+                            format!("opened {path} ({kind}); Save writes a StencilCraft file")
+                        }
+                        None => format!("opened {path}"),
+                    };
+                    opened.writable.then(|| path.to_string())
+                }
+                Err(e) => {
+                    status = format!("could not open: {e}");
+                    None
+                }
             }
         });
         let prefs = UserPrefs::default();
@@ -2337,7 +2441,7 @@ impl StencilApp {
             theme,
             view_initialized: false,
             last_board: None,
-            recent_files: open_path.iter().cloned().collect(),
+            recent_files: recent_open.into_iter().collect(),
             mat: stencilcraft_machine::Mat::CameoPro24x24,
             selected_shape: None,
             selected_shapes: Vec::new(),
@@ -2377,10 +2481,12 @@ impl StencilApp {
             profile_color_open: false,
             text_dialog: false,
             quit_requested: false,
+            pending_quit: false,
+            quit_confirmed: false,
             new_doc: new_doc::NewDocState::default(),
             saved_document,
             tabs: doc_tabs::DocTabs::default(),
-            doc_title: "Untitled".to_string(),
+            doc_title,
             text_family: String::new(),
             text_size: text_tool::DEFAULT_TEXT_SIZE_PT,
             text_fonts: Vec::new(),
@@ -2700,6 +2806,7 @@ impl StencilApp {
                     .choice
                     .preparation_surface
                     .clone_from(&self.prefs.preparation_surface);
+                self.new_doc.saved.clone_from(&self.prefs.saved_new);
             }
             if self.prefs.starter_mode {
                 self.workspace = starter_workspace();
@@ -2986,9 +3093,18 @@ impl StencilApp {
     }
 
     pub fn save_to(&mut self, path: String) {
+        if let Some(other) = self.tab_with_path(&path)
+            && other != self.tabs.active
+        {
+            self.status = "Choose a different file; this document is already open".to_owned();
+            return;
+        }
         match stencilcraft_doc::save_to(&self.engine.doc, &path) {
             Ok(()) => {
                 self.open_path = Some(path.clone());
+                if let Some(title) = file_stem_title(&path) {
+                    self.doc_title = title;
+                }
                 self.saved_document = self.engine.doc.clone();
                 self.discard_own_snapshot();
                 self.record_recent_file(path);
@@ -3029,25 +3145,19 @@ impl StencilApp {
             self.status = format!("{path} is open");
             return;
         }
-        // A Silhouette Studio document opens as a new, unsaved StencilCraft document, so Save
-        // never overwrites the Silhouette file.
-        let loaded = match stencilcraft_studio::import_path(path) {
-            Ok(Some(imported)) => Ok((imported.doc, false)),
-            Ok(None) => stencilcraft_doc::load_from(path)
-                .map(|doc| (doc, true))
-                .map_err(|e| e.to_string()),
-            Err(error) => Err(error),
-        };
-        match loaded {
-            Ok((doc, native)) => {
-                if !self.install_opened_document(doc, native.then_some(path)) {
+        let options = self.import_options_for(std::path::Path::new(path));
+        match load_document_from_path(path, &options) {
+            Ok(opened) => {
+                let writable = opened.writable.then_some(path);
+                if !self.install_opened_document(opened.doc, writable, Some(path)) {
                     return;
                 }
                 self.record_recent_file(path.to_string());
-                self.status = if native {
-                    format!("opened {path}")
-                } else {
-                    format!("opened {path} (Silhouette Studio); Save writes a StencilCraft file")
+                self.status = match opened.source_kind {
+                    Some(kind) => {
+                        format!("opened {path} ({kind}); Save writes a StencilCraft file")
+                    }
+                    None => format!("opened {path}"),
                 };
             }
             Err(error) => self.status = format!("open: {error}"),
@@ -3055,19 +3165,25 @@ impl StencilApp {
     }
 
     /// Install a decoded document in the editor. Only hosts that can overwrite the source
-    /// supply a path: a browser file picker, like an imported file, only gives us contents.
+    /// supply `writable_path`; imported formats and browser picks still pass `source_path`
+    /// so the tab title reflects the opened file name.
     fn install_opened_document(
         &mut self,
         doc: stencilcraft_doc::Document,
         writable_path: Option<&str>,
+        source_path: Option<&str>,
     ) -> bool {
         if !self.tab_for_new_document() {
             return false;
         }
+        self.end_live_drafts();
         self.engine = stencilcraft_engine::Engine::new(doc);
         #[cfg(target_arch = "wasm32")]
         self.invalidate_web_imports();
         self.saved_document = self.engine.doc.clone();
+        if let Some(title) = source_path.or(writable_path).and_then(file_stem_title) {
+            self.doc_title = title;
+        }
         self.set_selection([]);
         self.selected_image = None;
         self.reset_geo_state();
@@ -3083,6 +3199,18 @@ impl StencilApp {
         let unchanged_geometry = self.kerf_preview_cache.as_ref().is_some_and(|cache| {
             cache.kerf_width_mm == doc.kerf.width_mm
                 && cache.source.layers.len() == doc.layers.len()
+                && cache.source.operations.len() == doc.operations.len()
+                && cache
+                    .source
+                    .operations
+                    .iter()
+                    .zip(&doc.operations)
+                    .all(|(old, new)| {
+                        old.id == new.id
+                            && old.kind == new.kind
+                            && old.members == new.members
+                            && old.settings.kerf_mm == new.settings.kerf_mm
+                    })
                 && cache
                     .source
                     .layers
@@ -3113,10 +3241,21 @@ impl StencilApp {
             {
                 preview.board = doc.board.clone();
                 preview.kerf = doc.kerf.clone();
+                preview.grid = doc.grid.clone();
+                preview.images = doc.images.clone();
+                preview.operations = doc.operations.clone();
                 preview.next_shape_id = doc.next_shape_id;
                 for (preview_layer, source_layer) in preview.layers.iter_mut().zip(&doc.layers) {
                     preview_layer.name.clone_from(&source_layer.name);
                     preview_layer.visible = source_layer.visible;
+                    preview_layer.locked = source_layer.locked;
+                }
+                for shape in &mut preview.shapes {
+                    if let Some(src) = doc.get_shape(shape.id) {
+                        shape.hidden = src.hidden;
+                        shape.locked = src.locked;
+                        shape.production = src.production.clone();
+                    }
                 }
             }
             return false;
@@ -3254,6 +3393,30 @@ impl StencilApp {
         }
     }
 
+    /// Copy the selected shapes to both the in-app clipboard and the system clipboard as SVG.
+    fn copy_selection_to_clipboard(&mut self, ctx: &egui::Context) {
+        if self.selected_shapes.is_empty() {
+            return;
+        }
+        if let Some(svg) = self.selection_svg() {
+            use craft_ui::runtime::commands::{ClipItem, ClipboardHandle};
+            ClipboardHandle::of(ctx).put(&[ClipItem::Text(svg.into())]);
+        }
+        self.clipboard_copy();
+    }
+
+    /// Cut the selected shapes to both the in-app clipboard and the system clipboard as SVG.
+    fn cut_selection_to_clipboard(&mut self, ctx: &egui::Context) {
+        if self.selected_shapes.is_empty() {
+            return;
+        }
+        if let Some(svg) = self.selection_svg() {
+            use craft_ui::runtime::commands::{ClipItem, ClipboardHandle};
+            ClipboardHandle::of(ctx).put(&[ClipItem::Text(svg.into())]);
+        }
+        self.clipboard_cut();
+    }
+
     /// The desktop backend turns Cmd/Ctrl+X, C and V into clipboard events rather than key
     /// presses, and sends Paste only when the system clipboard holds text. Copy and Cut put the
     /// selection there as SVG (so it also pastes into other apps, and Paste always arrives);
@@ -3264,16 +3427,10 @@ impl StencilApp {
             return false;
         }
         let (cut, copy, paste) = framework::clipboard_commands(ctx);
-        if (cut || copy) && !self.selected_shapes.is_empty() {
-            if let Some(svg) = self.selection_svg() {
-                use craft_ui::runtime::commands::{ClipItem, ClipboardHandle};
-                ClipboardHandle::of(ctx).put(&[ClipItem::Text(svg.into())]);
-            }
-            if cut {
-                self.clipboard_cut();
-            } else {
-                self.clipboard_copy();
-            }
+        if cut {
+            self.cut_selection_to_clipboard(ctx);
+        } else if copy {
+            self.copy_selection_to_clipboard(ctx);
         }
         if paste {
             let mode = if craft_ui::runtime::pointer::mods(ctx).shift {
@@ -4203,12 +4360,18 @@ impl StencilApp {
     pub(crate) fn modal_open(&self) -> bool {
         self.new_doc.open
             || self.tabs.pending_close.is_some()
+            || self.pending_quit
             || self.spelling.is_some()
             || self.about_open
             || self.design_file_reference.is_some()
             || self.confirm_restore_defaults
             || self.import_error.is_some()
             || self.print_preview.is_some()
+            || self.pending_bulk.is_some()
+            || self.assign_dialog
+            || self.pending_profile_link.is_some()
+            || self.profile_edit.is_some()
+            || self.pending_profile_apply.is_some()
     }
 
     /// Whether Undo has an active draft step or document history entry to revert.
@@ -4216,11 +4379,45 @@ impl StencilApp {
         self.engine.can_undo() || self.pen_drawing() || self.click_draft.is_some()
     }
 
-    fn history_availability(&self) -> framework::HistoryAvailability {
-        let active = !self.send_mode && !self.modal_open();
-        framework::HistoryAvailability {
+    fn command_availability(&self) -> framework::CommandAvailability {
+        let active = !self.send_mode && !self.modal_open() && !self.home.shown;
+        let has_selection = !self.selected_shapes.is_empty();
+        framework::CommandAvailability {
             can_undo: active && self.can_undo_action(),
             can_redo: active && self.engine.can_redo(),
+            can_copy: active && has_selection,
+            can_cut: active && has_selection,
+            can_paste: active,
+        }
+    }
+
+    /// Apply a clipboard action fired by the runtime (`EditCommands::{Copy, Cut, Paste}`).
+    fn apply_fired_clipboard(&mut self, ctx: &egui::Context, action: framework::FiredAction) {
+        if self.send_mode || self.modal_open() || self.home.shown {
+            return;
+        }
+        match action {
+            framework::FiredAction::Copy if self.text_session.is_none() => {
+                self.copy_selection_to_clipboard(ctx);
+            }
+            framework::FiredAction::Cut if self.text_session.is_none() => {
+                self.cut_selection_to_clipboard(ctx);
+            }
+            framework::FiredAction::Paste { shift, text } => {
+                if self.text_session.is_some() {
+                    if let Some(text) = text {
+                        self.text_paste(&text);
+                    }
+                } else {
+                    let mode = if shift {
+                        stencilcraft_engine::document::PasteMode::InPlace
+                    } else {
+                        stencilcraft_engine::document::PasteMode::Offset
+                    };
+                    self.clipboard_paste(mode);
+                }
+            }
+            _ => {}
         }
     }
 
@@ -4258,22 +4455,75 @@ impl StencilApp {
         if self.modal_open() {
             return;
         }
-        // Let the top layer handle Escape and navigation before any canvas shortcut.
-        if craft_ui::runtime::overlay::any_open(ctx, craft_ui::runtime::overlay::OpenFilter::Keys) {
+        // Let modals, menus, popovers and flyouts handle Escape and keys before canvas shortcuts,
+        // while keeping floating dock panels from blocking the document's keyboard shortcuts.
+        if craft_ui::runtime::overlay::any_open(ctx, craft_ui::runtime::overlay::OpenFilter::Modal)
+            || !craft_ui::runtime::overlay::open_popups(ctx).is_empty()
+        {
             return;
         }
-        // Raw shortcut dispatch owns key-driven commands while no overlay or text field holds
-        // the keyboard; drain matching key-fired app commands so before_input does not replay
-        // them on the next frame.
-        if !crate::framework::editing_text(ctx) {
-            let _ = craft_ui::runtime::commands::take_key_fired(ctx);
+        // Drain key-fired runtime commands while no text field holds the keyboard so before_input
+        // does not replay them next frame, keeping clipboard and undo/redo commands that the
+        // runtime stripped from raw egui events (notably Copy/Cut/Paste on desktop backends).
+        let key_fired: Vec<framework::FiredAction> = if !crate::framework::editing_text(ctx) {
+            craft_ui::runtime::commands::take_key_fired(ctx)
+                .iter()
+                .filter_map(framework::decode_fired)
+                .collect()
+        } else {
+            Vec::new()
+        };
+        if self.home.shown {
+            if crate::framework::editing_text(ctx) {
+                return;
+            }
+            if take_shortcut(ctx, CMD_SHIFT, Key::N) {
+                self.handle_menu_action(TopMenuAction::NewFromTemplate);
+            } else if take_shortcut(ctx, Mods::CMD, Key::N) {
+                self.handle_menu_action(TopMenuAction::NewDoc);
+            } else if take_shortcut(ctx, Mods::CMD, Key::O) {
+                self.handle_menu_action(TopMenuAction::OpenDoc);
+            } else if take_shortcut(ctx, Mods::CMD, Key::K)
+                || take_shortcut(ctx, Mods::CMD, Key::Comma)
+            {
+                self.handle_menu_action(TopMenuAction::ShowPanel(WorkspacePanel::Preferences));
+            } else if take_shortcut(ctx, Mods::CMD, Key::Q) {
+                self.handle_menu_action(TopMenuAction::Quit);
+            } else if take_shortcut(ctx, Mods::NONE, Key::F1) {
+                self.handle_menu_action(TopMenuAction::HelpManual);
+            }
+            return;
+        }
+        let mut fired_clip = false;
+        let mut fired_undo = false;
+        let mut fired_redo = false;
+        for action in key_fired {
+            match action {
+                framework::FiredAction::Copy
+                | framework::FiredAction::Cut
+                | framework::FiredAction::Paste { .. } => {
+                    self.apply_fired_clipboard(ctx, action);
+                    fired_clip = true;
+                }
+                framework::FiredAction::Undo => fired_undo = true,
+                framework::FiredAction::Redo => fired_redo = true,
+                framework::FiredAction::Tool(_) => {}
+            }
+        }
+        if fired_clip {
+            // Drain any residual raw clipboard events/chords from the same pass so nothing runs twice.
+            let _ = framework::clipboard_commands(ctx);
+            let _ = take_shortcut(ctx, CMD_SHIFT, Key::V);
+            let _ = take_shortcut(ctx, Mods::CMD, Key::X);
+            let _ = take_shortcut(ctx, Mods::CMD, Key::C);
+            let _ = take_shortcut(ctx, Mods::CMD, Key::V);
         }
         // Typing on the canvas takes every plain key; Cmd shortcuts other than undo still work.
-        self.handle_text_session_keys(ctx);
+        let text_used = self.handle_text_session_keys(ctx);
         if self.handle_distort_keys(ctx)
             || self.handle_spelling_key(ctx)
             || self.handle_click_draft_keys(ctx)
-            || self.handle_clipboard_events(ctx)
+            || (!fired_clip && self.handle_clipboard_events(ctx))
         {
             return;
         }
@@ -4330,6 +4580,30 @@ impl StencilApp {
             take_shortcut(ctx, modifiers, key).then_some(action)
         }) {
             self.handle_edit_action(action);
+        } else if take_shortcut(ctx, CMD_SHIFT, Key::N) {
+            self.handle_menu_action(TopMenuAction::NewFromTemplate);
+        } else if take_shortcut(ctx, Mods::CMD, Key::N) {
+            self.handle_menu_action(TopMenuAction::NewDoc);
+        } else if take_shortcut(ctx, CMD_SHIFT, Key::O) {
+            self.handle_menu_action(TopMenuAction::ImportSvg);
+        } else if take_shortcut(ctx, Mods::CMD, Key::O) {
+            self.handle_menu_action(TopMenuAction::OpenDoc);
+        } else if take_shortcut(ctx, CMD_SHIFT, Key::S) {
+            self.handle_menu_action(TopMenuAction::SaveAsDoc);
+        } else if take_shortcut(ctx, Mods::CMD, Key::S) {
+            self.handle_menu_action(TopMenuAction::SaveDoc);
+        } else if take_shortcut(ctx, Mods::CMD, Key::Q) {
+            self.handle_menu_action(TopMenuAction::Quit);
+        } else if take_shortcut(ctx, CMD_ALT, Key::Num7) {
+            self.handle_menu_action(TopMenuAction::ClipRelease);
+        } else if take_shortcut(ctx, Mods::CMD, Key::Num7) {
+            self.handle_menu_action(TopMenuAction::ClipMake);
+        } else if take_shortcut(ctx, Mods::CMD, Key::Plus)
+            || take_shortcut(ctx, Mods::CMD, Key::Equals)
+        {
+            self.handle_menu_action(TopMenuAction::ZoomIn);
+        } else if take_shortcut(ctx, Mods::CMD, Key::Minus) {
+            self.handle_menu_action(TopMenuAction::ZoomOut);
         } else if take_shortcut(ctx, CMD_SHIFT, Key::A) {
             self.handle_menu_action(TopMenuAction::Deselect);
         } else if take_shortcut(ctx, CMD_SHIFT, Key::D) {
@@ -4346,7 +4620,7 @@ impl StencilApp {
         } else if take_shortcut(ctx, Mods::NONE, Key::C) {
             self.pending_view_command = Some(CanvasViewCommand::Center);
         } else if take_shortcut(ctx, Mods::CMD, Key::Num1) {
-            self.view.zoom = 1.0;
+            self.pending_view_command = Some(CanvasViewCommand::ZoomPercent(100));
         } else if take_shortcut(ctx, CMD_SHIFT, Key::G) {
             self.ungroup_selection();
         } else if take_shortcut(ctx, Mods::CMD, Key::G) {
@@ -4374,9 +4648,9 @@ impl StencilApp {
         } else if take_shortcut(ctx, CMD_SHIFT, Key::V) {
             self.clipboard_paste(stencilcraft_engine::document::PasteMode::InPlace);
         } else if take_shortcut(ctx, Mods::CMD, Key::X) {
-            self.clipboard_cut();
+            self.cut_selection_to_clipboard(ctx);
         } else if take_shortcut(ctx, Mods::CMD, Key::C) {
-            self.clipboard_copy();
+            self.copy_selection_to_clipboard(ctx);
         } else if take_shortcut(ctx, Mods::CMD, Key::V) {
             self.clipboard_paste(stencilcraft_engine::document::PasteMode::Offset);
         } else if take_shortcut(ctx, Mods::CMD, Key::F) {
@@ -4385,7 +4659,8 @@ impl StencilApp {
             self.clipboard_paste(stencilcraft_engine::document::PasteMode::InBack);
         } else if take_shortcut(ctx, Mods::CMD, Key::T) || take_shortcut(ctx, CMD_ALT, Key::T) {
             self.handle_menu_action(TopMenuAction::ShowPanel(WorkspacePanel::TextStyle));
-        } else if take_shortcut(ctx, Mods::CMD, Key::K) {
+        } else if take_shortcut(ctx, Mods::CMD, Key::K) || take_shortcut(ctx, Mods::CMD, Key::Comma)
+        {
             self.handle_menu_action(TopMenuAction::ShowPanel(WorkspacePanel::Preferences));
         } else if take_shortcut(ctx, Mods::CMD, Key::P) {
             self.handle_menu_action(TopMenuAction::Print);
@@ -4420,17 +4695,29 @@ impl StencilApp {
             self.perform_redo();
         } else if take_shortcut(ctx, Mods::CMD, Key::Z) {
             self.perform_undo();
+        } else if !text_used && fired_redo {
+            self.perform_redo();
+        } else if !text_used && fired_undo {
+            self.perform_undo();
         } else if take_shortcut(ctx, CMD_SHIFT, Key::R) {
             self.prefs.show_rulers = !self.prefs.show_rulers;
             self.save_prefs();
         } else if take_shortcut(ctx, Mods::CMD, Key::Quote) {
             self.prefs.show_grid = !self.prefs.show_grid;
             self.save_prefs();
+        } else if take_shortcut(ctx, Mods::NONE, Key::F1) {
+            self.handle_menu_action(TopMenuAction::HelpManual);
         } else if !self.pen_drawing() && !self.editing_points() && take_escape(ctx) {
             self.set_selection([]);
+            self.selected_image = None;
             self.path_selection = PathSelection::default();
             self.pen_draft = None;
             self.shape_drag_start = None;
+            self.measure_line = None;
+            self.panels.trace.picking = false;
+            self.trace_area_drag = None;
+            self.erase_colour.picking = false;
+            self.pixscan.picking = false;
         } else if take_shortcut(ctx, Mods::NONE, Key::V) {
             self.active_tool = ActiveTool::Select;
         } else if take_shortcut(ctx, Mods::NONE, Key::A) {
@@ -4463,6 +4750,8 @@ impl StencilApp {
             self.active_tool = ActiveTool::Star;
         } else if take_shortcut(ctx, Mods::NONE, Key::T) {
             self.active_tool = ActiveTool::Text;
+        } else if take_shortcut(ctx, Mods::NONE, Key::I) {
+            self.active_tool = ActiveTool::TraceImage;
         } else if take_shortcut(ctx, Mods::NONE, Key::H) {
             self.active_tool = ActiveTool::Hand;
         } else if take_shortcut(ctx, Mods::NONE, Key::Z) {
@@ -4717,12 +5006,15 @@ impl StencilApp {
     /// Create in New Document: a fresh board and kerf through the engine, then the mat,
     /// machine and title the details chose.
     pub fn create_document(&mut self, choice: &new_doc::Choice) {
+        self.end_live_drafts();
         for command in choice.commands() {
             if let Err(e) = self.engine.run(command) {
                 self.status = e.to_string();
                 return;
             }
         }
+        // A brand-new document starts with a clean undo stack so Ctrl+Z never reverts initial setup.
+        self.engine = stencilcraft_engine::Engine::new(self.engine.doc.clone());
         #[cfg(target_arch = "wasm32")]
         self.invalidate_web_imports();
         self.saved_document = self.engine.doc.clone();
@@ -4738,6 +5030,7 @@ impl StencilApp {
         self.doc_title = choice.name.trim().to_string();
         self.open_path = None;
         self.set_selection([]);
+        self.selected_image = None;
         self.reset_geo_state();
         self.view_initialized = false;
         self.last_board = None;
@@ -4879,8 +5172,33 @@ impl StencilApp {
             #[cfg(not(target_arch = "wasm32"))]
             TopMenuAction::OpenDoc => {
                 if let Some(path) = self.picker.open(&[
+                    (
+                        "All supported",
+                        &[
+                            stencilcraft_doc::FORMAT_EXTENSION,
+                            "studio3",
+                            "studio",
+                            "svg",
+                            "svgz",
+                            "dxf",
+                            "pdf",
+                            "ai",
+                            "eps",
+                            "ps",
+                            "png",
+                            "jpg",
+                            "jpeg",
+                            "webp",
+                            "bmp",
+                            "gif",
+                            "tif",
+                            "tiff",
+                        ],
+                    ),
                     ("StencilCraft", &[stencilcraft_doc::FORMAT_EXTENSION]),
                     ("Silhouette Studio", &["studio3", "studio"]),
+                    ("SVG", &["svg", "svgz"]),
+                    ("DXF / PDF / AI / EPS", &["dxf", "pdf", "ai", "eps", "ps"]),
                 ]) {
                     self.open_document(&path.to_string_lossy());
                 }
@@ -4911,10 +5229,9 @@ impl StencilApp {
             }
             #[cfg(not(target_arch = "wasm32"))]
             TopMenuAction::SaveAsDoc => {
-                let suggested = self
-                    .open_path
-                    .clone()
-                    .unwrap_or_else(|| format!("untitled.{}", stencilcraft_doc::FORMAT_EXTENSION));
+                let suggested = self.open_path.clone().unwrap_or_else(|| {
+                    format!("{}.{}", self.doc_title, stencilcraft_doc::FORMAT_EXTENSION)
+                });
                 if let Some(path) = self.picker.save(
                     &[("StencilCraft", &[stencilcraft_doc::FORMAT_EXTENSION])],
                     &suggested,
@@ -4933,7 +5250,14 @@ impl StencilApp {
             #[cfg(not(target_arch = "wasm32"))]
             TopMenuAction::ExportSvg => {
                 if let Some(path) = self.picker.save(&[("SVG", &["svg"])], "export.svg") {
-                    match stencilcraft_import::write_document(&self.engine.doc, "svg", 300.0) {
+                    let result =
+                        stencilcraft_kerf::apply_for_export(&self.engine.doc, &Default::default())
+                            .map_err(|e| e.to_string())
+                            .and_then(|working| {
+                                stencilcraft_import::write_document(&working, "svg", 300.0)
+                                    .map_err(|e| e.to_string())
+                            });
+                    match result {
                         Ok(svg) => {
                             if let Err(e) = std::fs::write(&path, svg) {
                                 self.status = format!("export failed: {e}");
@@ -4964,7 +5288,14 @@ impl StencilApp {
             #[cfg(not(target_arch = "wasm32"))]
             TopMenuAction::ExportDxf => {
                 if let Some(path) = self.picker.save(&[("DXF", &["dxf"])], "export.dxf") {
-                    match stencilcraft_import::write_document(&self.engine.doc, "dxf", 300.0) {
+                    let result =
+                        stencilcraft_kerf::apply_for_export(&self.engine.doc, &Default::default())
+                            .map_err(|e| e.to_string())
+                            .and_then(|working| {
+                                stencilcraft_import::write_document(&working, "dxf", 300.0)
+                                    .map_err(|e| e.to_string())
+                            });
+                    match result {
                         Ok(dxf) => {
                             if let Err(e) = std::fs::write(&path, dxf) {
                                 self.status = format!("export failed: {e}");
@@ -5007,16 +5338,35 @@ impl StencilApp {
                         overlap_mm: 10.0,
                         marks: true,
                     };
-                    match stencilcraft_tiling::tile_document_with(&self.engine.doc, &options) {
+                    let tiled =
+                        stencilcraft_kerf::apply_for_export(&self.engine.doc, &Default::default())
+                            .map_err(|e| e.to_string())
+                            .and_then(|working| {
+                                stencilcraft_tiling::tile_document_with(&working, &options)
+                                    .map_err(|e| e.to_string())
+                            });
+                    match tiled {
                         Ok(sheets) => {
-                            let mut saved = 0;
+                            let mut saved = 0usize;
+                            let mut failed = 0usize;
+                            let mut first_error: Option<String> = None;
                             for (i, sheet_doc) in sheets.iter().enumerate() {
                                 let out_file = dir.join(format!("sheet_{:02}.svg", i + 1));
-                                if let Ok(svg) =
+                                let write_res =
                                     stencilcraft_import::write_document(sheet_doc, "svg", 300.0)
-                                    && std::fs::write(&out_file, svg).is_ok()
-                                {
-                                    saved += 1;
+                                        .map_err(|e| e.to_string())
+                                        .and_then(|svg| {
+                                            std::fs::write(&out_file, svg)
+                                                .map_err(|e| format!("{}: {e}", out_file.display()))
+                                        });
+                                match write_res {
+                                    Ok(()) => saved += 1,
+                                    Err(err) => {
+                                        failed += 1;
+                                        if first_error.is_none() {
+                                            first_error = Some(err);
+                                        }
+                                    }
                                 }
                             }
                             // One page showing every sheet, so the job can be checked
@@ -5034,13 +5384,23 @@ impl StencilApp {
                                     ))
                                 })
                             });
-                            self.status = match preview {
-                                Ok(()) => format!(
+                            self.status = match (failed, first_error, preview) {
+                                (0, _, Ok(())) => format!(
                                     "exported {saved} tiled sheets and preview.svg to {}",
                                     dir.display()
                                 ),
-                                Err(e) => format!(
+                                (0, _, Err(e)) => format!(
                                     "exported {saved} tiled sheets to {} (preview failed: {e})",
+                                    dir.display()
+                                ),
+                                (n, err, Ok(())) => format!(
+                                    "exported {saved} tiled sheets ({n} failed: {}) and preview.svg to {}",
+                                    err.as_deref().unwrap_or("write error"),
+                                    dir.display()
+                                ),
+                                (n, err, Err(e)) => format!(
+                                    "exported {saved} tiled sheets ({n} failed: {}) to {} (preview failed: {e})",
+                                    err.as_deref().unwrap_or("write error"),
                                     dir.display()
                                 ),
                             };
@@ -5243,7 +5603,11 @@ impl StencilApp {
                 self.status = "dry run: generating the preview…".to_string();
             }
             TopMenuAction::Quit => {
-                self.quit_requested = true;
+                if self.any_tab_modified() {
+                    self.pending_quit = true;
+                } else {
+                    self.quit_requested = true;
+                }
             }
             TopMenuAction::NotYet => self.status = menus::NOT_YET.to_lowercase(),
             TopMenuAction::Edit(action) => self.handle_edit_action(action),
@@ -5312,8 +5676,14 @@ impl StencilApp {
             TopMenuAction::ClearGuides => {
                 self.run_command(Command::Document(DocumentCommand::GuideClear {}))
             }
-            TopMenuAction::ZoomIn => self.view.zoom = (self.view.zoom * 1.25).clamp(0.05, 400.0),
-            TopMenuAction::ZoomOut => self.view.zoom = (self.view.zoom / 1.25).clamp(0.05, 400.0),
+            TopMenuAction::ZoomIn => {
+                let current = self.pending_zoom.unwrap_or(self.view.zoom);
+                self.pending_zoom = Some((current * 1.25).clamp(0.05, 400.0));
+            }
+            TopMenuAction::ZoomOut => {
+                let current = self.pending_zoom.unwrap_or(self.view.zoom);
+                self.pending_zoom = Some((current / 1.25).clamp(0.05, 400.0));
+            }
             TopMenuAction::ToggleRulers => {
                 self.prefs.show_rulers = !self.prefs.show_rulers;
                 self.save_prefs();
@@ -5550,6 +5920,7 @@ impl StencilApp {
         #[cfg(not(target_arch = "wasm32"))]
         let mut send_mode = self.send_mode;
         let mut new_kerf = None;
+        let mut live_kerf_draft: Option<Option<f64>> = None;
         let mut similar: Option<SimilarBy> = None;
         let mut do_unite = false;
         let mut do_minus = false;
@@ -5675,7 +6046,7 @@ impl StencilApp {
                     if count == 0 {
                         let _ = Text::new("No selection").show(ui);
                         Divider::vertical().show(ui);
-                        let mut kerf_val = kerf_val_init;
+                        let kerf_val = kerf_val_init;
                         let _ = Text::new("Kerf:").show(ui);
                         let (shown, range, unit, per) =
                             panels::in_display(kerf_val, 0.0..=2.0, "{n} mm");
@@ -5685,9 +6056,13 @@ impl StencilApp {
                             .max_decimals(4)
                             .unit(panels::unit_text(unit))
                             .show(ui);
-                        if let Some(val) = live_number(&edit.events) {
-                            kerf_val = val / per;
-                            new_kerf = Some(kerf_val);
+                        if let Some(val) = committed_number(&edit.events) {
+                            new_kerf = Some(val / per);
+                            live_kerf_draft = Some(None);
+                        } else if edit.events.cancel_reason().is_some() {
+                            live_kerf_draft = Some(None);
+                        } else if let Some(val) = live_number(&edit.events) {
+                            live_kerf_draft = Some(Some(val / per));
                         }
                         let _ = ToggleButton::new("Preview Kerf", Bind::bound(&mut preview_kerf))
                             .id_salt("opt-preview-kerf")
@@ -5803,8 +6178,14 @@ impl StencilApp {
             }
         }
         self.kerf_preview = preview_kerf;
-        self.prefs.show_rulers = show_rulers;
-        self.prefs.show_grid = show_grid;
+        if let Some(draft) = live_kerf_draft {
+            self.kerf_draft = draft;
+        }
+        if show_rulers != self.prefs.show_rulers || show_grid != self.prefs.show_grid {
+            self.prefs.show_rulers = show_rulers;
+            self.prefs.show_grid = show_grid;
+            self.save_prefs();
+        }
         #[cfg(not(target_arch = "wasm32"))]
         if send_mode && !self.send_mode {
             self.show_send();
@@ -6002,22 +6383,21 @@ impl StencilApp {
                 .get_shape(id)
                 .and_then(stencilcraft_doc::Shape::bounds)
             {
-                let mut values = [bounds.x0, bounds.y0, bounds.width(), bounds.height()];
-                let mut committed = false;
+                let from = [bounds.x0, bounds.y0, bounds.width(), bounds.height()];
+                let mut edited_field: Option<(usize, f64)> = None;
                 let mut action = None;
                 let _ = Section::new("Transform")
                     .id_salt("inspector-transform")
                     .show(ui, |ui, _| {
                         // X and Y, then W and H, two to a row, each named by its glyph as before.
                         let names = ["X", "Y", "W", "H"];
-                        let shown = values;
                         for (a, b) in [(0, 1), (2, 3)] {
                             Row::new().show(ui, |ui, _| {
                                 for index in [a, b] {
                                     let _ = Text::new(names[index]).role(TypeRole::Label).show(ui);
                                     let min = if index < 2 { -10_000.0 } else { 0.01 };
                                     let (value, range, unit, per) =
-                                        panels::in_display(shown[index], min..=10_000.0, "{n} mm");
+                                        panels::in_display(from[index], min..=10_000.0, "{n} mm");
                                     let edit =
                                         NumberField::new(names[index], Bind::given(Some(value)))
                                             .id_salt(("bound", id, index))
@@ -6026,8 +6406,7 @@ impl StencilApp {
                                             .unit(panels::unit_text(unit))
                                             .show(ui);
                                     if let Some(v) = committed_number(&edit.events) {
-                                        values[index] = v / per;
-                                        committed = true;
+                                        edited_field = Some((index, v / per));
                                     }
                                 }
                             });
@@ -6054,15 +6433,17 @@ impl StencilApp {
                             .shade(Shade::Muted)
                             .show(ui);
                     });
-                if committed {
-                    let [x, y, width, height] = values;
-                    self.run_command(Command::ShapeSetBounds {
-                        id,
-                        x,
-                        y,
-                        width,
-                        height,
-                    });
+                if let Some((index, value)) = edited_field {
+                    let to = panels::edit_bounds(
+                        from,
+                        craft_behavior::Anchor9::TopLeft,
+                        index,
+                        value,
+                        false,
+                    );
+                    if let Some(command) = panels::bounds_command(vec![id], from, to) {
+                        self.run_command(command);
+                    }
                 }
                 match action {
                     Some(ShapeAction::Rotate(degrees)) => {
@@ -6983,6 +7364,14 @@ impl StencilApp {
         };
         use craft_ui::canvas_controls::Guides;
         use craft_ui::contract::ShowContainer as _;
+        // Canvas picking modes (Trace Area, Erase Colour, PixScan corners) operate in Select mode;
+        // switching to any other tool cancels picking so the cursor does not stay trapped.
+        if self.active_tool != ActiveTool::Select {
+            self.panels.trace.picking = false;
+            self.trace_area_drag = None;
+            self.erase_colour.picking = false;
+            self.pixscan.picking = false;
+        }
         let mut doc = self.engine.doc.clone();
         if let Some(width_mm) = self.kerf_draft {
             doc.kerf.width_mm = width_mm;
@@ -7053,7 +7442,8 @@ impl StencilApp {
         let mut canvas = Canvas::new("Canvas")
             .id(canvas_id)
             .view(canvas_view)
-            .rulers(mm_units, mm_units);
+            .rulers(mm_units, mm_units)
+            .keys_to_body(self.text_session.is_some());
         if self.prefs.show_rulers {
             canvas = canvas.with_rulers(Some(Rulers::new("Rulers", Bind::bound(&mut origin))));
         }
@@ -7387,7 +7777,7 @@ impl StencilApp {
                         )
                     })
                     .is_some();
-                overlay_claimed =
+                overlay_claimed |=
                     b_resp.hover.is_some() || !b_resp.edit.events.is_empty() || press_on_part;
                 if let Some(sel) = b_resp.select.clone() {
                     if let Some(pid) = sel.path {
@@ -7639,7 +8029,7 @@ impl StencilApp {
                     self.box_preview = None;
                 }
                 if self.box_preview.is_none() {
-                    self.box_part = r.hovered.or(r.picked);
+                    self.box_part = r.held.or(r.hovered).or(r.picked);
                 }
                 if let Some(affine) = self.box_preview {
                     let paths: Vec<_> = self
@@ -7737,20 +8127,50 @@ impl StencilApp {
             } else {
                 self.image_box_preview = None;
             }
-            // The framework `Canvas` routes plain and Shift+Arrow keys as canvas/window nudges
-            // rather than leaving them in egui's raw input. Take any nudge left untaken by the
-            // overlays above (guides, node editor, selection box) to pan or nudge the selection.
-            if !self.editing_points()
-                && !self.send_mode
-                && !crate::framework::editing_text(ui.ctx())
-                && let Some((dir, mods)) =
-                    canvas_space(&body.env).and_then(|space| space.take_nudge(ui.ctx()))
-                && !mods.cmd
-                && !mods.ctrl
-                && !mods.alt
-            {
-                self.apply_arrow_step(f64::from(dir.x), f64::from(dir.y), mods.shift);
-                craft_ui::runtime::frame::request_repaint(ui.ctx());
+            // The framework `Canvas` routes plain and Shift+Arrow keys (and Home/End when
+            // `keys_to_body` is set) to canvas_space rather than leaving them in egui's raw input.
+            // While typing on the canvas they move the text caret; otherwise arrows nudge/pan.
+            if let Some(space) = canvas_space(&body.env) {
+                if self.text_session.is_some()
+                    && !self.send_mode
+                    && !crate::framework::editing_text(ui.ctx())
+                {
+                    if let Some((nav, _mods)) = space.keys().page {
+                        use craft_behavior::NavMove;
+                        match nav {
+                            NavMove::Start => self.move_text_caret_home(),
+                            NavMove::End => self.move_text_caret_end(),
+                            _ => {}
+                        }
+                        craft_ui::runtime::frame::request_repaint(ui.ctx());
+                    }
+                    if let Some((dir, mods)) = space.take_nudge(ui.ctx())
+                        && !mods.cmd
+                        && !mods.ctrl
+                        && !mods.alt
+                    {
+                        if dir.x < 0.0 {
+                            self.move_text_caret_left();
+                        } else if dir.x > 0.0 {
+                            self.move_text_caret_right();
+                        } else if dir.y < 0.0 {
+                            self.move_text_caret_up();
+                        } else if dir.y > 0.0 {
+                            self.move_text_caret_down();
+                        }
+                        craft_ui::runtime::frame::request_repaint(ui.ctx());
+                    }
+                } else if !self.editing_points()
+                    && !self.send_mode
+                    && !crate::framework::editing_text(ui.ctx())
+                    && let Some((dir, mods)) = space.take_nudge(ui.ctx())
+                    && !mods.cmd
+                    && !mods.ctrl
+                    && !mods.alt
+                {
+                    self.apply_arrow_step(f64::from(dir.x), f64::from(dir.y), mods.shift);
+                    craft_ui::runtime::frame::request_repaint(ui.ctx());
+                }
             }
             Some((response, gesture, overlay_claimed))
         });
@@ -7765,6 +8185,24 @@ impl StencilApp {
             craft_ui::style::Ink::OnPanel,
         );
 
+        // Evaluate panning first so Space+drag, middle-drag and Hand pan take priority over
+        // every drawing, cutting, erasing and selection tool.
+        let pointer = &gesture.pointer;
+        let space_down = craft_ui::runtime::keys::held(ui.ctx()).contains(&Key::Space);
+        let primary_down = pointer.buttons.contains(craft_behavior::Buttons::PRIMARY);
+        let middle_down = pointer.buttons.contains(craft_behavior::Buttons::MIDDLE);
+        let pointer_delta = pointer.delta;
+        let pan_requested = middle_down
+            || (space_down && primary_down)
+            || (self.active_tool == ActiveTool::Hand && primary_down);
+        if pan_requested && gesture.hover.is_some() {
+            self.canvas_panning = true;
+            self.canvas_drag_shape = None;
+        } else if !pan_requested {
+            self.canvas_panning = false;
+        }
+        let tool_blocked = overlay_claimed || self.canvas_panning;
+
         // Polyline and Curve: click to place points (Silhouette Studio's tools). Switching to
         // another tool keeps what was placed, like the pen.
         if self
@@ -7778,7 +8216,7 @@ impl StencilApp {
             let constrain = gesture.pointer.mods.shift;
             // A click within 8 px of a point is on it, as for shape hit tests.
             let snap = 8.0 / f64::from(view.zoom.max(f32::EPSILON));
-            if !overlay_claimed && let Some(pointer) = gesture.click {
+            if !tool_blocked && let Some(pointer) = gesture.click {
                 let at = self.view.screen_to_world(pointer.to_vec2());
                 // The first click of a double-click placed the point; the second ends the line.
                 let finish = gesture.double_click.is_some()
@@ -7834,10 +8272,10 @@ impl StencilApp {
                 paths.extend(draft.path());
                 stencilcraft_ui_egui::paint_preview_paths(&painter, &view, &paths, preview_colour);
                 craft_ui::runtime::frame::request_repaint(ui.ctx());
-                if !overlay_claimed && gesture.click.is_some() {
+                if !tool_blocked && gesture.click.is_some() {
                     self.commit_arc_draft();
                 }
-            } else if !overlay_claimed {
+            } else if !tool_blocked {
                 if gesture.started
                     && let Some(press) = gesture.origin.or(gesture.at)
                 {
@@ -7883,7 +8321,7 @@ impl StencilApp {
             ActiveTool::Freehand | ActiveTool::SmoothFreehand
         ) {
             let px_mm = 1.0 / f64::from(view.zoom.max(f32::EPSILON));
-            if !overlay_claimed && gesture.started {
+            if !tool_blocked && gesture.started {
                 // Start at the press, not where the drag threshold was crossed.
                 let mut stroke = freehand::Stroke::default();
                 if let Some(press) = gesture.origin {
@@ -7891,7 +8329,8 @@ impl StencilApp {
                 }
                 self.freehand_stroke = Some(stroke);
             }
-            if let (Some(stroke), Some(pointer)) = (self.freehand_stroke.as_mut(), gesture.at)
+            if !self.canvas_panning
+                && let (Some(stroke), Some(pointer)) = (self.freehand_stroke.as_mut(), gesture.at)
                 && gesture.dragging
             {
                 stroke.push(self.view.screen_to_world(pointer.to_vec2()), px_mm);
@@ -7924,7 +8363,7 @@ impl StencilApp {
 
         // Zoom: a click zooms in around the pointer, Alt+click zooms out.
         if self.active_tool == ActiveTool::Zoom
-            && !overlay_claimed
+            && !tool_blocked
             && let Some(pointer) = gesture.click
         {
             let factor = if gesture.pointer.mods.alt {
@@ -7939,12 +8378,12 @@ impl StencilApp {
         }
 
         // Measure: drag a line; its length and angle stay shown until the next one.
-        if self.active_tool == ActiveTool::Measure && !overlay_claimed {
+        if self.active_tool == ActiveTool::Measure && !tool_blocked {
             self.measure_canvas(&gesture, &painter);
         }
 
         // Knife: drag the cut line across the selection (Shift snaps to 45°).
-        if self.active_tool == ActiveTool::Knife && !overlay_claimed {
+        if self.active_tool == ActiveTool::Knife && !tool_blocked {
             let mods = DragMods::from(gesture.pointer.mods);
             if gesture.started
                 && let Some(press) = gesture.origin
@@ -7989,14 +8428,15 @@ impl StencilApp {
         // Eraser: the stroke follows the pointer; the brush is shown under it.
         if self.active_tool == ActiveTool::Eraser {
             let px_mm = 1.0 / f64::from(view.zoom.max(f32::EPSILON));
-            if !overlay_claimed && gesture.started {
+            if !tool_blocked && gesture.started {
                 let mut stroke = freehand::Stroke::default();
                 if let Some(press) = gesture.origin {
                     stroke.push(self.view.screen_to_world(press.to_vec2()), 0.0);
                 }
                 self.freehand_stroke = Some(stroke);
             }
-            if let (Some(stroke), Some(pointer)) = (self.freehand_stroke.as_mut(), gesture.at)
+            if !self.canvas_panning
+                && let (Some(stroke), Some(pointer)) = (self.freehand_stroke.as_mut(), gesture.at)
                 && gesture.dragging
             {
                 stroke.push(self.view.screen_to_world(pointer.to_vec2()), px_mm);
@@ -8048,7 +8488,7 @@ impl StencilApp {
         }
 
         // Live shape creation via drag
-        if self.active_tool.is_shape_creator() && !overlay_claimed {
+        if self.active_tool.is_shape_creator() && !tool_blocked {
             // A click with a drawing tool picks what is under the pointer. The tool stays for
             // the next shape, but the one it just drew is not the only shape a person can have:
             // choosing the Select tool to reach the others made the next drag draw another
@@ -8135,21 +8575,6 @@ impl StencilApp {
             }
         }
 
-        let pointer = &gesture.pointer;
-        let space_down = craft_ui::runtime::keys::held(ui.ctx()).contains(&Key::Space);
-        let primary_down = pointer.buttons.contains(craft_behavior::Buttons::PRIMARY);
-        let middle_down = pointer.buttons.contains(craft_behavior::Buttons::MIDDLE);
-        let pointer_delta = pointer.delta;
-        let pan_requested = middle_down
-            || (space_down && primary_down)
-            || (self.active_tool == ActiveTool::Hand && primary_down);
-        if pan_requested && gesture.hover.is_some() {
-            self.canvas_panning = true;
-            self.canvas_drag_shape = None;
-        } else if !pan_requested {
-            self.canvas_panning = false;
-        }
-
         if self.canvas_panning {
             if pointer_delta != egui::Vec2::ZERO {
                 self.view.pan_mm -= pointer_delta / self.view.zoom;
@@ -8170,6 +8595,7 @@ impl StencilApp {
                     | ActiveTool::Knife
                     | ActiveTool::Eraser
                     | ActiveTool::Zoom
+                    | ActiveTool::Measure
             )
         {
             if gesture.started
@@ -8178,12 +8604,13 @@ impl StencilApp {
                 let hit = stencilcraft_ui_egui::hit_test_shape(&doc, &view, pointer, 8.0);
                 self.canvas_selection_additive = gesture.pointer.mods.shift;
                 let lasso = self.active_tool == ActiveTool::LassoSelect;
+                let box_select = self.active_tool == ActiveTool::BoxSelect;
                 self.canvas_selection_base = if self.canvas_selection_additive {
                     self.selected_shapes.clone()
                 } else {
                     Vec::new()
                 };
-                self.canvas_drag_shape = if lasso || self.canvas_selection_additive {
+                self.canvas_drag_shape = if lasso || box_select || self.canvas_selection_additive {
                     None
                 } else {
                     hit.filter(|id| self.selected_shapes.contains(id))
@@ -8194,6 +8621,12 @@ impl StencilApp {
                     self.canvas_selection_points.push(pointer);
                     if !self.canvas_selection_additive {
                         self.set_selection([]);
+                    }
+                } else if box_select {
+                    self.canvas_selection_start = Some(pointer);
+                    if !self.canvas_selection_additive {
+                        self.set_selection([]);
+                        self.selected_image = None;
                     }
                 } else if let Some(id) = hit
                     && !self.canvas_selection_additive
@@ -8808,6 +9241,10 @@ impl eframe::App for StencilApp {
     }
 
     fn on_exit(&mut self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if !self.quit_confirmed {
+            self.flush_all_recovery_snapshots();
+        }
         nightly_session::finish_once(&self.nightly_session, self.unclean_notice_shown);
     }
 
@@ -8822,17 +9259,35 @@ impl eframe::App for StencilApp {
         framework::before_input(ctx, self.theme, &mut bridge, |actions| {
             for action in actions {
                 match action {
-                    framework::FiredAction::Tool(tool) => self.active_tool = tool,
-                    framework::FiredAction::Undo if !self.send_mode && !self.modal_open() => {
+                    framework::FiredAction::Tool(tool)
+                        if !self.send_mode
+                            && !self.modal_open()
+                            && !self.home.shown
+                            && self.text_session.is_none() =>
+                    {
+                        self.active_tool = tool;
+                    }
+                    framework::FiredAction::Undo
+                        if !self.send_mode && !self.modal_open() && !self.home.shown =>
+                    {
                         self.perform_undo();
                     }
-                    framework::FiredAction::Redo if !self.send_mode && !self.modal_open() => {
+                    framework::FiredAction::Redo
+                        if !self.send_mode && !self.modal_open() && !self.home.shown =>
+                    {
                         self.perform_redo();
                     }
-                    framework::FiredAction::Undo | framework::FiredAction::Redo => {}
+                    framework::FiredAction::Copy
+                    | framework::FiredAction::Cut
+                    | framework::FiredAction::Paste { .. } => {
+                        self.apply_fired_clipboard(ctx, action);
+                    }
+                    framework::FiredAction::Tool(_)
+                    | framework::FiredAction::Undo
+                    | framework::FiredAction::Redo => {}
                 }
             }
-            self.history_availability()
+            self.command_availability()
         });
         self.command_bridge = bridge;
     }
@@ -8844,7 +9299,14 @@ impl eframe::App for StencilApp {
     }
 
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        framework::close_path(ctx);
+        framework::close_path(ctx, || {
+            if self.quit_confirmed || !self.any_tab_modified() {
+                framework::CloseDecision::Close
+            } else {
+                self.pending_quit = true;
+                framework::CloseDecision::Hold
+            }
+        });
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
@@ -8868,6 +9330,20 @@ impl eframe::App for StencilApp {
         self.web_shortcuts(ui.ctx());
         self.handle_keyboard_shortcuts(ui.ctx());
         #[cfg(not(target_arch = "wasm32"))]
+        {
+            let dropped: Vec<std::path::PathBuf> = ui.ctx().input(|i| {
+                i.raw
+                    .dropped_files
+                    .iter()
+                    .map(|file| file.path().to_path_buf())
+                    .filter(|path| !path.as_os_str().is_empty())
+                    .collect()
+            });
+            for path in dropped {
+                self.open_document(&path.to_string_lossy());
+            }
+        }
+        #[cfg(not(target_arch = "wasm32"))]
         self.autosave_tick();
         #[cfg(target_arch = "wasm32")]
         self.web_finish_pick();
@@ -8887,6 +9363,10 @@ impl eframe::App for StencilApp {
         }
         self.retain_valid_selection();
         self.operation_overlays(ui);
+        if self.home.shown || self.send_mode {
+            self.close_question(ui);
+        }
+        self.quit_question(ui);
         self.new_document_dialog(ui);
         self.spelling_dialog(ui);
         contributors::about(ui, &mut self.about_open);
@@ -10188,7 +10668,7 @@ mod tests {
 
         let encoded = include_str!("../../../examples/starter.stencilcraft");
         let contents = stencilcraft_doc::Document::load_json(encoded).unwrap();
-        assert!(app.install_opened_document(contents.clone(), None));
+        assert!(app.install_opened_document(contents.clone(), None, None));
 
         assert_ne!(app.tabs.active, existing_tab);
         assert_eq!(app.engine.doc, contents);
@@ -10889,7 +11369,7 @@ mod tests {
         let send_key = |app: &mut StencilApp, key: Option<(egui::Key, egui::Modifiers)>| {
             let mut bridge = std::mem::take(&mut app.command_bridge);
             crate::framework::before_input(&ctx, app.theme, &mut bridge, |_| {
-                app.history_availability()
+                app.command_availability()
             });
             app.command_bridge = bridge;
             let events = key
@@ -13624,10 +14104,7 @@ profiles = [
         crate::framework::install_headless(&ctx).unwrap();
 
         let mut bridge = crate::framework::CommandBridge::default();
-        let none = crate::framework::HistoryAvailability {
-            can_undo: false,
-            can_redo: false,
-        };
+        let none = crate::framework::CommandAvailability::default();
         crate::i18n::set_current(craft_i18n::Lang::EN);
         crate::framework::before_input(
             &ctx,
@@ -13778,6 +14255,91 @@ profiles = [
         );
         assert!(parse_cli_args(&args(&["--control"]), false).is_err());
         assert!(parse_cli_args(&args(&["--control", "not-a-port"]), false).is_err());
+    }
+
+    #[test]
+    fn startup_opens_svg_with_shapes_and_unsaved_title() {
+        let dir = std::env::temp_dir().join(format!("sc-issue-326-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let svg_path = dir.join("rectangle.svg");
+        std::fs::write(
+            &svg_path,
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="60mm" height="40mm" viewBox="0 0 60 40">
+  <rect x="7" y="5" width="30" height="22"/>
+</svg>"#,
+        )
+        .unwrap();
+        let app = StencilApp::new(Some(svg_path.to_str().unwrap()));
+        assert_eq!(app.engine.doc.shape_count(), 1, "status: {}", app.status);
+        assert!((app.engine.doc.board.width_mm - 60.0).abs() < 1e-6);
+        assert!((app.engine.doc.board.height_mm - 40.0).abs() < 1e-6);
+        assert_eq!(app.doc_title, "rectangle");
+        assert!(
+            app.open_path.is_none(),
+            "imported SVG must not overwrite original SVG on Save"
+        );
+        let bounds = app
+            .engine
+            .doc
+            .shapes()
+            .next()
+            .unwrap()
+            .bounds()
+            .expect("rect bounds");
+        assert!((bounds.x0 - 7.0).abs() < 1e-6 && (bounds.y0 - 5.0).abs() < 1e-6);
+        assert!((bounds.width() - 30.0).abs() < 1e-6 && (bounds.height() - 22.0).abs() < 1e-6);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn create_document_has_clean_history_and_last_tab_close_keeps_machine() {
+        let mut app = StencilApp::new(None);
+        app.send.model = machine_catalog::DESIGN_ONLY;
+        app.mat = stencilcraft_machine::Mat::None;
+        let choice = new_doc::Choice {
+            model: machine_catalog::DESIGN_ONLY,
+            mat: stencilcraft_machine::Mat::None,
+            ..new_doc::Choice::default()
+        };
+        app.create_document(&choice);
+        assert!(
+            !app.engine.can_undo(),
+            "brand-new document must start with empty undo history"
+        );
+        assert!(!app.is_modified());
+
+        app.run_command(Command::ShapeAddRect {
+            x: 10.0,
+            y: 10.0,
+            width: 20.0,
+            height: 20.0,
+        });
+        assert!(app.is_modified());
+        app.close_tab(app.tabs.active);
+        assert_eq!(app.send.model, machine_catalog::DESIGN_ONLY);
+        assert_eq!(app.mat, stencilcraft_machine::Mat::None);
+        assert_eq!(app.engine.doc.shape_count(), 0);
+        assert!(!app.is_modified());
+    }
+
+    #[test]
+    fn quit_prompts_only_when_any_tab_is_modified() {
+        let mut app = StencilApp::new(None);
+        app.handle_menu_action(TopMenuAction::Quit);
+        assert!(app.quit_requested);
+        assert!(!app.pending_quit);
+
+        app.quit_requested = false;
+        app.run_command(Command::ShapeAddRect {
+            x: 5.0,
+            y: 5.0,
+            width: 15.0,
+            height: 15.0,
+        });
+        app.handle_menu_action(TopMenuAction::Quit);
+        assert!(!app.quit_requested);
+        assert!(app.pending_quit);
+        assert!(app.modal_open());
     }
 }
 

@@ -543,7 +543,11 @@ fn run_preview_job(
     watch: &ExportWatch,
     stage: &AtomicU8,
 ) -> JobOutcome {
-    let report = match stencilcraft_gcode::export_report_watched(doc, settings, Some(watch)) {
+    let working = match stencilcraft_kerf::apply_for_export(doc, &Default::default()) {
+        Ok(working) => working,
+        Err(error) => return JobOutcome::Error(error.to_string()),
+    };
+    let report = match stencilcraft_gcode::export_report_watched(&working, settings, Some(watch)) {
         Ok(report) => report,
         Err(stencilcraft_gcode::GcodeError::Cancelled) => return JobOutcome::Cancelled,
         Err(error) => return JobOutcome::Error(error.to_string()),

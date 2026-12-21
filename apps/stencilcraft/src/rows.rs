@@ -84,6 +84,8 @@ impl craft_behavior::ItemSource<OpKey> for OpSource<'_> {
                         op.visible
                     } else if *column == LINK_COLUMN {
                         self.rows[at].linked
+                    } else if *column == LOCK_COLUMN {
+                        op.locked
                     } else {
                         false
                     }

@@ -1482,11 +1482,15 @@ fn machine(app: &StencilApp) -> Vec<MenuEntry<A>> {
     let caps = crate::machine_catalog::caps(app.send.model);
     let direct = caps.is_some_and(crate::machine_catalog::direct);
     if !direct {
+        let has_work = app.engine.doc.shape_count() > 0 || !app.engine.doc.images.is_empty();
         let mut entries = vec![
             item("Make…", A::ShowSend)
                 .shortcut(Chord::new(Mods::CMD, Key::L))
                 .into(),
             item("Page Setup…", A::ShowPanel(P::PageSetup)).into(),
+            SEP,
+            when("Dry Run (G-code)", A::DryRun, has_work),
+            item("Export G-code for Laser…", A::ExportGcode).into(),
         ];
         if app.send.busy {
             entries.push(SEP);
@@ -1541,7 +1545,7 @@ fn machine(app: &StencilApp) -> Vec<MenuEntry<A>> {
         when(
             "Dry Run (G-code)",
             A::DryRun,
-            app.engine.doc.shape_count() > 0,
+            app.engine.doc.shape_count() > 0 || !app.engine.doc.images.is_empty(),
         ),
         item("Cut", A::Machine(crate::machine_menu::MachineAction::Cut))
             .enabled(app.engine.doc.shape_count() > 0)
@@ -1893,6 +1897,15 @@ mod tests {
         let mut idle = Vec::new();
         walk(&machine(&app), &mut idle);
         assert!(!idle.iter().any(|(_, _, action)| *action == A::CancelSend));
+        assert!(
+            idle.iter()
+                .any(|(label, _, action)| label == "Dry Run (G-code)" && *action == A::DryRun)
+        );
+        assert!(
+            idle.iter()
+                .any(|(label, _, action)| label == "Export G-code for Laser…"
+                    && *action == A::ExportGcode)
+        );
 
         app.send.busy = true;
         let mut busy = Vec::new();

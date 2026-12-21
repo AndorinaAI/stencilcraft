@@ -177,6 +177,10 @@ impl StencilApp {
             return;
         };
         let path = path.to_string_lossy().into_owned();
+        if self.tab_with_path(&path).is_some() {
+            self.status = "Choose a different file; this document is already open".to_owned();
+            return;
+        }
         self.status = match stencilcraft_doc::save_to(&doc, &path) {
             Ok(()) => format!("saved the selection to {path}"),
             Err(e) => e.to_string(),

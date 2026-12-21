@@ -15,6 +15,8 @@ pub struct ArcDraft {
     pub start_angle: f64,
     /// Signed sweep so far (radians), kept within ±2π.
     pub sweep: f64,
+    /// Unsnapped cumulative sweep so Shift-snapping never loses sub-step pointer motion.
+    raw_sweep: f64,
     /// The pointer angle seen last, to unwrap the sweep across ±π.
     last_pointer_angle: f64,
 }
@@ -33,6 +35,7 @@ impl ArcDraft {
             radius,
             start_angle,
             sweep: 0.0,
+            raw_sweep: 0.0,
             last_pointer_angle: start_angle,
         })
     }
@@ -52,11 +55,13 @@ impl ArcDraft {
             turn += TAU;
         }
         self.last_pointer_angle = angle;
-        self.sweep = (self.sweep + turn).clamp(-TAU, TAU);
-        if snap {
+        self.raw_sweep = (self.raw_sweep + turn).clamp(-TAU, TAU);
+        self.sweep = if snap {
             let step = 15f64.to_radians();
-            self.sweep = (self.sweep / step).round() * step;
-        }
+            ((self.raw_sweep / step).round() * step).clamp(-TAU, TAU)
+        } else {
+            self.raw_sweep
+        };
     }
 
     pub fn start(&self) -> Point {
@@ -165,5 +170,22 @@ mod tests {
         draft.track(p(f64::NAN, 1.0), false);
         draft.track(p(0.0, 0.0), false);
         assert!(draft.sweep.is_finite());
+    }
+
+    #[test]
+    fn shift_snap_advances_across_small_incremental_steps() {
+        let mut draft = ArcDraft::new(p(0.0, 0.0), p(10.0, 0.0)).expect("arc");
+        for step in 1..=10 {
+            let deg = f64::from(step) * 3.0;
+            draft.track(
+                Point::new(0.0, 0.0) + Vec2::from_angle(deg.to_radians()) * 10.0,
+                true,
+            );
+        }
+        assert!(
+            (draft.sweep.to_degrees() - 30.0).abs() < 1e-9,
+            "ten 3° steps with Shift must reach 30°, got {}",
+            draft.sweep.to_degrees()
+        );
     }
 }

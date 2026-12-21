@@ -239,10 +239,19 @@ impl StencilApp {
                     .label(crate::i18n::t("Show print preview"))
                     .show(ui);
                 hint(ui, &crate::i18n::t("Print resolution"));
-                let mut preset = [300.0, 600.0, 1200.0]
+                let custom_id = ui.make_persistent_id("pref-print-dpi-custom-mode");
+                let matching_preset = [300.0, 600.0, 1200.0]
                     .into_iter()
                     .find(|d| (prefs.print_dpi - d).abs() < 1e-9)
-                    .map_or(0, |d| d as u32);
+                    .map(|d| d as u32);
+                let mut custom_mode = ui.ctx().data(|d| d.get_temp::<bool>(custom_id)).unwrap_or(
+                    matching_preset.is_none(),
+                );
+                let mut preset = if custom_mode {
+                    0
+                } else {
+                    matching_preset.unwrap_or(0)
+                };
                 let _ = Segmented::new(
                     crate::i18n::t("Print resolution"),
                     Bind::bound(&mut preset),
@@ -256,8 +265,10 @@ impl StencilApp {
                 .id_salt("pref-print-dpi")
                 .show(ui);
                 if preset != 0 {
+                    custom_mode = false;
                     prefs.print_dpi = f64::from(preset);
                 } else {
+                    custom_mode = true;
                     crate::panels::number(
                         ui,
                         "pref-print-dpi-custom",
@@ -268,6 +279,7 @@ impl StencilApp {
                         &numbers,
                     );
                 }
+                ui.ctx().data_mut(|d| d.insert_temp(custom_id, custom_mode));
                 Divider::horizontal().show(ui);
                 let _ = Text::new(crate::i18n::t("Import"))
                     .role(TypeRole::Label)

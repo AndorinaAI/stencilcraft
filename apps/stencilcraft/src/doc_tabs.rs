@@ -10,8 +10,8 @@ use craft_ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
 use craft_ui::tabs::{DocumentTab, DocumentTabs, DocumentTabsEvent};
 use eframe::egui;
 
+use crate::StencilApp;
 use crate::rows::{GeoKey, OpKey};
-use crate::{StencilApp, new_doc};
 
 /// The most documents open at once.
 pub const MAX_TABS: usize = 32;
@@ -98,13 +98,85 @@ impl StencilApp {
         self.engine.doc != self.saved_document
     }
 
+    /// Whether any open document tab (active or background) has unsaved changes.
+    pub fn any_tab_modified(&self) -> bool {
+        self.modified_tab_count() > 0
+    }
+
+    /// How many open document tabs currently have unsaved changes.
+    pub fn modified_tab_count(&self) -> usize {
+        let active = usize::from(self.is_modified());
+        let background = self
+            .tabs
+            .entries
+            .iter()
+            .filter(|e| {
+                e.slot
+                    .as_ref()
+                    .is_some_and(|s| s.engine.doc != s.saved_document)
+            })
+            .count();
+        active + background
+    }
+
+    /// Write recovery snapshots for all modified open documents (defense-in-depth on exit).
+    pub fn flush_all_recovery_snapshots(&mut self) {
+        let Some(recovery) = self.stores.recovery.as_ref() else {
+            return;
+        };
+        if self.is_modified() {
+            let _ = recovery.snapshot(&self.recovery_key(self.tabs.active), &self.engine.doc);
+        }
+        for entry in &self.tabs.entries {
+            if let Some(slot) = &entry.slot
+                && slot.engine.doc != slot.saved_document
+            {
+                let _ = recovery.snapshot(&self.recovery_key(entry.id), &slot.engine.doc);
+            }
+        }
+    }
+
+    /// Discard recovery snapshots for all open tabs after an explicit discard-and-quit.
+    pub fn discard_all_recovery_snapshots(&mut self) {
+        let Some(recovery) = self.stores.recovery.as_ref() else {
+            return;
+        };
+        let ids: Vec<u64> = self.tabs.entries.iter().map(|e| e.id).collect();
+        for id in ids {
+            let _ = recovery.discard(&self.recovery_key(id));
+        }
+    }
+
     /// Drafts and previews belong to the live document; they end when it changes.
-    fn end_live_drafts(&mut self) {
+    pub(crate) fn end_live_drafts(&mut self) {
         self.text_session = None;
         self.distort = None;
         self.pen_draft = None;
+        self.click_draft = None;
+        self.arc_draft = None;
+        self.freehand_stroke = None;
+        self.measure_line = None;
+        self.path_selection = crate::PathSelection::default();
         self.box_preview = None;
+        self.image_box_preview = None;
+        self.image_drag = None;
+        self.bezier_gesture_base = None;
+        self.bezier_live_path = None;
+        self.effect_preview = None;
+        self.panels.trace.picking = false;
+        self.panels.trace.area = None;
+        self.trace_preview = None;
+        self.trace_area_drag = None;
+        self.trace_area_grab = None;
+        self.erase_colour.picking = false;
+        self.pixscan.picking = false;
+        self.group_name_draft = None;
+        self.op_rename = None;
+        self.op_rename_open = false;
+        self.pending_profile_link = None;
+        self.operation_highlight = None;
         self.kerf_preview_cache = None;
+        self.gcode_preview_cache = Default::default();
         self.snap_lines.clear();
     }
 
@@ -309,8 +381,16 @@ impl StencilApp {
         if self.tabs.entries.len() == 1 {
             self.end_live_drafts();
             self.engine = stencilcraft_engine::Engine::default();
-            self.saved_document = stencilcraft_doc::Document::default();
-            self.create_document(&new_doc::Choice::default());
+            #[cfg(target_arch = "wasm32")]
+            self.invalidate_web_imports();
+            self.saved_document = self.engine.doc.clone();
+            self.doc_title = "Untitled-1".to_string();
+            self.open_path = None;
+            self.set_selection([]);
+            self.selected_image = None;
+            self.reset_geo_state();
+            self.view_initialized = false;
+            self.last_board = None;
             return;
         }
         if id == self.tabs.active {
@@ -415,7 +495,7 @@ impl StencilApp {
         self.close_question(ui);
     }
 
-    fn close_question(&mut self, ui: &mut egui::Ui) {
+    pub(crate) fn close_question(&mut self, ui: &mut egui::Ui) {
         use craft_ui::dialog::Dialog;
         use craft_ui::sections::{DialogRole, FooterButton};
         let Some(id) = self.tabs.pending_close else {
@@ -442,6 +522,41 @@ impl StencilApp {
             self.close_tab(id);
         } else if !open || shown.output.closed.is_some() {
             self.tabs.pending_close = None;
+        }
+    }
+
+    pub(crate) fn quit_question(&mut self, ui: &mut egui::Ui) {
+        use craft_ui::dialog::Dialog;
+        use craft_ui::sections::{DialogRole, FooterButton};
+        if !self.pending_quit {
+            return;
+        }
+        let dirty_count = self.modified_tab_count();
+        let mut open = true;
+        let shown = Dialog::new("Discard unsaved changes?")
+            .id_salt("discard-before-quit")
+            .opened(Bind::bound(&mut open))
+            .buttons([
+                FooterButton::new("Discard and Quit", DialogRole::Accept),
+                FooterButton::new("Cancel", DialogRole::Cancel),
+            ])
+            .show(ui, |ui, _| {
+                let message = if dirty_count == 1 {
+                    "One open document has unsaved changes. Cancel to save it first.".to_string()
+                } else {
+                    format!(
+                        "{dirty_count} open documents have unsaved changes. Cancel to save them first."
+                    )
+                };
+                let _ = craft_ui::display::Text::new(message).show(ui);
+            });
+        if shown.output.picked == Some(0) {
+            self.pending_quit = false;
+            self.discard_all_recovery_snapshots();
+            self.quit_confirmed = true;
+            self.quit_requested = true;
+        } else if !open || shown.output.closed.is_some() {
+            self.pending_quit = false;
         }
     }
 }

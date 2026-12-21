@@ -340,7 +340,7 @@ impl StencilApp {
                         .max_decimals(3)
                         .unit(panels::unit_text(unit))
                         .show(ui);
-                    if let Some(v) = live_number(&edit.events) {
+                    if let Some(v) = crate::committed_number(&edit.events) {
                         *value = v / per;
                         true
                     } else {
@@ -368,7 +368,7 @@ impl StencilApp {
                         .range(1.0..=100.0)
                         .max_decimals(0)
                         .show(ui);
-                    if let Some(v) = live_number(&edit.events) {
+                    if let Some(v) = crate::committed_number(&edit.events) {
                         passes = v;
                         settings.passes = passes.round().max(1.0) as u32;
                     }

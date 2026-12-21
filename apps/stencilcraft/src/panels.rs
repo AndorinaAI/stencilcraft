@@ -1133,15 +1133,19 @@ impl StencilApp {
         }
         if cancel {
             self.panels.offset.armed = false;
+            self.panels.offset_preview = None;
         }
         if apply {
             let command = self.panels.offset.command(self.selected_shapes.clone());
             self.run_adding(command, false, "offset added");
             self.panels.offset.armed = false;
+            self.panels.offset_preview = None;
         }
         self.panels.offset_preview_shown = self.panels.offset.armed && any;
         if self.panels.offset_preview_shown {
             self.refresh_offset_preview();
+        } else {
+            self.panels.offset_preview = None;
         }
     }
 

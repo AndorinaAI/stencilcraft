@@ -273,7 +273,7 @@ impl StencilApp {
                     });
                 match loaded {
                     Ok(doc) => {
-                        if self.install_opened_document(doc, None) {
+                        if self.install_opened_document(doc, None, Some(&name)) {
                             self.doc_title = std::path::Path::new(&name)
                                 .file_stem()
                                 .and_then(|stem| stem.to_str())
