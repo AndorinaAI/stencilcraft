@@ -12,10 +12,12 @@ use craft_host::target::{Backend, ShellInfo};
 use craft_host::{AppInfo, Host};
 use craft_i18n::Lang;
 use craft_keymap::{Chord, Key, Mods};
+use craft_ui::contract::Tracked;
 use craft_ui::fonts::{I18nScripts, UiFonts};
 use craft_ui::runtime::InstallSpec;
 use craft_ui::runtime::commands::{
-    AppCatalog, Binding, CommandDef, CommandInput, CommandKind, Dispatch, FirePhase, Scope,
+    AppCatalog, Binding, CommandDef, CommandInput, CommandKind, CommandSet, CommandState,
+    CommandStates, Dispatch, EditCommands, FirePhase, Scope,
 };
 use craft_ui::runtime::env::{Direction, SystemReader};
 use craft_ui::runtime::focus::{EditSet, KeyUse};
@@ -155,12 +157,61 @@ pub fn install_fonts(ctx: &egui::Context, lang: Lang) {
     let _ = ui_fonts_for(lang).languages(&codes).install(ctx);
 }
 
-/// Before each frame, from `raw_input_hook`: the app's theme as the runtime's root, and its host.
+/// Whether the app currently accepts document undo and redo commands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HistoryAvailability {
+    pub can_undo: bool,
+    pub can_redo: bool,
+}
+
+/// An app-scope command emitted by the framework runtime (`FrameOutput::fired`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FiredAction {
+    Tool(crate::ActiveTool),
+    Undo,
+    Redo,
+}
+
+/// App-scope command states published to the framework runtime each frame.
+#[derive(Default)]
+pub struct CommandBridge {
+    history: Option<HistoryAvailability>,
+    states: Option<Tracked<CommandStates>>,
+}
+
+impl CommandBridge {
+    fn sync(&mut self, availability: HistoryAvailability) -> &Tracked<CommandStates> {
+        let states = self
+            .states
+            .get_or_insert_with(|| Tracked::new(CommandStates::new()));
+        if self.history != Some(availability) {
+            self.history = Some(availability);
+            states.edit(|states| {
+                states.set(
+                    EditCommands::Undo,
+                    CommandState::new().enabled(availability.can_undo),
+                );
+                states.set(
+                    EditCommands::Redo,
+                    CommandState::new().enabled(availability.can_redo),
+                );
+            });
+        }
+        states
+    }
+}
+
+/// Before each frame, from `raw_input_hook`: drains commands fired by the runtime (such as
+/// tool-rail picks and undo/redo fall-through from focused fields or floating panels), lets
+/// `apply` mutate app state and return the updated undo/redo availability, then hands the
+/// runtime the app's theme, host, tool catalog and command states.
 /// StencilCraft binds neither F6 nor Tab, so no framework binding is unbound.
 pub fn before_input(
     ctx: &egui::Context,
     theme: stencilcraft_ui_egui::ColorTheme,
-) -> Option<crate::ActiveTool> {
+    bridge: &mut CommandBridge,
+    apply: impl FnOnce(Vec<FiredAction>) -> HistoryAvailability,
+) {
     let lang = crate::i18n::current();
     let rtl = crate::i18n::is_rtl_lang(lang);
     let dir = if rtl { Direction::Rtl } else { Direction::Ltr };
@@ -169,23 +220,37 @@ pub fn before_input(
             style.right_to_left = rtl;
         }
     });
-    let mut tool = None;
     embed::before_input(ctx, |output| {
-        tool = output.fired.into_iter().rev().find_map(|fired| {
-            if fired.phase == FirePhase::Press {
-                crate::ActiveTool::from_command_id(&fired.command.id)
-            } else {
-                None
+        let mut actions = Vec::new();
+        for fired in output.fired {
+            match EditCommands::from_ref(&fired.command) {
+                Some(EditCommands::Undo)
+                    if matches!(fired.phase, FirePhase::Press | FirePhase::Repeat) =>
+                {
+                    actions.push(FiredAction::Undo);
+                }
+                Some(EditCommands::Redo)
+                    if matches!(fired.phase, FirePhase::Press | FirePhase::Repeat) =>
+                {
+                    actions.push(FiredAction::Redo);
+                }
+                _ if fired.phase == FirePhase::Press => {
+                    if let Some(tool) = crate::ActiveTool::from_command_id(&fired.command.id) {
+                        actions.push(FiredAction::Tool(tool));
+                    }
+                }
+                _ => {}
             }
-        });
-        let mut input = FrameInput::new(stencilcraft_ui_egui::root_env(theme).direction(dir))
-            .host(host_for(lang));
-        if let Some(catalog) = tool_catalog(lang) {
-            input = input.commands(CommandInput::new().catalog(catalog));
         }
-        input
+        let history = apply(actions);
+        let mut commands = CommandInput::new().states(bridge.sync(history));
+        if let Some(catalog) = tool_catalog(lang) {
+            commands = commands.catalog(catalog);
+        }
+        FrameInput::new(stencilcraft_ui_egui::root_env(theme).direction(dir))
+            .host(host_for(lang))
+            .commands(commands)
     });
-    tool
 }
 
 /// Each pass, first in `ui`: hands the runtime the native window.

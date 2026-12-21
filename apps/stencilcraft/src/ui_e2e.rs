@@ -1561,3 +1561,382 @@ fn brush_preview_tracks_the_diameter_at_the_current_zoom() {
         assert_eq!(brush.stroke.width, app.erase_colour.brush_mm as f32 * zoom);
     }
 }
+
+fn press_chord(h: &mut App, mods: craft_keymap::Mods, key: craft_keymap::Key) {
+    let platform = craft_keymap::egui::platform(&h.ctx);
+    let (egui_key, modifiers) = craft_keymap::Chord::new(mods, key).to_egui_input(platform);
+    h.event(egui::Event::Key {
+        key: egui_key,
+        physical_key: Some(egui_key),
+        pressed: true,
+        repeat: false,
+        modifiers,
+    });
+    h.run_steps(2);
+    h.event(egui::Event::Key {
+        key: egui_key,
+        physical_key: Some(egui_key),
+        pressed: false,
+        repeat: false,
+        modifiers,
+    });
+    h.run_steps(4);
+}
+
+fn click_at(h: &mut App, pos: egui::Pos2) {
+    h.event(egui::Event::PointerMoved(pos));
+    h.run_steps(1);
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.run_steps(1);
+    }
+    h.run_steps(3);
+}
+
+fn options_width_field_center(h: &App) -> egui::Pos2 {
+    h.query_all_by_label("W")
+        .find(|node| {
+            matches!(
+                node.accesskit_node().role(),
+                egui::accesskit::Role::TextInput | egui::accesskit::Role::SpinButton
+            )
+        })
+        .expect("options bar W number field")
+        .rect()
+        .center()
+}
+
+fn selected_width(app: &StencilApp) -> f64 {
+    use stencilcraft_geom::Shape as _;
+    let id = app.selected_shapes[0];
+    app.engine
+        .doc
+        .get_shape(id)
+        .expect("selected shape")
+        .path
+        .bounding_box()
+        .width()
+}
+
+#[test]
+fn cmd_z_and_cmd_shift_z_work_after_committing_a_number_field() {
+    use craft_keymap::{Key, Mods};
+    let mut h = boot_app();
+    h.state_mut().run_command(Command::ShapeAddRect {
+        x: 10.0,
+        y: 10.0,
+        width: 40.0,
+        height: 30.0,
+    });
+    h.state_mut().select_latest_shape();
+    h.run_steps(6);
+    assert_eq!(h.state().engine.undo_labels().len(), 1);
+    assert!((selected_width(h.state()) - 40.0).abs() < 1e-3);
+
+    let field_pos = options_width_field_center(&h);
+    click_at(&mut h, field_pos);
+    press_chord(&mut h, Mods::CMD, Key::A);
+    h.event(egui::Event::Text("80".to_string()));
+    h.run_steps(2);
+    press_chord(&mut h, Mods::NONE, Key::Enter);
+    assert!((selected_width(h.state()) - 80.0).abs() < 1e-3);
+    assert_eq!(h.state().engine.undo_labels().len(), 2);
+    assert!(
+        crate::framework::editing_text(&h.ctx),
+        "field keeps focus after Enter"
+    );
+
+    press_chord(&mut h, Mods::CMD, Key::Z);
+    assert!(
+        (selected_width(h.state()) - 40.0).abs() < 1e-3,
+        "Cmd+Z reverts width after Enter"
+    );
+    assert_eq!(h.state().engine.undo_labels().len(), 1);
+    assert_eq!(h.state().engine.redo_labels().len(), 1);
+
+    let cmd_shift = Mods {
+        shift: true,
+        ..Mods::CMD
+    };
+    press_chord(&mut h, cmd_shift, Key::Z);
+    assert!(
+        (selected_width(h.state()) - 80.0).abs() < 1e-3,
+        "Cmd+Shift+Z restores width"
+    );
+    assert_eq!(h.state().engine.undo_labels().len(), 2);
+    assert!(h.state().engine.redo_labels().is_empty());
+
+    // Stepping with Up arrow commits a change while keeping focus.
+    press_chord(&mut h, Mods::NONE, Key::Up);
+    let stepped = selected_width(h.state());
+    assert!(stepped > 80.0, "Up arrow steps width: {stepped}");
+    assert_eq!(h.state().engine.undo_labels().len(), 3);
+
+    press_chord(&mut h, Mods::CMD, Key::Z);
+    assert!((selected_width(h.state()) - 80.0).abs() < 1e-3);
+    assert_eq!(h.state().engine.undo_labels().len(), 2);
+    assert_eq!(h.state().engine.redo_labels().len(), 1);
+
+    press_chord(&mut h, cmd_shift, Key::Z);
+    assert!((selected_width(h.state()) - stepped).abs() < 1e-3);
+    assert_eq!(h.state().engine.undo_labels().len(), 3);
+    assert!(h.state().engine.redo_labels().is_empty());
+}
+
+#[test]
+fn cmd_z_and_cmd_shift_z_work_with_a_floating_panel_open() {
+    use craft_behavior::dock::Action;
+    use craft_keymap::{Key, Mods};
+    let mut h = boot_app();
+    for x in [10.0, 60.0] {
+        h.state_mut().run_command(Command::ShapeAddRect {
+            x,
+            y: 10.0,
+            width: 30.0,
+            height: 20.0,
+        });
+    }
+    h.state_mut()
+        .handle_menu_action(crate::TopMenuAction::ShowPanel(
+            crate::WorkspacePanel::History,
+        ));
+    std::sync::Arc::make_mut(&mut h.state_mut().workspace)
+        .apply(
+            Action::float(
+                crate::WorkspacePanel::History,
+                egui::Rect::from_min_size(egui::pos2(420.0, 140.0), egui::vec2(280.0, 320.0)),
+            ),
+            false,
+            crate::panel_permissions,
+        )
+        .expect("float History panel");
+    h.run_steps(8);
+    assert!(
+        craft_ui::runtime::overlay::any_open(&h.ctx, craft_ui::runtime::overlay::OpenFilter::Keys),
+        "floating panel registers as a key-taking overlay"
+    );
+
+    press_chord(&mut h, Mods::CMD, Key::Z);
+    assert_eq!(h.state().engine.doc.shape_count(), 1);
+    assert_eq!(h.state().engine.undo_labels().len(), 1);
+    assert_eq!(h.state().engine.redo_labels().len(), 1);
+
+    let cmd_shift = Mods {
+        shift: true,
+        ..Mods::CMD
+    };
+    press_chord(&mut h, cmd_shift, Key::Z);
+    assert_eq!(h.state().engine.doc.shape_count(), 2);
+    assert_eq!(h.state().engine.undo_labels().len(), 2);
+    assert!(h.state().engine.redo_labels().is_empty());
+}
+
+#[test]
+fn cmd_z_and_cmd_shift_z_on_macos_native_menu_step_once_and_work_from_fields() {
+    use craft_keymap::{Chord, Key, Mods};
+    use std::sync::{Arc, Mutex};
+
+    struct MockMacMenu {
+        events: Arc<Mutex<Vec<craft_menu::Event>>>,
+        synced: Arc<Mutex<Option<craft_menu::MenuBar>>>,
+    }
+
+    impl craft_menu::Backend for MockMacMenu {
+        fn sync(&mut self, bar: &craft_menu::MenuBar) {
+            *self.synced.lock().unwrap() = Some(bar.clone());
+        }
+
+        fn drain(&mut self) -> Vec<craft_menu::Event> {
+            std::mem::take(&mut *self.events.lock().unwrap())
+        }
+
+        fn attach(&mut self, _dispatch: craft_menu::Dispatch) {}
+    }
+
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let synced = Arc::new(Mutex::new(None));
+    let mut h = boot_app();
+    h.ctx.set_os(egui::os::OperatingSystem::Mac);
+    let state = crate::menus::native::State::with_backend(
+        h.state(),
+        &h.ctx,
+        Box::new(MockMacMenu {
+            events: Arc::clone(&events),
+            synced: Arc::clone(&synced),
+        }),
+    );
+    h.state_mut().set_native_menu_for_test(state);
+
+    for x in [10.0, 60.0] {
+        h.state_mut().run_command(Command::ShapeAddRect {
+            x,
+            y: 10.0,
+            width: 40.0,
+            height: 30.0,
+        });
+    }
+    h.state_mut().select_latest_shape();
+    h.run_steps(6);
+
+    let cmd_z = Chord::new(Mods::CMD, Key::Z);
+    let cmd_shift_z = Chord::new(
+        Mods {
+            shift: true,
+            ..Mods::CMD
+        },
+        Key::Z,
+    );
+
+    let item_enabled = |label: &str| {
+        synced
+            .lock()
+            .unwrap()
+            .as_ref()
+            .expect("native menu synced")
+            .items()
+            .into_iter()
+            .find(|item| item.label == label)
+            .map(|item| item.enabled)
+    };
+    assert_eq!(item_enabled("Undo"), Some(true));
+    assert_eq!(item_enabled("Redo"), Some(false));
+
+    // Unfocused: AppKit key equivalent steps once (never double-undoes).
+    events.lock().unwrap().push(craft_menu::Event::Key(cmd_z));
+    h.run_steps(6);
+    assert_eq!(h.state().engine.doc.shape_count(), 1);
+    assert_eq!(h.state().engine.undo_labels().len(), 1);
+    assert_eq!(h.state().engine.redo_labels().len(), 1);
+    assert_eq!(item_enabled("Undo"), Some(true));
+    assert_eq!(item_enabled("Redo"), Some(true));
+
+    events
+        .lock()
+        .unwrap()
+        .push(craft_menu::Event::Key(cmd_shift_z));
+    h.run_steps(6);
+    assert_eq!(h.state().engine.doc.shape_count(), 2);
+    assert_eq!(h.state().engine.undo_labels().len(), 2);
+    assert!(h.state().engine.redo_labels().is_empty());
+
+    // Focused NumberField after Enter: key equivalents and menu clicks (Event::Tap) both work.
+    h.state_mut().select_latest_shape();
+    h.run_steps(4);
+    let field_pos = options_width_field_center(&h);
+    click_at(&mut h, field_pos);
+    press_chord(&mut h, Mods::CMD, Key::A);
+    h.event(egui::Event::Text("80".to_string()));
+    h.run_steps(2);
+    press_chord(&mut h, Mods::NONE, Key::Enter);
+    assert!((selected_width(h.state()) - 80.0).abs() < 1e-3);
+    assert_eq!(h.state().engine.undo_labels().len(), 3);
+
+    events.lock().unwrap().push(craft_menu::Event::Key(cmd_z));
+    h.run_steps(6);
+    assert!((selected_width(h.state()) - 40.0).abs() < 1e-3);
+    assert_eq!(h.state().engine.undo_labels().len(), 2);
+    assert_eq!(h.state().engine.redo_labels().len(), 1);
+
+    events
+        .lock()
+        .unwrap()
+        .push(craft_menu::Event::Key(cmd_shift_z));
+    h.run_steps(6);
+    assert!((selected_width(h.state()) - 80.0).abs() < 1e-3);
+    assert_eq!(h.state().engine.undo_labels().len(), 3);
+    assert!(h.state().engine.redo_labels().is_empty());
+
+    events.lock().unwrap().push(craft_menu::Event::Tap(cmd_z));
+    h.run_steps(6);
+    assert!((selected_width(h.state()) - 40.0).abs() < 1e-3);
+    assert_eq!(h.state().engine.undo_labels().len(), 2);
+
+    events
+        .lock()
+        .unwrap()
+        .push(craft_menu::Event::Tap(cmd_shift_z));
+    h.run_steps(6);
+    assert!((selected_width(h.state()) - 80.0).abs() < 1e-3);
+    assert_eq!(h.state().engine.undo_labels().len(), 3);
+}
+
+#[test]
+fn cmd_z_and_cmd_shift_z_keep_local_field_undo_and_modal_isolation() {
+    use craft_keymap::{Key, Mods};
+    let mut h = boot_app();
+    h.state_mut().run_command(Command::ShapeAddRect {
+        x: 10.0,
+        y: 10.0,
+        width: 40.0,
+        height: 30.0,
+    });
+    h.state_mut().select_latest_shape();
+    h.run_steps(6);
+    assert_eq!(h.state().engine.undo_labels().len(), 1);
+
+    // Uncommitted typing in a field undoes locally without altering document history.
+    let field_pos = options_width_field_center(&h);
+    click_at(&mut h, field_pos);
+    press_chord(&mut h, Mods::CMD, Key::A);
+    h.event(egui::Event::Text("99".to_string()));
+    h.run_steps(2);
+    press_chord(&mut h, Mods::CMD, Key::Z);
+    assert_eq!(h.state().engine.doc.shape_count(), 1);
+    assert_eq!(h.state().engine.undo_labels().len(), 1);
+    assert!(h.state().engine.redo_labels().is_empty());
+
+    // Open a modal dialog: Cmd+Z must not undo the document behind the modal.
+    press_chord(&mut h, Mods::NONE, Key::Escape);
+    h.state_mut().new_doc.open = true;
+    h.run_steps(6);
+    let before_modal = h.state().engine.undo_labels().len();
+    press_chord(&mut h, Mods::CMD, Key::Z);
+    assert_eq!(h.state().engine.doc.shape_count(), 1);
+    assert_eq!(h.state().engine.undo_labels().len(), before_modal);
+    assert!(h.state().engine.redo_labels().is_empty());
+}
+
+#[test]
+fn cmd_z_and_cmd_shift_z_work_after_clicking_history_panel_row() {
+    use craft_keymap::{Key, Mods};
+    let mut h = boot_app();
+    for x in [10.0, 60.0] {
+        h.state_mut().run_command(Command::ShapeAddRect {
+            x,
+            y: 10.0,
+            width: 30.0,
+            height: 20.0,
+        });
+    }
+    h.state_mut()
+        .handle_menu_action(crate::TopMenuAction::ShowPanel(
+            crate::WorkspacePanel::History,
+        ));
+    h.run_steps(8);
+    let step_row = h
+        .query_all_by_label_contains("Add rect")
+        .next()
+        .expect("history step row")
+        .rect()
+        .center();
+    click_at(&mut h, step_row);
+    assert_eq!(h.state().engine.undo_labels().len(), 1);
+    assert_eq!(h.state().engine.redo_labels().len(), 1);
+
+    press_chord(&mut h, Mods::CMD, Key::Z);
+    assert_eq!(h.state().engine.undo_labels().len(), 0);
+    assert_eq!(h.state().engine.redo_labels().len(), 2);
+
+    let cmd_shift = Mods {
+        shift: true,
+        ..Mods::CMD
+    };
+    press_chord(&mut h, cmd_shift, Key::Z);
+    assert_eq!(h.state().engine.undo_labels().len(), 1);
+    assert_eq!(h.state().engine.redo_labels().len(), 1);
+}

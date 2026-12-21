@@ -434,7 +434,7 @@ impl StencilApp {
 
     /// Undo or redo while typing: the caret stays in the text; undoing its first letter ends
     /// the shape but keeps typing at the same place.
-    fn text_session_history(&mut self, redo: bool) {
+    pub(crate) fn text_session_history(&mut self, redo: bool) {
         let done = if redo {
             self.engine.redo()
         } else {

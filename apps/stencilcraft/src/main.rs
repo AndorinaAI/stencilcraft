@@ -1821,6 +1821,8 @@ pub struct StencilApp {
     pub engine: stencilcraft_engine::Engine,
     /// The native menu, when the platform can install one; otherwise keep the window menu.
     native_menu: Option<menus::native::State>,
+    /// App-scope command states published to the Craft runtime (Undo/Redo availability).
+    command_bridge: framework::CommandBridge,
     pub view: stencilcraft_ui_egui::View,
     pub pending_view_command: Option<CanvasViewCommand>,
     /// Apply status-bar zoom changes at the canvas center once its bounds are known.
@@ -2309,6 +2311,7 @@ impl StencilApp {
             panel_specs: Tracked::new(WorkspaceSpecs::default()),
             engine,
             native_menu: None,
+            command_bridge: framework::CommandBridge::default(),
             view: stencilcraft_ui_egui::View::default(),
             pending_view_command: None,
             pending_zoom: None,
@@ -3839,7 +3842,7 @@ impl StencilApp {
                     chosen = Some(action);
                 }
             };
-        item(ui, "Undo", self.engine.can_undo(), TopMenuAction::Undo);
+        item(ui, "Undo", self.can_undo_action(), TopMenuAction::Undo);
         item(ui, "Redo", self.engine.can_redo(), TopMenuAction::Redo);
         Divider::horizontal().show(ui);
         if any {
@@ -4196,16 +4199,74 @@ impl StencilApp {
         !operation_wins && !self.selected_shapes.is_empty()
     }
 
+    /// Whether an application modal dialog is currently open.
+    pub(crate) fn modal_open(&self) -> bool {
+        self.new_doc.open
+            || self.tabs.pending_close.is_some()
+            || self.spelling.is_some()
+            || self.about_open
+            || self.design_file_reference.is_some()
+            || self.confirm_restore_defaults
+            || self.import_error.is_some()
+            || self.print_preview.is_some()
+    }
+
+    /// Whether Undo has an active draft step or document history entry to revert.
+    pub(crate) fn can_undo_action(&self) -> bool {
+        self.engine.can_undo() || self.pen_drawing() || self.click_draft.is_some()
+    }
+
+    fn history_availability(&self) -> framework::HistoryAvailability {
+        let active = !self.send_mode && !self.modal_open();
+        framework::HistoryAvailability {
+            can_undo: active && self.can_undo_action(),
+            can_redo: active && self.engine.can_redo(),
+        }
+    }
+
+    /// Undo the active canvas edit (text session, polyline/curve draft, pen draft) or the
+    /// latest document command.
+    pub(crate) fn perform_undo(&mut self) {
+        if self.text_session.is_some() {
+            self.text_session_history(false);
+        } else if let Some(draft) = self.click_draft.as_mut() {
+            if !draft.undo() {
+                self.click_draft = None;
+            }
+        } else if self.pen_drawing() {
+            self.pen_undo_requested = true;
+        } else {
+            let _ = self.engine.undo();
+            self.retain_valid_selection();
+        }
+    }
+
+    /// Redo the active canvas text session edit or the latest undone document command.
+    pub(crate) fn perform_redo(&mut self) {
+        if self.text_session.is_some() {
+            self.text_session_history(true);
+        } else {
+            let _ = self.engine.redo();
+            self.retain_valid_selection();
+        }
+    }
+
     pub fn handle_keyboard_shortcuts(&mut self, ctx: &egui::Context) {
         stencilcraft_ui_egui::set_length_unit(self.prefs.length_unit);
         self.snap_suspended = craft_ui::runtime::pointer::mods(ctx).cmd;
-        // Import can fail before the dialog has mounted its first frame.
-        if self.import_error.is_some() {
+        // Modal dialogs can open before their first frame mounts an overlay.
+        if self.modal_open() {
             return;
         }
         // Let the top layer handle Escape and navigation before any canvas shortcut.
         if craft_ui::runtime::overlay::any_open(ctx, craft_ui::runtime::overlay::OpenFilter::Keys) {
             return;
+        }
+        // Raw shortcut dispatch owns key-driven commands while no overlay or text field holds
+        // the keyboard; drain matching key-fired app commands so before_input does not replay
+        // them on the next frame.
+        if !crate::framework::editing_text(ctx) {
+            let _ = craft_ui::runtime::commands::take_key_fired(ctx);
         }
         // Typing on the canvas takes every plain key; Cmd shortcuts other than undo still work.
         self.handle_text_session_keys(ctx);
@@ -4356,15 +4417,9 @@ impl StencilApp {
         } else if take_shortcut(ctx, Mods::CMD, Key::D) {
             self.duplicate_selection();
         } else if take_shortcut(ctx, CMD_SHIFT, Key::Z) || take_shortcut(ctx, Mods::CMD, Key::Y) {
-            let _ = self.engine.redo();
-            self.retain_valid_selection();
+            self.perform_redo();
         } else if take_shortcut(ctx, Mods::CMD, Key::Z) {
-            if self.pen_drawing() {
-                self.pen_undo_requested = true;
-            } else {
-                let _ = self.engine.undo();
-                self.retain_valid_selection();
-            }
+            self.perform_undo();
         } else if take_shortcut(ctx, CMD_SHIFT, Key::R) {
             self.prefs.show_rulers = !self.prefs.show_rulers;
             self.save_prefs();
@@ -4443,6 +4498,11 @@ impl StencilApp {
             Ok(_) => {}
             Err(error) => self.status = format!("import failed: {error}"),
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_native_menu_for_test(&mut self, menu: menus::native::State) {
+        self.native_menu = Some(menu);
     }
 
     /// The import options Preferences › Import set for the file at `path`: DXF fits the
@@ -4989,14 +5049,8 @@ impl StencilApp {
                     }
                 }
             }
-            TopMenuAction::Undo => {
-                let _ = self.engine.undo();
-                self.retain_valid_selection();
-            }
-            TopMenuAction::Redo => {
-                let _ = self.engine.redo();
-                self.retain_valid_selection();
-            }
+            TopMenuAction::Undo => self.perform_undo(),
+            TopMenuAction::Redo => self.perform_redo(),
             TopMenuAction::Duplicate => self.duplicate_selection(),
             TopMenuAction::Group => self.group_selection(),
             TopMenuAction::FitImageToBoard => {
@@ -5401,7 +5455,7 @@ impl StencilApp {
         let mut redo_clicked = false;
         let mut switch_theme_clicked = false;
 
-        let can_undo = self.engine.can_undo();
+        let can_undo = self.can_undo_action();
         let can_redo = self.engine.can_redo();
         let (theme_icon, next_theme) = match self.theme {
             stencilcraft_ui_egui::ColorTheme::Dark => {
@@ -5463,12 +5517,10 @@ impl StencilApp {
         }
 
         if undo_clicked {
-            let _ = self.engine.undo();
-            self.retain_valid_selection();
+            self.perform_undo();
         }
         if redo_clicked {
-            let _ = self.engine.redo();
-            self.retain_valid_selection();
+            self.perform_redo();
         }
         if switch_theme_clicked {
             self.theme = next_theme;
@@ -8766,9 +8818,23 @@ impl eframe::App for StencilApp {
             menu.poll(self, ctx, raw_input);
             self.native_menu = Some(menu);
         }
-        if let Some(tool) = framework::before_input(ctx, self.theme) {
-            self.active_tool = tool;
-        }
+        let mut bridge = std::mem::take(&mut self.command_bridge);
+        framework::before_input(ctx, self.theme, &mut bridge, |actions| {
+            for action in actions {
+                match action {
+                    framework::FiredAction::Tool(tool) => self.active_tool = tool,
+                    framework::FiredAction::Undo if !self.send_mode && !self.modal_open() => {
+                        self.perform_undo();
+                    }
+                    framework::FiredAction::Redo if !self.send_mode && !self.modal_open() => {
+                        self.perform_redo();
+                    }
+                    framework::FiredAction::Undo | framework::FiredAction::Redo => {}
+                }
+            }
+            self.history_availability()
+        });
+        self.command_bridge = bridge;
     }
 
     /// The window's background, which shows in the gaps between docked panels: the theme's
@@ -10821,7 +10887,11 @@ mod tests {
         });
         let screen_rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
         let send_key = |app: &mut StencilApp, key: Option<(egui::Key, egui::Modifiers)>| {
-            let _ = crate::framework::before_input(&ctx, app.theme);
+            let mut bridge = std::mem::take(&mut app.command_bridge);
+            crate::framework::before_input(&ctx, app.theme, &mut bridge, |_| {
+                app.history_availability()
+            });
+            app.command_bridge = bridge;
             let events = key
                 .into_iter()
                 .map(|(k, modifiers)| egui::Event::Key {
@@ -13553,18 +13623,38 @@ profiles = [
         let ctx = egui::Context::default();
         crate::framework::install_headless(&ctx).unwrap();
 
+        let mut bridge = crate::framework::CommandBridge::default();
+        let none = crate::framework::HistoryAvailability {
+            can_undo: false,
+            can_redo: false,
+        };
         crate::i18n::set_current(craft_i18n::Lang::EN);
-        let _ = crate::framework::before_input(&ctx, stencilcraft_ui_egui::ColorTheme::Dark);
+        crate::framework::before_input(
+            &ctx,
+            stencilcraft_ui_egui::ColorTheme::Dark,
+            &mut bridge,
+            |_| none,
+        );
         assert!(!ctx.global_style().right_to_left);
 
         if let Some(he) = crate::i18n::shared().from_code("he") {
             crate::i18n::set_current(he);
             crate::framework::install_fonts(&ctx, he);
-            let _ = crate::framework::before_input(&ctx, stencilcraft_ui_egui::ColorTheme::Dark);
+            crate::framework::before_input(
+                &ctx,
+                stencilcraft_ui_egui::ColorTheme::Dark,
+                &mut bridge,
+                |_| none,
+            );
             assert!(ctx.global_style().right_to_left);
 
             crate::i18n::set_current(craft_i18n::Lang::EN);
-            let _ = crate::framework::before_input(&ctx, stencilcraft_ui_egui::ColorTheme::Dark);
+            crate::framework::before_input(
+                &ctx,
+                stencilcraft_ui_egui::ColorTheme::Dark,
+                &mut bridge,
+                |_| none,
+            );
             assert!(!ctx.global_style().right_to_left);
         }
     }

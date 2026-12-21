@@ -35,6 +35,22 @@ impl State {
         })
     }
 
+    #[cfg(test)]
+    pub fn with_backend(
+        app: &StencilApp,
+        ctx: &egui::Context,
+        backend: Box<dyn craft_menu::Backend>,
+    ) -> Self {
+        let mut menu = NativeMenu::new(backend);
+        menu.set_gate(gate(app, ctx));
+        let (bar, _) = model(app, text_active(app, ctx));
+        let _ = menu.sync_with(&bar, || layout(&bar));
+        Self {
+            menu,
+            pending: Vec::new(),
+        }
+    }
+
     pub fn poll(&mut self, app: &StencilApp, ctx: &egui::Context, input: &mut egui::RawInput) {
         self.menu.poll(ctx);
         self.menu.set_gate(gate(app, ctx));
@@ -79,14 +95,7 @@ fn text_active(app: &StencilApp, ctx: &egui::Context) -> bool {
 
 fn gate(app: &StencilApp, ctx: &egui::Context) -> Gate {
     Gate::default()
-        .modal(
-            app.new_doc.open
-                || app.tabs.pending_close.is_some()
-                || app.spelling.is_some()
-                || app.confirm_restore_defaults
-                || app.import_error.is_some()
-                || app.print_preview.is_some(),
-        )
+        .modal(app.modal_open())
         .text_editing(text_active(app, ctx))
 }
 
@@ -102,8 +111,13 @@ fn layout(bar: &MenuBar) -> Layout {
 // Edit commands invoked via a native click must stay with the focused editor, just as key
 // equivalents do. Sending events keeps even canvas text on its existing editing path.
 fn text_edit(action: A, ctx: &egui::Context, input: &mut egui::RawInput) -> bool {
-    use egui::{Event, Key, Modifiers};
-    let (key, modifiers) = match action {
+    use craft_keymap::{Chord, Key, Mods};
+    use egui::Event;
+    let cmd_shift = Mods {
+        shift: true,
+        ..Mods::CMD
+    };
+    let (mods, key) = match action {
         A::Copy => {
             input.events.push(Event::Copy);
             return true;
@@ -116,19 +130,23 @@ fn text_edit(action: A, ctx: &egui::Context, input: &mut egui::RawInput) -> bool
             ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste);
             return true;
         }
-        A::Undo => (Key::Z, Modifiers::COMMAND),
-        A::Redo => (Key::Z, Modifiers::COMMAND | Modifiers::SHIFT),
-        A::SelectAll if crate::framework::editing_text(ctx) => (Key::A, Modifiers::COMMAND),
-        A::Delete => (Key::Delete, Modifiers::NONE),
+        A::Undo => (Mods::CMD, Key::Z),
+        A::Redo => (cmd_shift, Key::Z),
+        A::SelectAll if crate::framework::editing_text(ctx) => (Mods::CMD, Key::A),
+        A::Delete => (Mods::NONE, Key::Delete),
         _ => return false,
     };
-    input.events.push(Event::Key {
-        key,
-        physical_key: Some(key),
-        pressed: true,
-        repeat: false,
-        modifiers,
-    });
+    let platform = craft_keymap::egui::platform(ctx);
+    let (key, modifiers) = Chord::new(mods, key).to_egui_input(platform);
+    for pressed in [true, false] {
+        input.events.push(Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed,
+            repeat: false,
+            modifiers,
+        });
+    }
     true
 }
 

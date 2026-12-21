@@ -410,7 +410,7 @@ fn edit_menu(app: &StencilApp) -> Vec<MenuEntry<A>> {
     vec![
         item("Undo", A::Undo)
             .shortcut(Chord::new(Mods::CMD, Key::Z))
-            .enabled(app.engine.can_undo())
+            .enabled(app.can_undo_action())
             .into(),
         item("Redo", A::Redo)
             .shortcut(Chord::new(CMD_SHIFT, Key::Z))
