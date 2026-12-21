@@ -121,10 +121,21 @@ fn axis_tiles(span: f64, sheet: f64, advance: f64) -> usize {
     (extra as usize).saturating_add(1)
 }
 
-/// Do the two rectangles share interior area? A shape partly covering a tile
-/// must appear on that tile too, so the test is strict overlap of open boxes.
+/// Do the two rectangles share area, or does a degenerate zero-width/zero-height line lie on
+/// the tile boundary? A 2D shape requires strict interior overlap so it does not bleed onto an
+/// adjacent tile, while horizontal/vertical lines along a sheet edge are still kept.
 fn rects_touch(a: kurbo::Rect, b: kurbo::Rect) -> bool {
-    a.x0 < b.x1 && b.x0 < a.x1 && a.y0 < b.y1 && b.y0 < a.y1
+    let x_touch = if a.width() == 0.0 {
+        a.x0 >= b.x0 && a.x0 <= b.x1
+    } else {
+        a.x0 < b.x1 && b.x0 < a.x1
+    };
+    let y_touch = if a.height() == 0.0 {
+        a.y0 >= b.y0 && a.y0 <= b.y1
+    } else {
+        a.y0 < b.y1 && b.y0 < a.y1
+    };
+    x_touch && y_touch
 }
 
 /// Apply an affine transform to a path element-wise: the element grammar stays
@@ -742,5 +753,34 @@ mod tests {
             "shape touches the sheet's bottom edge: {b:?}"
         );
         assert!(b.x1 <= 210.0 + 1e-6 && b.y1 <= 110.0 + 1e-6, "{b:?}");
+    }
+
+    #[test]
+    fn edge_aligned_line_is_kept_on_its_sheet() {
+        let mut doc = Document::default();
+        doc.board.width_mm = 100.0;
+        doc.board.height_mm = 100.0;
+        let mut top_edge = kurbo::BezPath::new();
+        top_edge.move_to((10.0, 0.0));
+        top_edge.line_to((90.0, 0.0));
+        let id = doc.push_shape(0, top_edge).unwrap().id;
+        doc.operations = vec![stencilcraft_doc::Operation {
+            id: 1,
+            name: "cut".into(),
+            kind: stencilcraft_doc::OperationKind::Cut,
+            settings: Default::default(),
+            color: None,
+            visible: true,
+            locked: false,
+            members: vec![id],
+            icon: None,
+        }];
+        let pieces = tile_document(&doc, 100.0, 100.0, 0.0).unwrap();
+        assert_eq!(pieces.len(), 1);
+        assert_eq!(
+            pieces[0].shape_count(),
+            1,
+            "zero-height line along sheet edge must not be dropped"
+        );
     }
 }

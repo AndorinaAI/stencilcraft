@@ -122,7 +122,10 @@ pub fn run_pipeline(
                     .map_err(|e| PipelineError::User(e.to_string()))?,
             )
         }
-        None => None,
+        None => stencilcraft_kerf::apply_for_export(doc, kerf_options)
+            .map_err(|e| PipelineError::User(e.to_string()))?
+            .into_owned()
+            .into(),
     };
     let working = compensated.as_ref().unwrap_or(doc);
 

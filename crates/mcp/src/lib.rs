@@ -293,7 +293,12 @@ impl Session {
                             .map_err(|e| ProtocolError::Bad(e.to_string()))?
                     }
                     Some(serde_json::Value::Bool(false)) | None => {
-                        stencilcraft_import::write_document(&self.engine.doc, "svg", 300.0)
+                        let working = stencilcraft_kerf::apply_for_export(
+                            &self.engine.doc,
+                            &Default::default(),
+                        )
+                        .map_err(|e| ProtocolError::Bad(e.to_string()))?;
+                        stencilcraft_import::write_document(&working, "svg", 300.0)
                             .map_err(|e| ProtocolError::Bad(e.to_string()))?
                     }
                     _ => return Err(ProtocolError::Bad("artwork must be a boolean".into())),
@@ -304,7 +309,10 @@ impl Session {
             }
             "export.dxf" => {
                 let path = str_param(params, "path")?;
-                let text = stencilcraft_import::write_document(&self.engine.doc, "dxf", 300.0)
+                let working =
+                    stencilcraft_kerf::apply_for_export(&self.engine.doc, &Default::default())
+                        .map_err(|e| ProtocolError::Bad(e.to_string()))?;
+                let text = stencilcraft_import::write_document(&working, "dxf", 300.0)
                     .map_err(|e| ProtocolError::Bad(e.to_string()))?;
                 std::fs::write(&path, text)
                     .map_err(|e| ProtocolError::Bad(format!("{path}: {e}")))?;
@@ -313,7 +321,10 @@ impl Session {
             "export.gcode" => {
                 let path = str_param(params, "path")?;
                 let settings = gcode_settings(params)?;
-                let report = stencilcraft_gcode::export_report(&self.engine.doc, &settings)
+                let working =
+                    stencilcraft_kerf::apply_for_export(&self.engine.doc, &Default::default())
+                        .map_err(|e| ProtocolError::Bad(e.to_string()))?;
+                let report = stencilcraft_gcode::export_report(&working, &settings)
                     .map_err(|e| ProtocolError::Bad(e.to_string()))?;
                 std::fs::write(&path, report.text)
                     .map_err(|e| ProtocolError::Bad(format!("{path}: {e}")))?;
@@ -331,8 +342,11 @@ impl Session {
                     .get("marks")
                     .and_then(serde_json::Value::as_bool)
                     .unwrap_or(false);
+                let working =
+                    stencilcraft_kerf::apply_for_export(&self.engine.doc, &Default::default())
+                        .map_err(|e| ProtocolError::Bad(e.to_string()))?;
                 let pieces = stencilcraft_tiling::tile_document_with(
-                    &self.engine.doc,
+                    &working,
                     &stencilcraft_tiling::SheetOptions {
                         sheet_w,
                         sheet_h,
@@ -372,8 +386,11 @@ impl Session {
                     .get("scale")
                     .and_then(serde_json::Value::as_f64)
                     .unwrap_or(stencilcraft_svg::TilePreviewOptions::default().scale);
+                let working =
+                    stencilcraft_kerf::apply_for_export(&self.engine.doc, &Default::default())
+                        .map_err(|e| ProtocolError::Bad(e.to_string()))?;
                 let pieces = stencilcraft_tiling::tile_document_with(
-                    &self.engine.doc,
+                    &working,
                     &stencilcraft_tiling::SheetOptions {
                         sheet_w,
                         sheet_h,

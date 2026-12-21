@@ -101,6 +101,36 @@ pub fn apply(doc: &Document, miter_limit: f64) -> Result<Document, KerfError> {
     )
 }
 
+/// Whether `doc` has any kerf compensation to apply during export: either the document-wide
+/// kerf is enabled (`apply_to_exports && width_mm > 0`) or a visible Cut operation carries a
+/// positive per-operation `kerf_mm`.
+pub fn has_export_kerf(doc: &Document) -> bool {
+    if doc.kerf.apply_to_exports && doc.kerf.width_mm > 0.0 {
+        return true;
+    }
+    doc.operations
+        .iter()
+        .any(|op| op.visible && op.kind == OperationKind::Cut && op.settings.kerf_mm > 0.0)
+}
+
+/// Apply kerf compensation for export when enabled on the document or on a visible Cut operation.
+/// Returns `doc` borrowed untouched when no kerf compensation is active so Bezier curves stay exact.
+pub fn apply_for_export<'a>(
+    doc: &'a Document,
+    options: &OffsetOptions,
+) -> Result<std::borrow::Cow<'a, Document>, KerfError> {
+    if !has_export_kerf(doc) {
+        return Ok(std::borrow::Cow::Borrowed(doc));
+    }
+    if doc.kerf.apply_to_exports {
+        apply_with(doc, options).map(std::borrow::Cow::Owned)
+    } else {
+        let mut scoped = doc.clone();
+        scoped.kerf.width_mm = 0.0;
+        apply_with(&scoped, options).map(std::borrow::Cow::Owned)
+    }
+}
+
 /// [`apply`] with a choice of corner join and corner limit.
 pub fn apply_with(doc: &Document, options: &OffsetOptions) -> Result<Document, KerfError> {
     options.validate()?;
@@ -110,14 +140,32 @@ pub fn apply_with(doc: &Document, options: &OffsetOptions) -> Result<Document, K
             doc.kerf.width_mm
         )));
     }
-    let delta = doc.kerf.width_mm / 2.0;
     let mut out = doc.clone();
+    let mut compensated = std::collections::HashSet::new();
     for oi in 0..out.operations.len() {
         if out.operations[oi].kind != OperationKind::Cut {
             continue;
         }
+        let op_kerf = out.operations[oi].settings.kerf_mm;
+        if !op_kerf.is_finite() || op_kerf < 0.0 {
+            return Err(KerfError::Invalid(format!(
+                "operation kerf width {op_kerf} mm is not a valid non-negative width"
+            )));
+        }
+        let effective_width = if op_kerf > 0.0 {
+            op_kerf
+        } else {
+            doc.kerf.width_mm
+        };
+        if effective_width <= 0.0 {
+            continue;
+        }
+        let delta = effective_width / 2.0;
         let members = out.operations[oi].members.clone();
         for id in members {
+            if !compensated.insert(id) {
+                continue;
+            }
             if let Some(shape) = out.get_shape_mut(id) {
                 shape.path = offset_shape_path(&shape.path, delta, options, Collapsed::KeepDrawn)?;
             }
@@ -1104,5 +1152,60 @@ mod tests {
         assert_eq!(JoinStyle::parse("bevel"), Some(JoinStyle::Bevel));
         assert_eq!(JoinStyle::parse("miter"), Some(JoinStyle::Miter));
         assert_eq!(JoinStyle::parse("spiky"), None);
+    }
+
+    #[test]
+    fn apply_for_export_respects_per_op_kerf_dedups_and_preserves_curves_at_zero() {
+        let mut doc = Document::default();
+        let mut circle = kurbo::BezPath::new();
+        circle.move_to((20.0, 10.0));
+        circle.curve_to((20.0, 15.5), (15.5, 20.0), (10.0, 20.0));
+        circle.curve_to((4.5, 20.0), (0.0, 15.5), (0.0, 10.0));
+        circle.curve_to((0.0, 4.5), (4.5, 0.0), (10.0, 0.0));
+        circle.curve_to((15.5, 0.0), (20.0, 4.5), (20.0, 10.0));
+        circle.close_path();
+        let shape_id = doc.push_shape(0, circle.clone()).unwrap().id;
+        doc.operations = vec![
+            stencilcraft_doc::Operation {
+                id: 1,
+                name: "Cut 1".into(),
+                kind: OperationKind::Cut,
+                settings: Default::default(),
+                color: None,
+                visible: true,
+                locked: false,
+                members: vec![shape_id],
+                icon: None,
+            },
+            stencilcraft_doc::Operation {
+                id: 2,
+                name: "Cut 2".into(),
+                kind: OperationKind::Cut,
+                settings: Default::default(),
+                color: None,
+                visible: true,
+                locked: false,
+                members: vec![shape_id],
+                icon: None,
+            },
+        ];
+
+        let untouched = apply_for_export(&doc, &OffsetOptions::default()).unwrap();
+        assert!(matches!(untouched, std::borrow::Cow::Borrowed(_)));
+        assert_eq!(untouched.get_shape(shape_id).unwrap().path, circle);
+
+        doc.operations[0].settings.kerf_mm = 0.4;
+        doc.operations[1].settings.kerf_mm = 0.4;
+        let single_op = {
+            let mut d = doc.clone();
+            d.operations.pop();
+            apply_for_export(&d, &OffsetOptions::default())
+                .unwrap()
+                .into_owned()
+        };
+        let dual_op = apply_for_export(&doc, &OffsetOptions::default()).unwrap();
+        let b1 = single_op.get_shape(shape_id).unwrap().bounds().unwrap();
+        let b2 = dual_op.get_shape(shape_id).unwrap().bounds().unwrap();
+        assert!((b1.width() - b2.width()).abs() < 1e-6 && b2.width() > 20.3);
     }
 }

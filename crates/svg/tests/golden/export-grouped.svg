@@ -16,7 +16,7 @@
   <g class="stencilcraft-engrave" data-kind="engrave" style="display:visible">
     <path d="M5,90 L95,90" class="stencilcraft-engrave"/>
   </g>
-  <g class="stencilcraft-cut" data-kind="cut" style="display:hidden">
+  <g class="stencilcraft-cut" data-kind="cut" style="display:none">
     <path d="M1,1 L3,1 L3,3 L1,3 Z" class="stencilcraft-cut"/>
   </g>
 </svg>

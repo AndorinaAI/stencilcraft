@@ -29,7 +29,7 @@ pub fn export(doc: &Document) -> Result<Vec<u8>, PdfError> {
             _ => [192, 57, 43],
         };
         for id in &op.members {
-            let Some(shape) = doc.get_shape(*id) else {
+            let Some(shape) = doc.get_shape(*id).filter(|shape| !shape.hidden) else {
                 continue;
             };
             page.paths.push(craft_file_import::write::PdfPath {

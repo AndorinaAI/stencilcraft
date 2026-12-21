@@ -191,7 +191,7 @@ fn document_elements(
                 if op.visible {
                     "display:visible"
                 } else {
-                    "display:hidden"
+                    "display:none"
                 },
             ),
         ]);
@@ -209,23 +209,32 @@ fn artwork_width_attribute(mm: f64) -> SvgAttribute {
     SvgAttribute::text("stroke-width", mm.to_string())
 }
 
+fn svg_image_element(image: &stencilcraft_doc::RasterImage) -> SvgElement {
+    let mut attributes = vec![SvgAttribute::text("preserveAspectRatio", "none")];
+    if image.rotation_deg.abs() > 1e-6 {
+        let cx = image.x_mm + image.width_mm * 0.5;
+        let cy = image.y_mm + image.height_mm * 0.5;
+        attributes.push(SvgAttribute::text(
+            "transform",
+            format!("rotate({:.3} {:.3} {:.3})", image.rotation_deg, cx, cy),
+        ));
+    }
+    SvgElement::Image {
+        attributes,
+        x: image.x_mm,
+        y: image.y_mm,
+        width: image.width_mm,
+        height: image.height_mm,
+        href: format!("data:image/png;base64,{}", image.png_base64),
+    }
+}
+
 /// The board at actual size with its artwork paths and placed images. Appearance
 /// is independent of the production operation assigned to a path. Hidden shapes, hidden
 /// contours and shapes that belong only to guide operations are left out.
 pub fn export_artwork(doc: &Document) -> Result<String, SvgError> {
     doc.validate().map_err(|e| SvgError::Model(e.to_string()))?;
-    let mut elements: Vec<_> = doc
-        .images
-        .iter()
-        .map(|image| SvgElement::Image {
-            attributes: vec![SvgAttribute::text("preserveAspectRatio", "none")],
-            x: image.x_mm,
-            y: image.y_mm,
-            width: image.width_mm,
-            height: image.height_mm,
-            href: format!("data:image/png;base64,{}", image.png_base64),
-        })
-        .collect();
+    let mut elements: Vec<_> = doc.images.iter().map(svg_image_element).collect();
     let parents = doc.group_parent_map();
     let mut guides: BTreeSet<_> = doc
         .operations
@@ -465,6 +474,7 @@ pub fn export_print_sheet(
         SvgElement::Title("StencilCraft Print & Cut page (print at 100 %)".into()),
         SvgElement::Style(lines.into()),
     ];
+    elements.extend(doc.images.iter().map(svg_image_element));
     elements.extend(document_elements(doc, false, true, true));
     elements.push(SvgElement::Group {
         attributes: vec![
@@ -547,7 +557,12 @@ pub fn export_print_and_cut(doc: &Document) -> Result<String, SvgError> {
                 SvgAttribute::view_box([0.0, 0.0, doc.board.width_mm, doc.board.height_mm]),
                 SvgAttribute::text("overflow", "hidden"),
             ],
-            children: document_elements(doc, false, true, true),
+            children: doc
+                .images
+                .iter()
+                .map(svg_image_element)
+                .chain(document_elements(doc, false, true, true))
+                .collect(),
         },
     ];
     Ok(SvgScene {

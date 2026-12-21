@@ -53,11 +53,11 @@ fn output_scene(
     let svg_bounds = doc
         .operations
         .iter()
-        .filter(|o| !o.kind.is_guide())
+        .filter(|o| o.visible && !o.kind.is_guide())
         .flat_map(|o| {
             o.members
                 .iter()
-                .filter_map(|id| doc.get_shape(*id))
+                .filter_map(|id| doc.get_shape(*id).filter(|s| !s.hidden))
                 .filter_map(|s| s.bounds())
         })
         .fold(
@@ -84,6 +84,7 @@ fn output_scene(
     };
     let mut layers = Vec::new();
     let mut mapped = vec![None; doc.operations.len()];
+    let mut used_dxf_names = std::collections::HashSet::new();
     for (source_index, op) in doc
         .operations
         .iter()
@@ -92,9 +93,22 @@ fn output_scene(
     {
         let style = Some(&op.kind);
         mapped[source_index] = Some(layers.len());
+        let base_dxf = layer_name(&op.name);
+        let dxf_name = if used_dxf_names.insert(base_dxf.clone()) {
+            base_dxf
+        } else {
+            let mut suffix = 2usize;
+            loop {
+                let candidate = format!("{base_dxf}-{suffix}");
+                if used_dxf_names.insert(candidate.clone()) {
+                    break candidate;
+                }
+                suffix = suffix.saturating_add(1);
+            }
+        };
         layers.push(craft_file_import::write::OutputLayer {
             name: op.name.clone(),
-            dxf_name: layer_name(&op.name),
+            dxf_name,
             visible: op.visible,
             dxf_color_index: layer_color(style) as u8,
             class: Some(class_for(style).into()),
@@ -141,13 +155,32 @@ fn output_scene(
             });
         }
     }
+    let images = if format == craft_file_import::write::WriteFormat::Pdf {
+        let mut out = Vec::with_capacity(doc.images.len());
+        for image in &doc.images {
+            let (pixels, [x, y, width, height]) =
+                stencilcraft_raster::burn_pixels(image).map_err(|e| bad("pdf", e))?;
+            out.push(craft_file_import::write::OutputImage {
+                x,
+                y,
+                width,
+                height,
+                width_px: pixels.width(),
+                height_px: pixels.height(),
+                rgba: pixels.into_raw(),
+            });
+        }
+        out
+    } else {
+        Vec::new()
+    };
     Ok(craft_file_import::write::OutputScene {
         width_mm,
         height_mm,
         view_box,
         layers,
         paths,
-        images: Vec::new(),
+        images,
     })
 }
 
@@ -227,6 +260,74 @@ mod tests {
             }
         }
         assert!(craft_file_import::write::writer_format_for_extension("eps").is_none());
+    }
+
+    #[test]
+    fn export_skips_hidden_shapes_deduplicates_dxf_layers_and_embeds_pdf_images() {
+        let mut doc = Document::default();
+        let mut rect = kurbo::BezPath::new();
+        rect.move_to((5.0, 5.0));
+        rect.line_to((25.0, 5.0));
+        rect.line_to((25.0, 25.0));
+        rect.line_to((5.0, 25.0));
+        rect.close_path();
+        let visible_id = doc.push_shape(0, rect.clone()).unwrap().id;
+        let mut far = kurbo::BezPath::new();
+        far.move_to((400.0, 400.0));
+        far.line_to((420.0, 400.0));
+        far.line_to((420.0, 420.0));
+        far.close_path();
+        let hidden_id = doc.push_shape(0, far).unwrap().id;
+        doc.get_shape_mut(hidden_id).unwrap().hidden = true;
+        doc.operations = vec![
+            stencilcraft_doc::Operation {
+                id: 1,
+                name: "Cut 1".into(),
+                kind: OperationKind::Cut,
+                settings: Default::default(),
+                color: None,
+                visible: true,
+                locked: false,
+                members: vec![visible_id, hidden_id],
+                icon: None,
+            },
+            stencilcraft_doc::Operation {
+                id: 2,
+                name: "Cut-1".into(),
+                kind: OperationKind::Cut,
+                settings: Default::default(),
+                color: None,
+                visible: true,
+                locked: false,
+                members: vec![visible_id],
+                icon: None,
+            },
+        ];
+        // Hidden shape far outside board must not expand SVG viewBox.
+        let svg = String::from_utf8(write_document(&doc, "svg", 300.0).unwrap()).unwrap();
+        assert!(
+            !svg.contains("420"),
+            "hidden shape expanded svg bounds: {svg}"
+        );
+
+        // Colliding sanitized DXF layer names get distinct suffixes.
+        let dxf = String::from_utf8(write_document(&doc, "dxf", 300.0).unwrap()).unwrap();
+        assert!(dxf.contains("STENCILCRAFT-CUT-1"));
+        assert!(dxf.contains("STENCILCRAFT-CUT-1-2"));
+
+        // Placed images embed into PDF output.
+        let pixels = craft_raster_codecs::common::Pixels::from_pixel(
+            8,
+            8,
+            craft_raster_codecs::common::Pixel([10, 20, 30, 255]),
+        );
+        let placed = stencilcraft_raster::place(&pixels, "photo", 100.0).unwrap();
+        doc.push_image(placed).unwrap();
+        let pdf = write_document(&doc, "pdf", 300.0).unwrap();
+        assert!(
+            String::from_utf8_lossy(&pdf).contains("/Subtype/Image"),
+            "PDF export must embed placed images"
+        );
     }
 }
 

@@ -71,7 +71,14 @@ pub fn render(doc: &Document, dpi: f64) -> Result<RgbaImage, RasterError> {
             }
             dst[3] = src[3];
         }
-        let placement = page
+        let cx = (placed.x_mm + placed.width_mm * 0.5) as f32;
+        let cy = (placed.y_mm + placed.height_mm * 0.5) as f32;
+        let rotated = if placed.rotation_deg.abs() > 1e-6 {
+            page.pre_rotate_at(placed.rotation_deg as f32, cx, cy)
+        } else {
+            page
+        };
+        let placement = rotated
             .pre_translate(placed.x_mm as f32, placed.y_mm as f32)
             .pre_scale(
                 (placed.width_mm / f64::from(placed.width_px)) as f32,
@@ -98,7 +105,7 @@ pub fn render(doc: &Document, dpi: f64) -> Result<RgbaImage, RasterError> {
     {
         let engrave = op.kind == OperationKind::Engrave;
         for id in &op.members {
-            let Some(shape) = doc.get_shape(*id) else {
+            let Some(shape) = doc.get_shape(*id).filter(|shape| !shape.hidden) else {
                 continue;
             };
             let mut paint = Paint {
