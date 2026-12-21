@@ -97,6 +97,8 @@ fn uat02_fill_exports_scan_lines_and_the_preview_lists_them() {
 
     h.state_mut().show_panel(WorkspacePanel::GcodePreview);
     h.run_steps(12);
+    h.state_mut().gcode_preview_cache.settle();
+    h.run_steps(2);
     assert!(
         has_label_containing(&h, "G-code lines"),
         "the preview lists the program's lines"
@@ -194,6 +196,7 @@ fn uat07_a_missing_image_warns_and_burns_nothing() {
     // The app is still usable: the same window opens the preview after a Dry Run.
     h.state_mut()
         .handle_menu_action(crate::TopMenuAction::DryRun);
+    h.state_mut().gcode_preview_cache.settle();
     h.run_steps(4);
     assert!(
         !matches!(preview_ready(&h), GcodePreviewState::Pending),
@@ -277,7 +280,8 @@ fn uat05_new_file_import_photo_and_burn_it_as_a_raster() {
     // Machine ▸ Dry Run: the preview lists the burn moves the operation makes.
     click(&mut h, "Machine");
     click_menu(&mut h, "Dry Run (G-code)");
-    h.run_steps(12);
+    h.state_mut().gcode_preview_cache.settle();
+    h.run_steps(2);
     let GcodePreviewState::Ready { report, .. } = preview_ready(&h) else {
         panic!("the dry run settles into a preview");
     };
@@ -301,6 +305,8 @@ fn uat13_an_open_path_warns_and_the_legend_says_empty() {
 
     h.state_mut().show_panel(WorkspacePanel::GcodePreview);
     h.run_steps(12);
+    h.state_mut().gcode_preview_cache.settle();
+    h.run_steps(2);
     let GcodePreviewState::Ready { preview, .. } = preview_ready(&h) else {
         panic!("the preview is ready");
     };
