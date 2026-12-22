@@ -675,8 +675,12 @@ fn object(app: &StencilApp) -> Vec<MenuEntry<A>> {
             "Lock",
             vec![
                 edit_key("Selection", E::Lock, any, Mods::CMD, Key::Num2),
-                todo("All Artwork Above"),
-                todo("Other Layers"),
+                edit("All Artwork Above", E::LockAbove, any),
+                edit(
+                    "Other Layers",
+                    E::LockOtherLayers,
+                    any && app.engine.doc.layers.len() > 1,
+                ),
             ],
         ),
         edit_key("Unlock All", E::UnlockAll, true, CMD_ALT, Key::Num2),
@@ -684,9 +688,13 @@ fn object(app: &StencilApp) -> Vec<MenuEntry<A>> {
             "Hide",
             vec![
                 edit_key("Selection", E::Hide, any, Mods::CMD, Key::Num3),
-                todo("All Artwork Above"),
-                todo("Other Layers"),
-                todo("Unselected Artwork"),
+                edit("All Artwork Above", E::HideAbove, any),
+                edit(
+                    "Other Layers",
+                    E::HideOtherLayers,
+                    any && app.engine.doc.layers.len() > 1,
+                ),
+                edit("Unselected Artwork", E::HideUnselected, any),
             ],
         ),
         edit_key("Show All", E::ShowAll, true, CMD_ALT, Key::Num3),
@@ -1127,7 +1135,7 @@ fn select(app: &StencilApp) -> Vec<MenuEntry<A>> {
             .shortcut(Chord::new(CMD_SHIFT, Key::A))
             .enabled(any)
             .into(),
-        todo("Reselect"),
+        when("Reselect", A::Reselect, app.can_reselect()),
         SEP,
         item("Inverse", A::SelectInverse).into(),
         SEP,
@@ -1180,7 +1188,7 @@ fn select(app: &StencilApp) -> Vec<MenuEntry<A>> {
             "Object",
             vec![
                 when("All on Same Layers", A::SelectSameLayer, any),
-                todo("Clipping Masks"),
+                when("Clipping Masks", A::SelectMatching(S::ClippingMasks), true),
                 when("Stray Points", A::SelectMatching(S::StrayPoints), true),
                 when("Open Paths", A::SelectMatching(S::OpenPaths), true),
                 when("All Text Objects", A::SelectMatching(S::TextObjects), true),
@@ -1846,7 +1854,12 @@ mod tests {
             "Stroke Color",
             "Fill & Stroke",
             "Stroke Weight",
+            "Reselect",
+            "Clipping Masks",
             "Stray Points",
+            "All Artwork Above",
+            "Other Layers",
+            "Unselected Artwork",
             "Replicate",
             "Offset",
             "Zoom to Selection",

@@ -1109,6 +1109,7 @@ pub enum TopMenuAction {
     Delete,
     SelectAll,
     Deselect,
+    Reselect,
     Pathfinder(BooleanOperation),
     Align(Alignment),
     Distribute(DistributionAxis),
@@ -1882,6 +1883,7 @@ pub struct StencilApp {
     pending_clipboard: framework::ClipboardCommands,
     object_clipboard: Option<craft_ui::runtime::commands::ClipboardHandle>,
     pub selected_shapes: Vec<u64>,
+    pub last_selection: Vec<u64>,
     pub selected_layer: Option<usize>,
     /// Which geometry-tree groups are expanded (group ids plus the Unassigned sentinel).
     pub open_geo_groups: std::collections::BTreeSet<u64>,
@@ -2476,6 +2478,7 @@ impl StencilApp {
             pending_clipboard: Default::default(),
             object_clipboard: None,
             selected_shapes: Vec::new(),
+            last_selection: Vec::new(),
             selected_layer: Some(0),
             open_geo_groups: Default::default(),
             entered_group: None,
@@ -3224,6 +3227,7 @@ impl StencilApp {
             self.doc_title = title;
         }
         self.set_selection([]);
+        self.last_selection.clear();
         self.selected_image = None;
         self.reset_geo_state();
         self.open_path = writable_path.map(str::to_owned);
@@ -5146,6 +5150,7 @@ impl StencilApp {
         self.doc_title = choice.name.trim().to_string();
         self.open_path = None;
         self.set_selection([]);
+        self.last_selection.clear();
         self.selected_image = None;
         self.reset_geo_state();
         self.view_initialized = false;
@@ -5551,6 +5556,7 @@ impl StencilApp {
                 self.selected_image = None;
                 self.path_selection = PathSelection::default();
             }
+            TopMenuAction::Reselect => self.reselect(),
             TopMenuAction::Pathfinder(op) => self.run_pathfinder(op),
             TopMenuAction::Align(alignment) => {
                 self.run_command(Command::ShapesAlign {

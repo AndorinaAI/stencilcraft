@@ -36,6 +36,7 @@ pub struct DocSlot {
     open_path: Option<String>,
     mat: stencilcraft_machine::Mat,
     selected: Vec<u64>,
+    last_selection: Vec<u64>,
     /// The placed images picked with them (Select All and a marquee pick both).
     selected_images: Vec<u64>,
     geo: GeoState,
@@ -203,6 +204,7 @@ impl StencilApp {
             open_path: self.open_path.take(),
             mat: self.mat,
             selected: self.selected_shapes.clone(),
+            last_selection: std::mem::take(&mut self.last_selection),
             selected_images: self.selected_images.clone(),
             geo: self.take_geo_state(),
             view: self.view,
@@ -210,6 +212,7 @@ impl StencilApp {
             last_board: self.last_board,
         };
         self.set_selection([]);
+        self.last_selection.clear();
         self.selected_image = None;
         // The operation selection went into the slot with the rest of the tab state.
         self.op_selection = Selection::default();
@@ -254,6 +257,7 @@ impl StencilApp {
         // Restore the shapes exactly: a child selected in the tree must not widen to its
         // group when its tab comes back.
         self.select_exact(slot.selected);
+        self.last_selection = slot.last_selection;
         self.selected_images = slot.selected_images;
         self.selected_image = if self.selected_shapes.is_empty() {
             self.selected_images.last().copied()
@@ -445,6 +449,7 @@ impl StencilApp {
         self.doc_title = "Untitled-1".to_string();
         self.open_path = None;
         self.set_selection([]);
+        self.last_selection.clear();
         self.selected_image = None;
         self.reset_geo_state();
         self.view_initialized = false;

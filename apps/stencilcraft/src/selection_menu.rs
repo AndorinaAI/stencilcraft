@@ -15,6 +15,7 @@ pub enum SelectionMatch {
     FontSize,
     TextFill,
     TextStroke,
+    ClippingMasks,
     StrayPoints,
     OpenPaths,
     TextObjects,
@@ -35,6 +36,10 @@ impl SelectionMatch {
 
     fn matches(self, doc: &Document, shape: &Shape, reference: Option<&Shape>) -> bool {
         match self {
+            Self::ClippingMasks => shape.production.group.as_deref().is_some_and(|g| {
+                g.kind
+                    == stencilcraft_doc::GroupKind::Combine(stencilcraft_doc::CombineOp::Intersect)
+            }),
             Self::StrayPoints => shape.text.is_none() && is_stray_point(&shape.path),
             Self::OpenPaths => has_open_contour(&shape.path),
             Self::TextObjects => shape.text.is_some(),
@@ -90,6 +95,7 @@ impl SelectionMatch {
                     ),
                     Self::SameFillAndStroke
                     | Self::SameStrokeWeight
+                    | Self::ClippingMasks
                     | Self::StrayPoints
                     | Self::OpenPaths
                     | Self::TextObjects => false,
@@ -199,6 +205,34 @@ impl StencilApp {
             .map(|shape| shape.id)
             .collect();
         self.set_selection(ids);
+    }
+
+    /// Selectable shapes from the previous non-empty selection.
+    pub fn reselect_candidates(&self) -> Vec<u64> {
+        self.last_selection
+            .iter()
+            .copied()
+            .filter(|id| {
+                self.engine
+                    .doc
+                    .get_shape(*id)
+                    .is_some_and(stencilcraft_ui_egui::is_selectable)
+            })
+            .collect()
+    }
+
+    /// Whether Select › Reselect has a different, still-selectable selection to restore.
+    pub fn can_reselect(&self) -> bool {
+        let ids = self.reselect_candidates();
+        !ids.is_empty() && ids != self.selected_shapes
+    }
+
+    /// Select › Reselect: restore the previous non-empty selection.
+    pub fn reselect(&mut self) {
+        let ids = self.reselect_candidates();
+        if !ids.is_empty() {
+            self.select_exact(ids);
+        }
     }
 }
 
@@ -387,5 +421,86 @@ mod tests {
         let ids = app.engine.doc.layers[0].members.clone();
         app.handle_menu_action(TopMenuAction::SelectMatching(SelectionMatch::StrayPoints));
         assert_eq!(app.selected_shapes, vec![ids[2]]);
+    }
+
+    #[test]
+    fn reselect_restores_previous_selection_after_deselect_or_change() {
+        let mut app = StencilApp::new(None);
+        for x in [0.0, 20.0, 40.0] {
+            app.run_command(Command::ShapeAddRect {
+                x,
+                y: 0.0,
+                width: 10.0,
+                height: 10.0,
+            });
+        }
+        let ids = app.engine.doc.layers[0].members.clone();
+        assert!(!app.can_reselect());
+
+        app.set_selection([ids[0], ids[1]]);
+        app.handle_menu_action(TopMenuAction::Deselect);
+        assert!(app.selected_shapes.is_empty());
+        assert!(app.can_reselect());
+
+        app.handle_menu_action(TopMenuAction::Reselect);
+        assert_eq!(app.selected_shapes, vec![ids[0], ids[1]]);
+
+        // Switching to another selection lets Reselect jump back.
+        app.set_selection([ids[2]]);
+        assert!(app.can_reselect());
+        app.handle_menu_action(TopMenuAction::Reselect);
+        assert_eq!(app.selected_shapes, vec![ids[0], ids[1]]);
+    }
+
+    #[test]
+    fn clipping_masks_and_lock_hide_scope_actions_work() {
+        use crate::panels::EditAction as E;
+
+        let mut app = StencilApp::new(None);
+        for x in [0.0, 4.0, 40.0] {
+            app.run_command(Command::ShapeAddRect {
+                x,
+                y: 0.0,
+                width: 10.0,
+                height: 10.0,
+            });
+        }
+        let ids = app.engine.doc.layers[0].members.clone();
+        // Make a clipping mask from the first two overlapping rectangles.
+        app.set_selection([ids[0], ids[1]]);
+        app.handle_menu_action(TopMenuAction::ClipMake);
+        let mask_id = app.selected_shapes[0];
+
+        app.handle_menu_action(TopMenuAction::Deselect);
+        app.handle_menu_action(TopMenuAction::SelectMatching(SelectionMatch::ClippingMasks));
+        assert_eq!(app.selected_shapes, vec![mask_id]);
+
+        // Hide Unselected Artwork hides the third rectangle while keeping the selection.
+        app.handle_menu_action(TopMenuAction::Edit(E::HideUnselected));
+        assert!(app.engine.doc.get_shape(ids[2]).unwrap().hidden);
+        assert!(!app.engine.doc.get_shape(mask_id).unwrap().hidden);
+        app.handle_menu_action(TopMenuAction::Edit(E::ShowAll));
+        assert!(!app.engine.doc.get_shape(ids[2]).unwrap().hidden);
+
+        // Lock All Artwork Above locks shapes stacked above the selection.
+        let order = app.engine.doc.layers[0].members.clone();
+        app.set_selection([order[0]]);
+        app.handle_menu_action(TopMenuAction::Edit(E::LockAbove));
+        assert!(!app.engine.doc.get_shape(order[0]).unwrap().locked);
+        assert!(app.engine.doc.get_shape(order[1]).unwrap().locked);
+        app.handle_menu_action(TopMenuAction::Edit(E::UnlockAll));
+
+        // Lock / Hide Other Layers acts on every layer without selected shapes.
+        app.run_command(Command::LayerAdd {
+            name: "Second".to_string(),
+            operation: None,
+        });
+        app.set_selection([order[0]]);
+        app.handle_menu_action(TopMenuAction::Edit(E::LockOtherLayers));
+        assert!(!app.engine.doc.layers[0].locked);
+        assert!(app.engine.doc.layers[1].locked);
+        app.handle_menu_action(TopMenuAction::Edit(E::HideOtherLayers));
+        assert!(app.engine.doc.layers[0].visible);
+        assert!(!app.engine.doc.layers[1].visible);
     }
 }

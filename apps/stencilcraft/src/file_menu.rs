@@ -259,6 +259,7 @@ impl StencilApp {
                 self.engine = stencilcraft_engine::Engine::new(opened.doc);
                 self.saved_document = self.engine.doc.clone();
                 self.set_selection([]);
+                self.last_selection.clear();
                 self.selected_image = None;
                 self.reset_geo_state();
                 self.view_initialized = false;

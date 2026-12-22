@@ -92,8 +92,13 @@ pub enum EditAction {
     /// Silhouette's Rotate One/Two/Three/Five Copies: `n` copies over half a turn.
     RotatePreset(u32),
     Lock,
+    LockAbove,
+    LockOtherLayers,
     UnlockAll,
     Hide,
+    HideAbove,
+    HideOtherLayers,
+    HideUnselected,
     ShowAll,
     ToPath,
     MakeCompound,
@@ -687,6 +692,126 @@ impl StencilApp {
             EditAction::Lock => {
                 self.run_command(Command::ShapesSetLocked { ids, locked: true });
                 self.retain_valid_selection();
+            }
+            EditAction::LockAbove | EditAction::HideAbove => {
+                let lock = action == EditAction::LockAbove;
+                let order: Vec<u64> = self
+                    .engine
+                    .doc
+                    .layers
+                    .iter()
+                    .filter(|l| l.visible && !l.locked)
+                    .flat_map(|l| l.members.iter().copied())
+                    .filter(|id| {
+                        self.engine
+                            .doc
+                            .get_shape(*id)
+                            .is_some_and(stencilcraft_ui_egui::is_selectable)
+                    })
+                    .collect();
+                let Some(top) = order
+                    .iter()
+                    .rposition(|id| self.selected_shapes.contains(id))
+                else {
+                    return;
+                };
+                let above = order.get(top + 1..).unwrap_or_default().to_vec();
+                if above.is_empty() {
+                    self.status = "no artwork above the selection".to_string();
+                    return;
+                }
+                let command = if lock {
+                    Command::ShapesSetLocked {
+                        ids: above,
+                        locked: true,
+                    }
+                } else {
+                    Command::ShapesSetHidden {
+                        ids: above,
+                        hidden: true,
+                    }
+                };
+                self.run_adding(
+                    command,
+                    false,
+                    if lock {
+                        "locked artwork above"
+                    } else {
+                        "hidden artwork above"
+                    },
+                );
+                self.retain_valid_selection();
+            }
+            EditAction::LockOtherLayers | EditAction::HideOtherLayers => {
+                let lock = action == EditAction::LockOtherLayers;
+                let selected_layers: std::collections::BTreeSet<usize> = self
+                    .engine
+                    .doc
+                    .layers
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, layer)| {
+                        layer
+                            .members
+                            .iter()
+                            .any(|id| self.selected_shapes.contains(id))
+                    })
+                    .map(|(i, _)| i)
+                    .collect();
+                if selected_layers.is_empty() {
+                    return;
+                }
+                let indices: Vec<usize> = (0..self.engine.doc.layers.len())
+                    .filter(|i| !selected_layers.contains(i))
+                    .collect();
+                for index in indices {
+                    if lock {
+                        if self.engine.doc.layers.get(index).is_some_and(|l| !l.locked) {
+                            self.run_command(Command::Document(
+                                stencilcraft_engine::document::DocumentCommand::LayerSetLocked {
+                                    index,
+                                    locked: true,
+                                },
+                            ));
+                        }
+                    } else if self.engine.doc.layers.get(index).is_some_and(|l| l.visible) {
+                        self.run_command(Command::LayerSetVisible {
+                            index,
+                            visible: false,
+                        });
+                    }
+                }
+                self.retain_valid_selection();
+            }
+            EditAction::HideUnselected => {
+                let unselected: Vec<u64> = self
+                    .engine
+                    .doc
+                    .layers
+                    .iter()
+                    .filter(|l| l.visible && !l.locked)
+                    .flat_map(|l| l.members.iter().copied())
+                    .filter(|id| {
+                        !self.selected_shapes.contains(id)
+                            && self
+                                .engine
+                                .doc
+                                .get_shape(*id)
+                                .is_some_and(stencilcraft_ui_egui::is_selectable)
+                    })
+                    .collect();
+                if unselected.is_empty() {
+                    self.status = "no unselected artwork to hide".to_string();
+                    return;
+                }
+                self.run_adding(
+                    Command::ShapesSetHidden {
+                        ids: unselected,
+                        hidden: true,
+                    },
+                    false,
+                    "hidden unselected artwork",
+                );
             }
             EditAction::UnlockAll | EditAction::ShowAll => {
                 let lock = action == EditAction::UnlockAll;
