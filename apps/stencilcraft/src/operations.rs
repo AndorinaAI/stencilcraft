@@ -1069,7 +1069,7 @@ fn effective_strategy_of(profile: &Profile) -> stencilcraft_doc::Strategy {
 /// `#rrggbb` → egui colour; unparseable text falls back to the muted ink.
 pub fn profile_color(profile: &Profile) -> egui::Color32 {
     stencilcraft_ui_egui::parse_hex_colour(&profile.color)
-        .unwrap_or(egui::Color32::from_rgb(0x9a, 0xa0, 0xa6))
+        .unwrap_or(stencilcraft_ui_egui::GUIDE_LAYER_INK)
 }
 
 #[cfg(test)]

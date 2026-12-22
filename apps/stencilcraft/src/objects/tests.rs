@@ -410,8 +410,9 @@ fn paste_falls_back_to_svg_and_png_when_craft_objects_is_absent_or_invalid() {
     let mut app = StencilApp::new(None);
     let host = handle(&mut app);
 
-    // SVG-only clipboard (with an invalid Craft Objects flavor beside it).
-    let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="40mm" height="20mm" viewBox="0 0 40 20"><rect x="2" y="3" width="10" height="8"/></svg>"#;
+    // SVG-only clipboard (with an invalid Craft Objects flavor beside it):
+    // separate nearly-touching open paths stay distinct (no DXF endpoint joining).
+    let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="40mm" height="20mm" viewBox="0 0 40 20"><path d="M0 1L10 1"/><path d="M10.02 1L20 1"/></svg>"#;
     assert_eq!(
         host.offer(&[
             ClipItem::custom(craft_objects::MIME, vec![1u8, 2, 3]),
@@ -421,7 +422,22 @@ fn paste_falls_back_to_svg_and_png_when_craft_objects_is_absent_or_invalid() {
         Written::Written
     );
     app.clipboard_paste(PasteMode::InPlace);
-    assert_eq!(app.engine.doc.shape_count(), 1, "{}", app.status);
+    assert_eq!(app.engine.doc.shape_count(), 2, "{}", app.status);
+
+    // SVG with unsupported elements propagates the lossy notice.
+    let lossy_svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="40mm" height="20mm" viewBox="0 0 40 20"><text x="2" y="10">Hi</text><rect x="2" y="3" width="10" height="8"/></svg>"#;
+    assert_eq!(
+        host.offer(&[ClipItem::custom(SVG, lossy_svg.as_slice())])
+            .unwrap(),
+        Written::Written
+    );
+    app.clipboard_paste(PasteMode::InPlace);
+    assert_eq!(app.engine.doc.shape_count(), 3, "{}", app.status);
+    assert!(
+        app.status.contains("simplified or omitted"),
+        "expected lossy notice, got: {}",
+        app.status
+    );
 
     // PNG-only clipboard.
     assert_eq!(

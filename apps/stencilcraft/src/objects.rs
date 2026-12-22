@@ -85,14 +85,17 @@ fn receive(handle: &ClipboardHandle) -> Result<(Clip, bool), String> {
         }
     }
     if let Some(flavor) = handle.read(&[SVG]).map_err(|e| e.to_string())?
-        && let Ok(doc) = stencilcraft_import::import_bytes(
+        && let Ok(imported) = stencilcraft_svg::import_bytes_with_warnings_policy(
             &flavor.data,
             "clipboard.svg",
-            &stencilcraft_import::ImportOptions::default(),
+            &stencilcraft_svg::ImportPolicy {
+                legacy_style_operations: true,
+            },
         )
-        && let Ok(clip) = Clip::artwork(doc)
+        && imported.document.validate().is_ok()
+        && let Ok(clip) = Clip::artwork(imported.document)
     {
-        return Ok((clip, false));
+        return Ok((clip, !imported.warnings.is_empty()));
     }
     if let Some(flavor) = handle.read(&[PNG]).map_err(|e| e.to_string())?
         && let Ok(doc) = stencilcraft_import::import_bytes(
