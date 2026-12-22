@@ -36,7 +36,11 @@ fn regular_or_missing(path: &Path) -> io::Result<bool> {
 /// never followed, and a reader sees either the old record or the whole new one.
 fn write_record(root: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
     let staging = root.join(format!("{TEMPORARY}.{}", std::process::id()));
-    let _ = std::fs::remove_file(&staging);
+    if let Err(error) = std::fs::remove_file(&staging)
+        && error.kind() != io::ErrorKind::NotFound
+    {
+        log::warn!("remove stale staging file failed: {:?}", error.kind());
+    }
     let mut file = OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -170,7 +174,7 @@ impl Session {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -373,6 +377,42 @@ mod tests {
             assert_eq!(std::fs::read(&external).unwrap(), b"stable bytes");
             std::fs::remove_file(alias).unwrap();
         }
+    }
+
+    thread_local! {
+        pub(crate) static CAPTURED: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+    pub(crate) struct CaptureLogger;
+    impl log::Log for CaptureLogger {
+        fn enabled(&self, _: &log::Metadata) -> bool {
+            true
+        }
+        fn log(&self, record: &log::Record) {
+            CAPTURED.with(|lines| lines.borrow_mut().push(record.args().to_string()));
+        }
+        fn flush(&self) {}
+    }
+
+    #[test]
+    fn stale_staging_warning_names_the_operation_and_error_kind_but_not_the_path() {
+        static LOGGER: CaptureLogger = CaptureLogger;
+        let _ = log::set_logger(&LOGGER);
+        log::set_max_level(log::LevelFilter::Warn);
+        let fixture = Fixture::new();
+        let staging = fixture
+            .0
+            .join(format!("{TEMPORARY}.{}", std::process::id()));
+        std::fs::create_dir(&staging).unwrap();
+        CAPTURED.with(|lines| lines.borrow_mut().clear());
+        assert!(write_record(&fixture.0, RECORD, b"{}").is_err());
+        let output = CAPTURED.with(|lines| lines.borrow().join("\n"));
+        assert!(
+            output.contains("remove stale staging file failed"),
+            "{output}"
+        );
+        let folder = fixture.0.file_name().unwrap().to_str().unwrap();
+        assert!(!output.contains(folder), "{output}");
+        assert!(!output.contains(TEMPORARY), "{output}");
     }
 
     #[test]

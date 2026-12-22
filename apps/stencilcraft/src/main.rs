@@ -2373,6 +2373,16 @@ fn load_document_from_path(
     }
 }
 
+/// A stable category for a settings failure; never the path or the raw error text.
+#[cfg(not(target_arch = "wasm32"))]
+fn settings_error_category(error: &craft_settings::SettingsError) -> String {
+    match error {
+        craft_settings::SettingsError::Io(error) => format!("{:?}", error.kind()),
+        craft_settings::SettingsError::ReadOnly(_) => "read-only".to_owned(),
+        craft_settings::SettingsError::Serialize(_) => "serialize".to_owned(),
+    }
+}
+
 impl StencilApp {
     pub fn new(open_path: Option<&str>) -> Self {
         let mut engine = stencilcraft_engine::Engine::default();
@@ -2860,7 +2870,12 @@ impl StencilApp {
         if let Some(store) = self.settings_store.as_mut() {
             let p = self.prefs.clone();
             store.update(|val| *val = p);
-            let _ = store.flush();
+            if let Err(error) = store.flush() {
+                log::warn!(
+                    "save preferences failed: {}",
+                    settings_error_category(&error)
+                );
+            }
         }
     }
 
@@ -9400,6 +9415,50 @@ impl eframe::App for StencilApp {
 mod tests {
     use super::*;
     use craft_behavior::dock::{Action, DockPlacement};
+
+    #[test]
+    fn failed_preferences_save_logs_operation_and_category_but_not_the_path() {
+        use crate::nightly_session::tests::{CAPTURED, CaptureLogger};
+        static LOGGER: CaptureLogger = CaptureLogger;
+        let _ = log::set_logger(&LOGGER);
+        log::set_max_level(log::LevelFilter::Warn);
+        let dir = std::env::temp_dir().join(format!(
+            "stencilcraft-prefs-log-secret-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir(&dir).unwrap();
+        let mut app = StencilApp::new(None);
+        app.settings_store = Some(SettingsStore::<UserPrefs>::open(Location::Dir(dir.clone())).0);
+        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::write(&dir, b"not a folder").unwrap();
+        CAPTURED.with(|lines| lines.borrow_mut().clear());
+        app.save_prefs();
+        // The settings library logs its own lines; only this app's warning is under test.
+        let output = CAPTURED.with(|lines| {
+            lines
+                .borrow()
+                .iter()
+                .filter(|line| line.contains("save preferences"))
+                .cloned()
+                .collect::<Vec<_>>()
+                .join("\n")
+        });
+        std::fs::remove_file(&dir).unwrap();
+        assert!(output.contains("save preferences failed"), "{output}");
+        // The kind depends on the platform: Unix reports `NotADirectory`, Windows reports a
+        // missing path (`NotFound`) when a file stands where the settings folder was.
+        assert!(
+            ["NotADirectory", "NotFound", "read-only"]
+                .iter()
+                .any(|category| output.contains(category)),
+            "{output}"
+        );
+        assert!(
+            !output.contains("stencilcraft-prefs-log-secret"),
+            "{output}"
+        );
+    }
 
     #[test]
     fn the_desktop_exports_with_the_cli_default_settings() {
