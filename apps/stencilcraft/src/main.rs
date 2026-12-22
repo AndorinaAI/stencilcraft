@@ -421,6 +421,17 @@ impl Settings for UserPrefs {
     const PORTABLE_DIR: &'static str = profile::PORTABLE_DATA_DIR;
 }
 
+/// The status-line warning for a tiled export that left `count` shapes partly or wholly
+/// off the page, which tiling does not cover; `None` when nothing was left out.
+fn tiling_past_page_warning(count: usize) -> Option<String> {
+    (count > 0).then(|| {
+        crate::i18n::t(
+            "Warning: {count} shape(s) extend past the page and their parts outside it are on no sheet. Move them onto the page or enlarge it",
+        )
+        .replace("{count}", &count.to_string())
+    })
+}
+
 /// An arrow key pressed alone or with Shift: unit direction `(dx, dy)` in screen axes and whether
 /// Shift was held.
 fn arrow_step(ctx: &egui::Context) -> Option<(f64, f64, bool)> {
@@ -5463,11 +5474,13 @@ impl StencilApp {
                         stencilcraft_kerf::apply_for_export(&self.engine.doc, &Default::default())
                             .map_err(|e| e.to_string())
                             .and_then(|working| {
+                                let past = stencilcraft_tiling::shapes_past_board(&working);
                                 stencilcraft_tiling::tile_document_with(&working, &options)
+                                    .map(|sheets| (sheets, past))
                                     .map_err(|e| e.to_string())
                             });
                     match tiled {
-                        Ok(sheets) => {
+                        Ok((sheets, past)) => {
                             let mut saved = 0usize;
                             let mut failed = 0usize;
                             let mut first_error: Option<String> = None;
@@ -5525,6 +5538,9 @@ impl StencilApp {
                                     dir.display()
                                 ),
                             };
+                            if let Some(warning) = tiling_past_page_warning(past) {
+                                self.status = format!("{}. {warning}", self.status);
+                            }
                         }
                         Err(e) => self.status = format!("tiling error: {e}"),
                     }

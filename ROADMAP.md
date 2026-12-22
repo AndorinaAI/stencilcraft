@@ -102,6 +102,10 @@ Completed items should be marked here only when behavior is usable end-to-end.
 
 ## Progress log
 
+- 2026-12-22 — Tiled export no longer leaves geometry out silently (#334): tiling covers
+  the page, so shapes that extend past it are on no sheet, and the desktop status line,
+  `run --tile-sheet`, `tile-preview`, `tile.run` and `tile.preview` now warn with the number
+  of affected shapes. Measured by a unit test and a CLI run of the issue's A4 case.
 - 2026-12-20 — A mixed selection of shapes and placed images stays coherent: Delete removes
   it in one undo step (`objects.remove`), Deselect and Esc clear the picked images, undo drops
   images that no longer exist, each tab keeps its picked images, the Geometry tree and the

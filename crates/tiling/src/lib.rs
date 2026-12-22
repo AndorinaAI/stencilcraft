@@ -300,6 +300,48 @@ pub fn tile_document_with(
     Ok(out)
 }
 
+/// How many visible output shapes have cut geometry past the board. Tiling covers
+/// the board, not the artwork, so those parts are on no sheet: callers report the
+/// count instead of presenting the clipped sheets as the whole job.
+pub fn shapes_past_board(doc: &Document) -> usize {
+    let board = Rect::new(0.0, 0.0, doc.board.width_mm, doc.board.height_mm);
+    let mut past = std::collections::BTreeSet::new();
+    for op in doc.operations.iter().filter(|op| op.is_output()) {
+        for id in &op.members {
+            let Some(shape) = doc.get_shape(*id).filter(|shape| !shape.hidden) else {
+                continue;
+            };
+            let Some(b) = bounds_of_shape(&shape.cut_path()) else {
+                continue;
+            };
+            let inside = b.x0 >= board.x0 - PAST_BOARD_TOLERANCE_MM
+                && b.y0 >= board.y0 - PAST_BOARD_TOLERANCE_MM
+                && b.x1 <= board.x1 + PAST_BOARD_TOLERANCE_MM
+                && b.y1 <= board.y1 + PAST_BOARD_TOLERANCE_MM;
+            if !inside {
+                past.insert(*id);
+            }
+        }
+    }
+    past.len()
+}
+
+/// Geometry this close to the board edge still counts as on the board, so a shape
+/// drawn exactly to the edge raises no warning over float noise.
+const PAST_BOARD_TOLERANCE_MM: f64 = 1e-6;
+
+/// The warning for a tiling of `doc` that leaves geometry out, or `None` when every
+/// shape is on the board. English; the desktop app words its own translated copy.
+pub fn past_board_warning(doc: &Document) -> Option<String> {
+    let count = shapes_past_board(doc);
+    (count > 0).then(|| {
+        format!(
+            "{count} shape(s) extend past the {} × {} mm page; tiling covers only the page, so the parts outside it are on no sheet (move them onto the page or enlarge it)",
+            doc.board.width_mm, doc.board.height_mm
+        )
+    })
+}
+
 /// Convenience: shape count of each exported sheet, in the same order
 /// `tile_document` returns them.
 pub fn tile_shape_counts(
@@ -753,6 +795,34 @@ mod tests {
             "shape touches the sheet's bottom edge: {b:?}"
         );
         assert!(b.x1 <= 210.0 + 1e-6 && b.y1 <= 110.0 + 1e-6, "{b:?}");
+    }
+
+    #[test]
+    fn shapes_past_the_board_are_reported_and_edge_aligned_ones_are_not() {
+        // The diagonal of `cross_doc` stays on the board; a board-filling line reaches
+        // exactly to its edges.
+        let mut doc = cross_doc(210.0, 297.0);
+        let mut edge = kurbo::BezPath::new();
+        edge.move_to(Point::new(0.0, 0.0));
+        edge.line_to(Point::new(210.0, 297.0));
+        let edge_id = doc.push_shape(0, edge).unwrap().id;
+        doc.operations[0].members.push(edge_id);
+        assert_eq!(shapes_past_board(&doc), 0);
+        assert!(past_board_warning(&doc).is_none());
+
+        // A line running off the right edge is clipped by tiling, so it must be reported.
+        let mut wide = kurbo::BezPath::new();
+        wide.move_to(Point::new(30.0, 36.0));
+        wide.line_to(Point::new(380.0, 36.0));
+        let wide_id = doc.push_shape(0, wide).unwrap().id;
+        doc.operations[0].members.push(wide_id);
+        assert_eq!(shapes_past_board(&doc), 1);
+        assert!(past_board_warning(&doc).is_some());
+
+        // Hidden shapes are not exported, so they are not reported either.
+        let hidden = doc.shapes.iter_mut().find(|s| s.id == wide_id).unwrap();
+        hidden.hidden = true;
+        assert_eq!(shapes_past_board(&doc), 0);
     }
 
     #[test]

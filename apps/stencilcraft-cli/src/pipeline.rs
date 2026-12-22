@@ -187,7 +187,9 @@ pub fn run_pipeline(
     ));
     Ok(PipelineOutput {
         lines: reports,
-        warnings: Vec::new(),
+        warnings: stencilcraft_tiling::past_board_warning(working)
+            .into_iter()
+            .collect(),
     })
 }
 

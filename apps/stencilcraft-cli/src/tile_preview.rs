@@ -92,6 +92,11 @@ pub fn execute(args: &[String]) -> Result<(), String> {
         },
     )
     .map_err(|e| e.to_string())?;
+    // Before the preview, which fails when every shape is off the page: the warning is
+    // then the explanation.
+    if let Some(warning) = stencilcraft_tiling::past_board_warning(&doc) {
+        eprintln!("warning: {warning}");
+    }
     let svg =
         stencilcraft_svg::export_tile_preview(&pieces, &TilePreviewOptions { columns, scale })
             .map_err(|e| e.to_string())?;
