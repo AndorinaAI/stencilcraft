@@ -30,6 +30,7 @@ use craft_ui::patterns::panels::Inspector;
 use craft_ui::pickers::{ReferencePoint, Select};
 use craft_ui::primitives::IconSpec;
 use craft_ui::rails::{LastUsed, RailTool, ToolSlot};
+use craft_ui::runtime::env::{WheelScope, with_env};
 use craft_ui::sections::{Panel, Section};
 use craft_ui::text::{NumberField, TextField};
 use craft_ui::value_drag::{Slider, SliderScale};
@@ -1751,6 +1752,28 @@ impl DockPanels<WorkspacePanel> for WorkspaceContent<'_> {
     }
 
     fn body(&mut self, panel: &WorkspacePanel, ui: &mut egui::Ui, _cx: &mut BodyCx<'_>) {
+        if *panel == WorkspacePanel::Canvas {
+            self.app.canvas_body(ui);
+            return;
+        }
+        let scope = wheel_scope_under_pointer(ui);
+        with_env(ui, |set| set.wheel = Some(scope), |ui| self.panel_body(panel, ui));
+    }
+}
+
+/// The wheel scope of a region (the options bar, a docked panel): a focused number field in it
+/// steps by the wheel only while the pointer is over the region. Elsewhere the wheel goes to
+/// what is under the pointer, so scrolling another panel never edits the field (#335).
+fn wheel_scope_under_pointer(ui: &egui::Ui) -> WheelScope {
+    if ui.rect_contains_pointer(ui.max_rect()) {
+        WheelScope::Plain
+    } else {
+        WheelScope::Scroll
+    }
+}
+
+impl WorkspaceContent<'_> {
+    fn panel_body(&mut self, panel: &WorkspacePanel, ui: &mut egui::Ui) {
         match panel {
             WorkspacePanel::Canvas => self.app.canvas_body(ui),
             WorkspacePanel::Tools => self.app.tools_panel(ui),
@@ -9434,7 +9457,7 @@ impl StencilApp {
         // Each region reads live editor state, so run it on every pass.
         AppShell::<Self>::new(WindowKey::main())
             .title_bar(|_| None, |ui, _, app| app.top_panel(ui))
-            .options_bar(true, |_| None, |ui, _, app| app.options_bar(ui))
+            .options_bar(true, |_| None, |ui, _, app| app.options_bar_region(ui))
             .status(true, |_| None, |ui, _, app| app.status_bar(ui))
             .start(
                 Slot::new("tools")
@@ -9446,6 +9469,11 @@ impl StencilApp {
             )
             .body(|ui, _, app| app.docked_workspace(ui))
             .show(ui, self);
+    }
+
+    fn options_bar_region(&mut self, ui: &mut egui::Ui) {
+        let scope = wheel_scope_under_pointer(ui);
+        with_env(ui, |set| set.wheel = Some(scope), |ui| self.options_bar(ui));
     }
 
     fn tool_rail(&mut self, ui: &mut egui::Ui) {
