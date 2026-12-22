@@ -11,7 +11,7 @@ case "${1:-}" in
   '') ;;
   *) echo "Unknown option: $1" >&2; exit 2 ;;
 esac
-if [ "$#" -gt 1 ]; then
+if [[ "$#" -gt 1 ]]; then
   echo 'Expected at most one option' >&2
   exit 2
 fi
@@ -41,11 +41,11 @@ awk '
   done < "$WORK/ids"
 } > "$RULE"
 
-if [ "$MODE" = print ]; then
+if [[ "$MODE" = print ]]; then
   cat "$RULE"
   exit 0
 fi
-if [ "$(uname -s)" != Linux ] || ! command -v udevadm >/dev/null; then
+if [[ "$(uname -s)" != Linux ]] || ! command -v udevadm >/dev/null; then
   echo 'This script requires Linux with udev and systemd-logind.' >&2
   exit 1
 fi
@@ -53,7 +53,7 @@ if udevadm verify --help >/dev/null 2>&1; then
   udevadm verify "$RULE"
 fi
 ROOT=()
-if [ "$(id -u)" -ne 0 ]; then
+if [[ "$(id -u)" -ne 0 ]]; then
   ROOT=(sudo)
 fi
 printf 'Installing %s for %s catalogued USB IDs.\n' "$RULE_NAME" "$(wc -l < "$WORK/ids")"
