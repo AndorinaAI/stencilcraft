@@ -467,6 +467,9 @@ pub enum Command {
     /// Refit paths with fewer nodes, staying within `tolerance_mm` of the original.
     #[serde(rename = "path.simplify")]
     PathSimplify { ids: Vec<u64>, tolerance_mm: f64 },
+    /// Reverse the direction (winding / cutting order) of every contour in the shapes.
+    #[serde(rename = "path.reverse")]
+    PathReverse { ids: Vec<u64> },
     /// Replace each stroked path with the filled contour of a stroke `width_mm` wide.
     #[serde(rename = "path.outline-stroke")]
     PathOutlineStroke {
@@ -1048,6 +1051,7 @@ impl Engine {
                 | Command::PathSetNodeType { .. }
                 | Command::PathSetSegment { .. }
                 | Command::PathSimplify { .. }
+                | Command::PathReverse { .. }
                 | Command::PathOutlineStroke { .. }
                 | Command::ShapesMakeCompound { .. }
                 | Command::ShapesReleaseCompound { .. }
@@ -2068,6 +2072,9 @@ impl Engine {
                     *p = vectorcraft_pathops::simplify(p, tolerance_mm);
                     Ok(())
                 })
+            }
+            Command::PathReverse { ids } => {
+                self.edit_each(&ids, "path.reverse", path_edit::reverse)
             }
             Command::PathOutlineStroke {
                 ids,
@@ -4070,6 +4077,7 @@ fn edit_targets(command: &Command) -> Vec<u64> {
         | Command::ShapesDistribute { ids, .. }
         | Command::ShapesDistributeAnchors { ids, .. }
         | Command::PathSimplify { ids, .. }
+        | Command::PathReverse { ids }
         | Command::PathOutlineStroke { ids, .. }
         | Command::ShapesToPath { ids }
         | Command::ShapesMakeCompound { ids }
@@ -7160,6 +7168,82 @@ mod tests {
                     gap_mm: 0.0,
                 })
                 .is_ok()
+        );
+    }
+
+    #[test]
+    fn path_reverse_flips_open_endpoints_and_closed_winding_with_undo() {
+        use kurbo::Shape as _;
+
+        let mut engine = Engine::default();
+        let mut open = BezPath::new();
+        open.move_to((0.0, 0.0));
+        open.line_to((10.0, 0.0));
+        open.line_to((20.0, 5.0));
+        let Effect::ShapeAdded { id: open_id } = engine
+            .run(Command::ShapeAddPath {
+                path: open,
+                style: CutStyle::Cut,
+            })
+            .unwrap()
+        else {
+            panic!()
+        };
+        let Effect::ShapeAdded { id: rect_id } = engine
+            .run(Command::ShapeAddRect {
+                x: 0.0,
+                y: 0.0,
+                width: 20.0,
+                height: 10.0,
+            })
+            .unwrap()
+        else {
+            panic!()
+        };
+
+        let area_before = engine.doc.get_shape(rect_id).unwrap().path.area();
+        let cmd: Command = serde_json::from_value(json!({
+            "command": "path.reverse",
+            "params": { "ids": [open_id, rect_id] }
+        }))
+        .unwrap();
+        engine.run(cmd).unwrap();
+
+        let open_after = &engine.doc.get_shape(open_id).unwrap().path;
+        assert_eq!(
+            open_after.elements().first(),
+            Some(&kurbo::PathEl::MoveTo(kurbo::Point::new(20.0, 5.0)))
+        );
+        let area_after = engine.doc.get_shape(rect_id).unwrap().path.area();
+        assert!(
+            (area_after + area_before).abs() < 1e-6 && area_before.abs() > 1.0,
+            "closed contour winding flips: {area_before} -> {area_after}"
+        );
+
+        assert!(engine.undo());
+        assert_eq!(
+            engine
+                .doc
+                .get_shape(open_id)
+                .unwrap()
+                .path
+                .elements()
+                .first(),
+            Some(&kurbo::PathEl::MoveTo(kurbo::Point::new(0.0, 0.0)))
+        );
+        assert!((engine.doc.get_shape(rect_id).unwrap().path.area() - area_before).abs() < 1e-6);
+
+        // Locked shapes are refused.
+        engine
+            .run(Command::ShapesSetLocked {
+                ids: vec![open_id],
+                locked: true,
+            })
+            .unwrap();
+        assert!(
+            engine
+                .run(Command::PathReverse { ids: vec![open_id] })
+                .is_err()
         );
     }
 }

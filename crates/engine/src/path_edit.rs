@@ -390,6 +390,17 @@ pub(crate) fn set_segment(
     Ok(())
 }
 
+/// Reverse the direction (winding / traversal order) of every contour in `path`.
+pub(crate) fn reverse(path: &mut PathData) -> Result<(), String> {
+    if path.subpaths.is_empty() {
+        return Err("the shape has no contours to reverse".to_string());
+    }
+    for sp in &mut path.subpaths {
+        sp.reverse();
+    }
+    Ok(())
+}
+
 pub(crate) fn outline_stroke(
     path: &PathData,
     width_mm: f64,

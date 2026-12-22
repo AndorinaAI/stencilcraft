@@ -102,6 +102,8 @@ pub enum EditAction {
     DetachLines,
     /// With the Point Editing panel's tolerance.
     Simplify,
+    /// Reverse the contour direction of selected paths.
+    ReversePath,
     /// Join the first two selected shapes' open ends.
     Join,
     /// Average the selected nodes.
@@ -743,6 +745,9 @@ impl StencilApp {
                 true,
                 "simplified",
             ),
+            EditAction::ReversePath => {
+                self.run_adding(Command::PathReverse { ids }, true, "path reversed")
+            }
             EditAction::OutlineStroke => self.run_adding(
                 Command::PathOutlineStroke {
                     ids,
