@@ -63,6 +63,9 @@ impl StencilApp {
             .map(|op| op.members.clone())
             .unwrap_or_default();
         self.select_exact(members);
+        // The operation's members replace the whole pick, placed images included.
+        self.selected_images.clear();
+        self.selected_image = None;
     }
 
     pub(crate) fn selected_operation_ids(&self) -> Vec<u64> {
@@ -575,8 +578,13 @@ mod tests {
             Some(vec![1])
         );
 
+        // Images picked before (Select All) do not stay beside the operation's members.
+        app.selected_images = vec![42];
+        app.selected_image = Some(42);
         app.select_operation_members(op);
 
         assert_eq!(app.selected_shapes, vec![1]);
+        assert!(app.selected_images.is_empty());
+        assert_eq!(app.selected_image, None);
     }
 }

@@ -41,11 +41,17 @@ fn retarget(step: &Value, selection: &[u64]) -> Value {
     step
 }
 
-/// Whether a recorded step acts on a placed image (`image.*` commands), whose id is fixed.
+/// Whether a recorded step acts on a placed image (`image.*` commands, or a step such as a
+/// mixed Delete that names images in `image_ids`), whose ids are fixed.
 fn targets_an_image(step: &Value) -> bool {
     step.get("command")
         .and_then(Value::as_str)
         .is_some_and(|name| name.starts_with("image."))
+        || step
+            .get("params")
+            .and_then(|params| params.get("image_ids"))
+            .and_then(Value::as_array)
+            .is_some_and(|ids| !ids.is_empty())
 }
 
 impl StencilApp {
@@ -244,6 +250,32 @@ mod tests {
                 json!({"command": "shape.remove", "params": {"id": id}}),
                 json!({"command": "image.remove", "params": {"id": 99}}),
             ],
+        });
+        app.set_selection([id]);
+        let before = app.engine.doc.shapes().count();
+        app.play_action(0);
+        assert_eq!(app.engine.doc.shapes().count(), before, "nothing ran");
+        assert!(app.status.contains("placed image"), "{}", app.status);
+    }
+
+    #[test]
+    fn a_recorded_mixed_delete_is_refused_rather_than_replayed_on_its_images() {
+        let mut app = StencilApp::new(None);
+        app.run_command(Command::ShapeAddRect {
+            x: 0.0,
+            y: 0.0,
+            width: 20.0,
+            height: 20.0,
+        });
+        let Some(id) = app.engine.doc.shapes().map(|s| s.id).next() else {
+            panic!("a shape");
+        };
+        app.prefs.actions.push(SavedAction {
+            name: "Delete mixed".into(),
+            steps: vec![json!({
+                "command": "objects.remove",
+                "params": {"shape_ids": [id], "image_ids": [99]}
+            })],
         });
         app.set_selection([id]);
         let before = app.engine.doc.shapes().count();

@@ -697,6 +697,7 @@ fn engine_tool_schema(command: &str) -> (serde_json::Value, serde_json::Value) {
             json!(["id", "x", "y", "width", "height"]),
         ),
         "image.fit-board" | "image.remove" => (json!({"id": {"type": "integer"}}), json!(["id"])),
+        "objects.remove" => (json!({"shape_ids": ids, "image_ids": ids}), json!([])),
         "text.add" | "text.edit" => {
             let string = json!({"type": "string"});
             let boolean = json!({"type": "boolean"});
@@ -1218,6 +1219,11 @@ const ENGINE_TOOLS: &[(&str, &str, &str)] = &[
         "image_remove",
         "image.remove",
         "Remove a placed image. Args: id.",
+    ),
+    (
+        "objects_remove",
+        "objects.remove",
+        "Remove shapes and placed images together as one undo step. Args: shape_ids?, image_ids? (at least one id).",
     ),
     (
         "text_add",

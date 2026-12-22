@@ -7566,6 +7566,8 @@ impl StencilApp {
                     )
                     .is_some_and(|bounds| over_selection_box_part(&view, bounds, at))
                         || (self.selected_shapes.is_empty()
+                            // With several images picked no box is drawn, so none has handles.
+                            && self.selected_images.len() <= 1
                             && self
                                 .selected_image
                                 .and_then(|id| self.engine.doc.get_image(id))
@@ -8585,6 +8587,7 @@ impl StencilApp {
                 } else {
                     None
                 };
+                self.selected_images = self.selected_image.into_iter().collect();
             }
             if gesture.started
                 && let Some(press) = gesture.origin.or(gesture.at)
@@ -8754,15 +8757,16 @@ impl StencilApp {
                     } else {
                         // A press on a placed image (and no shape) drags the image. The drag
                         // starts only once the pointer has moved, so test where the button went
-                        // down. The shapes already picked stay picked: a marquee that took them
-                        // is not thrown away by pressing one of its images.
-                        self.selected_image = Some(image);
-                        // Pressing an image that is already picked keeps the whole pick, as
-                        // pressing a picked shape does; the drag moves the pressed one.
+                        // down. Pressing an image that is already picked keeps the whole pick
+                        // (a marquee that took shapes and images is not thrown away by pressing
+                        // one of its images), as pressing a picked shape does; the drag moves
+                        // the pressed one. An image that was not picked becomes the pick alone.
                         if !self.selected_images.contains(&image) {
+                            self.set_selection([]);
                             self.selected_images = vec![image];
                         }
-                        self.image_drag = Some((image, pointer));
+                        self.selected_image = Some(image);
+                        self.image_drag = Some((image, gesture.origin.unwrap_or(pointer)));
                     }
                 } else {
                     self.canvas_selection_start = Some(pointer);
