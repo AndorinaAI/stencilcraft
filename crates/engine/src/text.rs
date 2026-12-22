@@ -88,6 +88,71 @@ pub enum UngroupTo {
     Letters,
 }
 
+/// Letter-case transform for `text.change-case`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum TextCase {
+    Upper,
+    Lower,
+    Title,
+    Sentence,
+}
+
+/// Convert `text` to `case`, keeping whitespace, punctuation and line breaks intact.
+pub fn apply_case(text: &str, case: TextCase) -> String {
+    match case {
+        TextCase::Upper => text.to_uppercase(),
+        TextCase::Lower => text.to_lowercase(),
+        TextCase::Title => {
+            let mut out = String::with_capacity(text.len());
+            let mut in_word = false;
+            for c in text.chars() {
+                if c.is_alphanumeric() {
+                    if !in_word {
+                        for up in c.to_uppercase() {
+                            out.push(up);
+                        }
+                        in_word = true;
+                    } else {
+                        for lo in c.to_lowercase() {
+                            out.push(lo);
+                        }
+                    }
+                } else {
+                    if !(in_word && matches!(c, '\'' | '\u{2019}')) {
+                        in_word = false;
+                    }
+                    out.push(c);
+                }
+            }
+            out
+        }
+        TextCase::Sentence => {
+            let mut out = String::with_capacity(text.len());
+            let mut sentence_start = true;
+            for c in text.chars() {
+                if c == '\n' || matches!(c, '.' | '!' | '?') {
+                    sentence_start = true;
+                    out.push(c);
+                } else if sentence_start && c.is_alphabetic() {
+                    for up in c.to_uppercase() {
+                        out.push(up);
+                    }
+                    sentence_start = false;
+                } else {
+                    if sentence_start && c.is_numeric() {
+                        sentence_start = false;
+                    }
+                    for lo in c.to_lowercase() {
+                        out.push(lo);
+                    }
+                }
+            }
+            out
+        }
+    }
+}
+
 /// A monogram's frame, drawn in code.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -138,6 +203,7 @@ pub(crate) fn run(engine: &mut Engine, command: Command) -> Result<Effect, Engin
     match command {
         Command::TextAdd(add) => add_text(engine, add),
         Command::TextEdit(edit) => edit_text(engine, edit),
+        Command::TextChangeCase { ids, case } => change_case(engine, &ids, case),
         Command::TextToOutlines { ids } => to_outlines(engine, &ids),
         Command::TextUngroup { id, to } => ungroup(engine, id, to),
         Command::TextFonts { query } => Ok(Effect::Fonts {
@@ -963,6 +1029,26 @@ fn edit_text(engine: &mut Engine, edit: TextEdit) -> Result<Effect, EngineError>
     shape.path = path;
     shape.text = Some(Box::new(spec));
     Ok(Effect::ShapesEdited { ids: vec![id] })
+}
+
+fn change_case(engine: &mut Engine, ids: &[u64], case: TextCase) -> Result<Effect, EngineError> {
+    const NAME: &str = "text.change-case";
+    let ids = crate::unique_ids(ids, NAME)?;
+    let mut updated = Vec::with_capacity(ids.len());
+    for id in &ids {
+        let mut spec = current_spec(engine, *id, NAME)?;
+        spec.text = apply_case(&spec.text, case);
+        let spec = prepare(engine, spec, NAME)?;
+        let path = layout(&spec, NAME)?;
+        updated.push((*id, spec, path));
+    }
+    for (id, spec, path) in updated {
+        if let Some(shape) = engine.doc.get_shape_mut(id) {
+            shape.path = path;
+            shape.text = Some(Box::new(spec));
+        }
+    }
+    Ok(Effect::ShapesEdited { ids })
 }
 
 fn to_outlines(engine: &mut Engine, ids: &[u64]) -> Result<Effect, EngineError> {

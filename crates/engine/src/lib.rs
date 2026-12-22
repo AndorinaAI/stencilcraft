@@ -621,6 +621,9 @@ pub enum Command {
     /// Change some of a text object's parameters and lay it out again.
     #[serde(rename = "text.edit")]
     TextEdit(text::TextEdit),
+    /// Convert the letter case of one or more live text objects in place.
+    #[serde(rename = "text.change-case")]
+    TextChangeCase { ids: Vec<u64>, case: text::TextCase },
     /// Keep the outlines as plain cut paths; the text is no longer editable.
     #[serde(rename = "text.to-outlines")]
     TextToOutlines { ids: Vec<u64> },
@@ -1064,6 +1067,7 @@ impl Engine {
                 | Command::ShapesSetHidden { .. }
                 | Command::TextAdd(_)
                 | Command::TextEdit(_)
+                | Command::TextChangeCase { .. }
                 | Command::TextToOutlines { .. }
                 | Command::TextUngroup { .. }
                 | Command::TextMonogram(_)
@@ -2217,6 +2221,7 @@ impl Engine {
             | Command::GenerateRelease(_) => self.generate(command),
             command @ (Command::TextAdd(_)
             | Command::TextEdit(_)
+            | Command::TextChangeCase { .. }
             | Command::TextToOutlines { .. }
             | Command::TextUngroup { .. }
             | Command::TextFonts { .. }
@@ -4087,6 +4092,7 @@ fn edit_targets(command: &Command) -> Vec<u64> {
         | Command::ShapesKnife { ids, .. }
         | Command::ShapesErase { ids, .. }
         | Command::ShapesSetHidden { ids, .. }
+        | Command::TextChangeCase { ids, .. }
         | Command::TextToOutlines { ids } => ids.clone(),
         Command::Production(c) => c.targets(),
         _ => Vec::new(),

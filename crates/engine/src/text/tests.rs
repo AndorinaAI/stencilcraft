@@ -838,3 +838,124 @@ fn glyph_chars_and_previews() {
     let g = glyph_preview(&spec.family, &spec.style, c).expect("mapped");
     assert!(!g.stroked && g.advance > 0.0);
 }
+
+#[test]
+fn change_case_converts_live_text_and_undoes() {
+    assert_eq!(
+        apply_case("don't STOP now", TextCase::Title),
+        "Don't Stop Now"
+    );
+    assert_eq!(
+        apply_case("HELLO WORLD. HOW ARE YOU?\nnext line!", TextCase::Sentence),
+        "Hello world. How are you?\nNext line!"
+    );
+
+    let mut engine = Engine::default();
+    let id = add(&mut engine, spec("hello WORLD. don't stop", pen()));
+
+    let cmd: Command = serde_json::from_value(serde_json::json!({
+        "command": "text.change-case",
+        "params": { "ids": [id], "case": "upper" }
+    }))
+    .unwrap();
+    engine.run(cmd).unwrap();
+    assert_eq!(
+        engine
+            .doc
+            .get_shape(id)
+            .unwrap()
+            .text
+            .as_ref()
+            .unwrap()
+            .text,
+        "HELLO WORLD. DON'T STOP"
+    );
+
+    engine
+        .run(Command::TextChangeCase {
+            ids: vec![id],
+            case: TextCase::Lower,
+        })
+        .unwrap();
+    assert_eq!(
+        engine
+            .doc
+            .get_shape(id)
+            .unwrap()
+            .text
+            .as_ref()
+            .unwrap()
+            .text,
+        "hello world. don't stop"
+    );
+
+    engine
+        .run(Command::TextChangeCase {
+            ids: vec![id],
+            case: TextCase::Title,
+        })
+        .unwrap();
+    assert_eq!(
+        engine
+            .doc
+            .get_shape(id)
+            .unwrap()
+            .text
+            .as_ref()
+            .unwrap()
+            .text,
+        "Hello World. Don't Stop"
+    );
+
+    engine
+        .run(Command::TextChangeCase {
+            ids: vec![id],
+            case: TextCase::Sentence,
+        })
+        .unwrap();
+    assert_eq!(
+        engine
+            .doc
+            .get_shape(id)
+            .unwrap()
+            .text
+            .as_ref()
+            .unwrap()
+            .text,
+        "Hello world. Don't stop"
+    );
+
+    assert!(engine.undo());
+    assert_eq!(
+        engine
+            .doc
+            .get_shape(id)
+            .unwrap()
+            .text
+            .as_ref()
+            .unwrap()
+            .text,
+        "Hello World. Don't Stop"
+    );
+
+    // Rejects non-text shapes cleanly.
+    let Effect::ShapeAdded { id: rect } = engine
+        .run(Command::ShapeAddRect {
+            x: 0.0,
+            y: 0.0,
+            width: 10.0,
+            height: 10.0,
+        })
+        .unwrap()
+    else {
+        panic!()
+    };
+    assert!(
+        engine
+            .run(Command::TextChangeCase {
+                ids: vec![rect],
+                case: TextCase::Upper,
+            })
+            .is_err()
+    );
+}

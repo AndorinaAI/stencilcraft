@@ -1056,10 +1056,26 @@ fn type_menu(app: &StencilApp) -> Vec<MenuEntry<A>> {
         sub(
             "Change Case",
             vec![
-                todo("UPPERCASE"),
-                todo("lowercase"),
-                todo("Title Case"),
-                todo("Sentence case"),
+                when(
+                    "UPPERCASE",
+                    A::TextChangeCase(stencilcraft_engine::text::TextCase::Upper),
+                    text,
+                ),
+                when(
+                    "lowercase",
+                    A::TextChangeCase(stencilcraft_engine::text::TextCase::Lower),
+                    text,
+                ),
+                when(
+                    "Title Case",
+                    A::TextChangeCase(stencilcraft_engine::text::TextCase::Title),
+                    text,
+                ),
+                when(
+                    "Sentence case",
+                    A::TextChangeCase(stencilcraft_engine::text::TextCase::Sentence),
+                    text,
+                ),
             ],
         ),
         todo("Smart Punctuation…"),
@@ -1832,6 +1848,10 @@ mod tests {
             "Clear Guides",
             "Paste in Back",
             "Create Outlines",
+            "UPPERCASE",
+            "lowercase",
+            "Title Case",
+            "Sentence case",
             "Ungroup to Letters",
             "Next Object Above",
             "Next Object Below",

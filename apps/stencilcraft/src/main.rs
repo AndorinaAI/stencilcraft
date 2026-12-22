@@ -1122,6 +1122,8 @@ pub enum TopMenuAction {
     PlaceText,
     EditText,
     InsertGlyph(char),
+    /// Type › Change Case: convert letter case of selected live text shapes.
+    TextChangeCase(stencilcraft_engine::text::TextCase),
     /// Type › Create Outlines: selected text becomes plain paths.
     TextToOutlines,
     /// Type › Ungroup to Letters: each selected text splits into one text per letter.
@@ -5625,6 +5627,24 @@ impl StencilApp {
             }
             TopMenuAction::EditText => self.edit_selected_text(),
             TopMenuAction::InsertGlyph(glyph) => self.insert_glyph(&glyph.to_string()),
+            TopMenuAction::TextChangeCase(case) => {
+                let ids: Vec<u64> = self.selected_text_ids().collect();
+                if !ids.is_empty() {
+                    if self
+                        .text_session
+                        .as_ref()
+                        .and_then(|s| s.id)
+                        .is_some_and(|id| ids.contains(&id))
+                    {
+                        self.text_session = None;
+                    }
+                    self.run_adding(
+                        Command::TextChangeCase { ids, case },
+                        true,
+                        "changed text case",
+                    );
+                }
+            }
             TopMenuAction::TextToOutlines => {
                 let ids: Vec<u64> = self.selected_text_ids().collect();
                 if !ids.is_empty() {
