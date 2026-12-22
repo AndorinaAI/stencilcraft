@@ -1086,6 +1086,7 @@ pub enum TopMenuAction {
     SaveDoc,
     SaveAsDoc,
     SaveCopyDoc,
+    RevertDoc,
     ImportSvg,
     ImportImage,
     ExportSvg,
@@ -1176,6 +1177,7 @@ pub enum TopMenuAction {
     /// File › Export › PDF/PNG/JPEG.
     Export(file_menu::ExportKind),
     SaveSelectionAs,
+    ExportSelection,
     /// Machine › Connect / Rescan, Test Cut and Cut (run from the Send tab).
     Machine(machine_menu::MachineAction),
     /// Machine › Mat Preview and Mirror on Mat.
@@ -1201,6 +1203,8 @@ pub enum TopMenuAction {
     Print,
     /// File › Close Tab: back to a new, empty document (asking before discarding changes).
     CloseDoc,
+    /// File › Close All: close every open tab (asking once before discarding changes).
+    CloseAllDocs,
     /// Object › Arrange › Send to Layer.
     SendToLayer(usize),
     /// Object › Attach / Detach.
@@ -1956,6 +1960,8 @@ pub struct StencilApp {
     pub quit_requested: bool,
     /// A Quit or window close was requested while at least one tab has unsaved changes.
     pub pending_quit: bool,
+    /// File › Revert was requested while the active document has unsaved changes.
+    pub pending_revert: bool,
     /// The user explicitly confirmed discarding unsaved changes before quitting.
     pub quit_confirmed: bool,
     /// File › New's dialog.
@@ -2505,6 +2511,7 @@ impl StencilApp {
             text_dialog: false,
             quit_requested: false,
             pending_quit: false,
+            pending_revert: false,
             quit_confirmed: false,
             new_doc: new_doc::NewDocState::default(),
             saved_document,
@@ -4447,7 +4454,9 @@ impl StencilApp {
     pub(crate) fn modal_open(&self) -> bool {
         self.new_doc.open
             || self.tabs.pending_close.is_some()
+            || self.tabs.pending_close_all
             || self.pending_quit
+            || self.pending_revert
             || self.spelling.is_some()
             || self.about_open
             || self.design_file_reference.is_some()
@@ -5834,6 +5843,8 @@ impl StencilApp {
             TopMenuAction::ImportVector(kind) => self.import_vector_dialog(kind),
             TopMenuAction::Export(kind) => self.export_dialog(kind),
             TopMenuAction::SaveSelectionAs => self.save_selection_dialog(),
+            TopMenuAction::ExportSelection => self.export_selection_dialog(),
+            TopMenuAction::RevertDoc => self.request_revert_document(),
             TopMenuAction::Print => self.print_requested = true,
             TopMenuAction::TypeOnPath => self.type_on_path(),
             TopMenuAction::Machine(action) => self.queue_machine_action(action),
@@ -5882,6 +5893,7 @@ impl StencilApp {
             }
             TopMenuAction::CurveText => self.curve_text(),
             TopMenuAction::CloseDoc => self.request_close_tab(self.tabs.active),
+            TopMenuAction::CloseAllDocs => self.request_close_all_tabs(),
             TopMenuAction::ToggleAttach => self.toggle_attach(),
             TopMenuAction::Flatten => self.flatten_selection(),
             TopMenuAction::ClipMake => self.make_clipping_mask(),
@@ -9604,6 +9616,7 @@ impl eframe::App for StencilApp {
             self.close_question(ui);
         }
         self.quit_question(ui);
+        self.revert_question(ui);
         self.new_document_dialog(ui);
         self.spelling_dialog(ui);
         contributors::about(ui, &mut self.about_open);

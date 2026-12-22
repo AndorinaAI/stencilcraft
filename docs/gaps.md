@@ -125,10 +125,11 @@ clean-room posture for studying Silhouette Studio and Cricut Design Space.
    undo and delete them, and traces them from the Trace panel (see item 24).
 12. **PDF/EPS/AI import and PDF/PNG/JPEG export**: vector paths from PDF, EPS/PS and
    `.ai` come in through VectorCraft's readers; fills, text, images and symbol instances
-   are dropped and every path becomes a cut shape. PDF export writes strokes only (no
-   placed images); PNG/JPEG export renders at a chosen dpi.
+   are dropped and every path becomes a cut shape. PDF export writes cut/engrave paths and
+   embeds placed raster images; PNG/JPEG export renders at a chosen dpi and preserves DPI
+   metadata on export and reimport.
 13. **Packaging**: window icon wired from embedded PNG asset (`APP_ICON_PNG`); Linux packaging tarball and Flatpak scripts (`packaging/linux/package.sh`, `flatpak-bundle.sh`) with `.desktop` and metainfo established.
-14. **Craft-libs and desktop UI**: `craft-ui`, `craft-theme`, `craft-window`, `craft-settings`, and `craft-atomic` are wired across the desktop application at the `storytold/craft-libs` design-system revision `053c0043`, with `craft-draw` supplying the Bezier/pen path editing. The app uses shared chrome (`TitleBar`, `MenuBar`, `OptionsBar`, `ToolRail`, `StatusBar`, `DockArea`) and installs the suite default theme, the same base VectorCraft relies on. Layout and visual parity with VectorCraft remain incomplete.
+14. **Craft-libs and desktop UI**: `craft-ui`, `craft-theme`, `craft-window`, `craft-settings`, and `craft-atomic` are wired across the desktop application at the `storytold/craft-libs` revision `875531c2`, with `craft-draw` supplying the Bezier/pen path editing. The app uses shared chrome (`TitleBar`, `MenuBar`, `OptionsBar`, `ToolRail`, `StatusBar`, `DockArea`) and installs the suite default theme, the same base VectorCraft relies on. Layout and visual parity with VectorCraft remain incomplete.
 15. **Typing and dialog behaviour on the new head**: `TextField` buffers typing until Enter, focus loss or commit, and a plain field passes Escape through instead of clearing. The text-dialog test encodes this; any UI that assumed per-keystroke updates should commit explicitly.
 16. **Visual parity with VectorCraft**: both apps share the craft-libs `suite_default` theme and chrome.
     - Top bar: StencilCraft has a Home button; the workspace switcher was removed (one layout only; Window › Reset Panels to Default restores it).
@@ -206,12 +207,11 @@ clean-room posture for studying Silhouette Studio and Cricut Design Space.
     at SS's 300 dpi, while `ImportOptions` (`crates/import`, CLI/MCP) still defaults to
     96 dpi.
 25. **Print & Cut, beyond item 3**: File › Print opens the Print & Cut sheet (marks,
-    fills and line colours, at 100 %) or a PDF of the page in the system viewer, and View ›
-    Show Print Border draws a quarter-inch printable area. Panels › Print & Cut sets the
-    marks' length, thickness and inset, bleed, and warns about shapes over the marks.
-    Missing: printing placed images on the sheet, other mark styles, gradients, reading the
-    marks with the cutter's sensor, and calibration. Scan-to-cut
-    (PixScan) is low priority.
+    fills, line colours and placed raster images, at 100 %) or a PDF of the page in the
+    system viewer, and View › Show Print Border draws a quarter-inch printable area.
+    Panels › Print & Cut sets the marks' length, thickness and inset, bleed, and warns
+    about shapes over the marks. Missing: other mark styles, gradients, reading the marks
+    with the cutter's sensor, and calibration. Scan-to-cut (PixScan) is low priority.
 26. **Formats**: DXF, PDF and EPS/AI vector import (File › Import), PDF/PNG/JPEG export
     (File › Export) and placed raster images are available with the fidelity limits in
     items 5, 11 and 12. The `.studio`/`.studio3` reader imports a limited, lossy subset;

@@ -309,7 +309,7 @@ fn file(app: &StencilApp) -> Vec<MenuEntry<A>> {
         item("Close", A::CloseDoc)
             .shortcut(Chord::new(Mods::CMD, Key::W))
             .into(),
-        todo("Close All"),
+        item("Close All", A::CloseAllDocs).into(),
         item(
             if cfg!(target_arch = "wasm32") {
                 "Download Document…"
@@ -326,12 +326,16 @@ fn file(app: &StencilApp) -> Vec<MenuEntry<A>> {
         item("Save a Copy…", A::SaveCopyDoc).into(),
         todo("Save as Template…"),
         item("Save as PDF…", A::Export(crate::file_menu::ExportKind::Pdf)).into(),
-        todo("Revert"),
+        when(
+            "Revert",
+            A::RevertDoc,
+            app.open_path.is_some() && app.is_modified(),
+        ),
         SEP,
         item("Merge…", A::ImportSvg)
             .shortcut(Chord::new(CMD_SHIFT, Key::O))
             .into(),
-        todo("Place…"),
+        item("Place…", A::ImportImage).into(),
         sub(
             "Import",
             vec![
@@ -378,9 +382,19 @@ fn file(app: &StencilApp) -> Vec<MenuEntry<A>> {
             ],
         ),
         item("Save Selection As…", A::SaveSelectionAs)
-            .enabled(!app.selected_shapes.is_empty())
+            .enabled(
+                !app.selected_shapes.is_empty()
+                    || app.selected_image.is_some()
+                    || !app.selected_images.is_empty(),
+            )
             .into(),
-        todo("Export Selection…"),
+        item("Export Selection…", A::ExportSelection)
+            .enabled(
+                !app.selected_shapes.is_empty()
+                    || app.selected_image.is_some()
+                    || !app.selected_images.is_empty(),
+            )
+            .into(),
         SEP,
         item("Document Setup…", A::ShowPanel(P::PageSetup)).into(),
         todo("File Info…"),
@@ -1856,6 +1870,10 @@ mod tests {
             "Next Object Above",
             "Next Object Below",
             "Detach Lines",
+            "Close All",
+            "Revert",
+            "Place…",
+            "Export Selection…",
         ] {
             let found: Vec<_> = items.iter().filter(|(l, ..)| l == wired).collect();
             assert!(!found.is_empty(), "missing {wired}");
