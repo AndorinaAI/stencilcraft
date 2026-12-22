@@ -8773,6 +8773,7 @@ impl StencilApp {
                     if !self.canvas_selection_additive {
                         self.set_selection([]);
                         self.selected_image = None;
+                        self.selected_images.clear();
                     }
                 }
                 self.last_drag_delta = egui::Vec2::ZERO;

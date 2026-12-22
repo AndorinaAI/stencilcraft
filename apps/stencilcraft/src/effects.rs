@@ -116,6 +116,8 @@ enum Target {
     Shape,
     /// The picked placed image (`id`).
     Image,
+    /// Every selected shape and placed image (`ids`), for packing both together.
+    Geometry,
     /// Nothing: the effect makes new shapes on the page.
     Page,
     /// Two or more shapes: the largest is the path (`path_id`), the others are copied along
@@ -314,7 +316,7 @@ const EFFECTS: &[EffectDef] = &[
         kind: EffectKind::Nesting,
         title: "Nesting",
         command: "shapes.nest",
-        target: Target::Shapes,
+        target: Target::Geometry,
         fields: &[
             num("spacing_mm", "Spacing", 0.0, 100.0, "mm"),
             num(
@@ -713,6 +715,23 @@ impl StencilApp {
                 let id = self.selected_image.ok_or("Select a placed image.")?;
                 params.insert("id".into(), json!(id));
             }
+            Target::Geometry => {
+                let mut ids = self.selected_shapes.clone();
+                for id in &self.selected_images {
+                    if !ids.contains(id) {
+                        ids.push(*id);
+                    }
+                }
+                if ids.is_empty() {
+                    return Err("Select shapes or placed images first.".into());
+                }
+                // One piece has nowhere to go: nesting it just moves it to the page corner,
+                // which reads as "the packer did nothing". Say what is missing instead.
+                if d.kind == EffectKind::Nesting && ids.len() < 2 {
+                    return Err("Select at least two shapes or placed images to nest.".into());
+                }
+                params.insert("ids".into(), json!(ids));
+            }
             Target::OnPath => {
                 let (path_id, ids) = self.object_and_path()?;
                 params.insert("path_id".into(), json!(path_id));
@@ -785,6 +804,11 @@ impl StencilApp {
                 .map(|s| s.path.clone())
                 .collect())
         });
+        if note.is_none() && kind == EffectKind::Nesting && !self.selected_images.is_empty() {
+            note = Some(
+                "Placed images move on Apply; the blue lines preview shapes only.".to_string(),
+            );
+        }
         self.effect_preview = Some(EffectPreview {
             command,
             doc,
@@ -808,8 +832,14 @@ impl StencilApp {
                         self.status = format!("{title} applied");
                     }
                     Ok(stencilcraft_engine::Effect::ShapesNested { ids, algorithm }) => {
-                        let images = self.selected_images.len();
-                        self.set_selection(ids);
+                        // Images and shapes share the result: pick the shapes, then the images,
+                        // because a shape selection clears the image one.
+                        let (shapes, images): (Vec<u64>, Vec<u64>) = ids
+                            .into_iter()
+                            .partition(|id| self.engine.doc.get_image(*id).is_none());
+                        self.set_selection(shapes);
+                        self.selected_images = images;
+                        self.selected_image = self.selected_images.last().copied();
                         self.status = if algorithm != stencilcraft_engine::NestAlgorithm::Voxel
                             && params.get("algorithm").and_then(Value::as_str) == Some("voxel")
                         {
@@ -818,10 +848,6 @@ impl StencilApp {
                         } else {
                             format!("{title} applied")
                         };
-                        if images > 0 {
-                            self.status
-                                .push_str(&format!("; {images} placed image(s) were not moved"));
-                        }
                     }
                     Ok(_) => self.status = format!("{title} applied"),
                     Err(e) => {
@@ -884,6 +910,17 @@ impl StencilApp {
             .collect();
         let _ = Panel::new("Effects")
             .id_salt("stencilcraft-effects-panel")
+            .footer(|ui, _| {
+                // The primary action lives in the footer, not under the fields: the Operations
+                // dock is short (the default window gives it about 220 points) and a long effect
+                // pushed Apply one scroll below the fold, where it could not be clicked at all.
+                apply = Button::new("Apply")
+                    .variant(Variant::PRIMARY)
+                    .size(ControlSize::Sm)
+                    .enabled(error.is_none())
+                    .show(ui)
+                    .clicked();
+            })
             .show(ui, |ui, _| {
                 let _ = Select::new("Effect", Bind::bound(&mut kind), &kind_entries)
                     .id_salt("effect-kind")
@@ -961,12 +998,6 @@ impl StencilApp {
                 } else {
                     hint(ui, "The blue lines preview the effect; Apply adds it.");
                 }
-                apply = Button::new("Apply")
-                    .variant(Variant::PRIMARY)
-                    .size(ControlSize::Sm)
-                    .enabled(error.is_none())
-                    .show(ui)
-                    .clicked();
             });
         for (key, value) in changed {
             set(params, key, value);
@@ -1031,6 +1062,9 @@ mod tests {
                 Target::Shape | Target::Image => {
                     params.insert("id".into(), json!(1));
                 }
+                Target::Geometry => {
+                    params.insert("ids".into(), json!([1]));
+                }
                 Target::OnPath => {
                     params.insert("ids".into(), json!([1]));
                     params.insert("path_id".into(), json!(2));
@@ -1063,6 +1097,30 @@ mod tests {
                 .filter(|f| f.key != "voxel_mm")
                 .all(|f| field_visible(&params, f))
         );
+    }
+
+    #[test]
+    fn nesting_needs_at_least_two_pieces() {
+        let mut app = StencilApp::new(None);
+        app.run_command(stencilcraft_engine::Command::ShapeAddRect {
+            x: 0.0,
+            y: 0.0,
+            width: 10.0,
+            height: 10.0,
+        });
+        let ids: Vec<u64> = app.engine.doc.shapes().map(|s| s.id).collect();
+        app.set_selection(ids.clone());
+        let params = defaults(EffectKind::Nesting);
+        let one = app.effect_command(EffectKind::Nesting, &params);
+        assert!(one.is_err(), "one piece has nothing to pack: {one:?}");
+        app.run_command(stencilcraft_engine::Command::ShapeAddRect {
+            x: 30.0,
+            y: 0.0,
+            width: 10.0,
+            height: 10.0,
+        });
+        app.set_selection(app.engine.doc.shapes().map(|s| s.id).collect::<Vec<_>>());
+        assert!(app.effect_command(EffectKind::Nesting, &params).is_ok());
     }
 
     #[test]

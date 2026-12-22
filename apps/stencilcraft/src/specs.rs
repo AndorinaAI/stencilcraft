@@ -325,6 +325,7 @@ fn step(w: &mut World, text: &str) -> Result<(), String> {
         // A placed image arrives selected, the Unassigned group it lives in is
         // open; the row click is what the scenario proves, so start unselected.
         w.state_mut().selected_image = None;
+        w.state_mut().selected_images.clear();
         w.state_mut()
             .open_geo_groups
             .insert(stencilcraft_ui_egui::layers::UNASSIGNED_GROUP);

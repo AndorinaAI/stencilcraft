@@ -46,6 +46,7 @@ impl StencilApp {
         if !selected.is_empty() {
             // Shapes and a placed image are not picked together.
             self.selected_image = None;
+            self.selected_images.clear();
         }
         self.selected_shape = selected.last().copied();
         self.selected_shapes = selected;

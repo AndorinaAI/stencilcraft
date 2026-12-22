@@ -14,6 +14,7 @@ thiserror = { workspace = true }
 stencilcraft-doc = { workspace = true }
 stencilcraft-geom = { workspace = true }
 stencilcraft-kerf = { workspace = true }
+stencilcraft-raster = { workspace = true }
 craft-file-import = { workspace = true }
 craft-nest = { workspace = true }
 craft-raster-codecs = { workspace = true }

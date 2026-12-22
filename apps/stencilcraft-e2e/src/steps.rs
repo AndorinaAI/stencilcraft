@@ -12,6 +12,8 @@ pub struct World {
     /// The picked image's size when a step last remembered it, in mm.
     remembered: Option<(f64, f64)>,
     remembered_pos: Option<(f64, f64)>,
+    /// The placed images' ids and places when a step last remembered them, in mm.
+    remembered_images: Vec<(u64, f64, f64)>,
 }
 
 fn image(state: &Value) -> Result<&Value, String> {
@@ -22,6 +24,14 @@ fn image(state: &Value) -> Result<&Value, String> {
             other.map_or(0, <[Value]>::len)
         )),
     }
+}
+
+/// The page's placed images when a step means all of them.
+fn images(state: &Value) -> Result<&[Value], String> {
+    state["images"]
+        .as_array()
+        .map(Vec::as_slice)
+        .ok_or_else(|| "the window does not report the placed images".to_string())
 }
 
 fn corner(image: &Value, index: usize) -> Result<(f64, f64), String> {
@@ -236,6 +246,51 @@ impl World {
                 }
             }
             "I press Ctrl+Z" => session.input(json!([{"t": "key", "key": "Z", "ctrl": true}])),
+            "I press Ctrl+A" => session.input(json!([{"t": "key", "key": "A", "ctrl": true}])),
+            "I remember where the images are" => {
+                self.remembered_images = images(&state)?
+                    .iter()
+                    .map(|image| {
+                        Ok((
+                            image["id"].as_u64().ok_or("an image without an id")?,
+                            image["x_mm"].as_f64().ok_or("an image without x_mm")?,
+                            image["y_mm"].as_f64().ok_or("an image without y_mm")?,
+                        ))
+                    })
+                    .collect::<Result<Vec<_>, String>>()?;
+                Ok(())
+            }
+            "both images have moved" => {
+                let remembered = &self.remembered_images;
+                if remembered.len() != 2 {
+                    return Err(format!("remembered {} images, not two", remembered.len()));
+                }
+                for (id, x, y) in remembered {
+                    let now = images(&state)?
+                        .iter()
+                        .find(|image| image["id"] == json!(id))
+                        .ok_or_else(|| format!("image {id} is gone"))?;
+                    if now["x_mm"] == json!(x) && now["y_mm"] == json!(y) {
+                        return Err(format!("image {id} is still at ({x}, {y})"));
+                    }
+                }
+                Ok(())
+            }
+            "both images are back where they were" => {
+                for (id, x, y) in &self.remembered_images {
+                    let now = images(&state)?
+                        .iter()
+                        .find(|image| image["id"] == json!(id))
+                        .ok_or_else(|| format!("image {id} is gone"))?;
+                    if now["x_mm"] != json!(x) || now["y_mm"] != json!(y) {
+                        return Err(format!(
+                            "image {id} is at ({}, {}), not ({x}, {y})",
+                            now["x_mm"], now["y_mm"]
+                        ));
+                    }
+                }
+                Ok(())
+            }
             s if s.starts_with("I drag the bottom-right handle by ") => {
                 let by = numbers(&s["I drag the bottom-right handle by ".len()..]);
                 let [dx, dy] = by.as_slice() else {
