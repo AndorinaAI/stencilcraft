@@ -1757,7 +1757,11 @@ impl DockPanels<WorkspacePanel> for WorkspaceContent<'_> {
             return;
         }
         let scope = wheel_scope_under_pointer(ui);
-        with_env(ui, |set| set.wheel = Some(scope), |ui| self.panel_body(panel, ui));
+        with_env(
+            ui,
+            |set| set.wheel = Some(scope),
+            |ui| self.panel_body(panel, ui),
+        );
     }
 }
 

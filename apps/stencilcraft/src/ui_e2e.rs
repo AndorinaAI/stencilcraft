@@ -1900,7 +1900,10 @@ fn wheel_away_from_the_options_bar_leaves_a_focused_width_field_alone() {
         h.event(wheel());
         h.run_steps(10);
         let width = selected_width(h.state());
-        assert!((width - 80.0).abs() < 1e-3, "wheel at {away:?} edited the width: {width}");
+        assert!(
+            (width - 80.0).abs() < 1e-3,
+            "wheel at {away:?} edited the width: {width}"
+        );
     }
 
     // Over the bar itself, the focused field still steps by the wheel.
