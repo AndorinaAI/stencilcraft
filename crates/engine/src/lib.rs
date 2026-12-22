@@ -116,6 +116,15 @@ pub enum Command {
     /// Remove multiple shapes as one undoable document edit.
     #[serde(rename = "shapes.remove")]
     ShapesRemove { ids: Vec<u64> },
+    /// Remove shapes and placed images together as one undoable document edit: what Delete
+    /// does with a mixed selection.
+    #[serde(rename = "objects.remove")]
+    ObjectsRemove {
+        #[serde(default)]
+        shape_ids: Vec<u64>,
+        #[serde(default)]
+        image_ids: Vec<u64>,
+    },
     /// Duplicate one or more shapes as one undoable edit, moved by `dx_mm`/`dy_mm` (default 0:
     /// at their exact positions).
     #[serde(rename = "shapes.duplicate")]
@@ -732,6 +741,10 @@ pub enum Effect {
     ShapesRemoved {
         ids: Vec<u64>,
     },
+    ObjectsRemoved {
+        shape_ids: Vec<u64>,
+        image_ids: Vec<u64>,
+    },
     ShapeTransformed {
         id: u64,
     },
@@ -1007,6 +1020,7 @@ impl Engine {
                 | Command::LayerRemove { .. }
                 | Command::ImagePlace { .. }
                 | Command::ImageRemove { .. }
+                | Command::ObjectsRemove { .. }
                 | Command::ImageFitBoard { .. }
                 | Command::ImageSetBounds { .. }
                 | Command::ImageTrace { .. }
@@ -1240,6 +1254,44 @@ impl Engine {
             Command::Production(c) => production::execute(&mut self.doc, c),
             Command::ShapeRemove { id } => self.remove_shapes(&[id], "shape.remove"),
             Command::ShapesRemove { ids } => self.remove_shapes(&ids, "shapes.remove"),
+            Command::ObjectsRemove {
+                shape_ids,
+                image_ids,
+            } => {
+                let unique = |ids: &[u64]| {
+                    std::collections::BTreeSet::from_iter(ids.iter().copied()).len() == ids.len()
+                };
+                if (shape_ids.is_empty() && image_ids.is_empty())
+                    || !unique(&shape_ids)
+                    || !unique(&image_ids)
+                {
+                    return Err(EngineError::Invalid(
+                        "objects.remove: expected unique shape and image ids, at least one"
+                            .to_string(),
+                    ));
+                }
+                // Check every image first, so a bad id leaves the shapes alone too.
+                for id in &image_ids {
+                    if self.doc.get_image(*id).is_none() {
+                        return Err(no_image("objects.remove", *id));
+                    }
+                }
+                if !shape_ids.is_empty() {
+                    self.remove_shapes(&shape_ids, "objects.remove")?;
+                }
+                self.doc
+                    .images
+                    .retain(|image| !image_ids.contains(&image.id));
+                for operation in &mut self.doc.operations {
+                    operation
+                        .members
+                        .retain(|member| !image_ids.contains(member));
+                }
+                Ok(Effect::ObjectsRemoved {
+                    shape_ids,
+                    image_ids,
+                })
+            }
             Command::ShapesAffine { ids, matrix } => {
                 const NAME: &str = "shapes.affine";
                 let [a, b, c, d, _, _] = matrix;
@@ -3986,6 +4038,7 @@ fn edit_targets(command: &Command) -> Vec<u64> {
         | Command::TextUngroup { id, .. } => vec![*id],
         Command::TextEdit(edit) => vec![edit.id],
         Command::ShapeBoolean { a, b, .. } | Command::PathJoin { a, b, .. } => vec![*a, *b],
+        Command::ObjectsRemove { shape_ids, .. } => shape_ids.clone(),
         Command::ShapesRemove { ids }
         | Command::ShapesSetStyle { ids, .. }
         | Command::ShapePathfinder { ids, .. }
@@ -6346,6 +6399,59 @@ mod tests {
             assert!(engine.undo());
             assert_eq!(engine.doc.images, original);
         }
+    }
+
+    #[test]
+    fn removing_shapes_and_images_together_is_one_undo_step() {
+        let pixels = craft_raster_codecs::common::Pixels::from_fn(8, 8, |_, _| {
+            craft_raster_codecs::common::Pixel([0, 0, 0, 255])
+        });
+        let mut engine = Engine::default();
+        let mut ids = Vec::new();
+        for x in [0.0, 20.0] {
+            let mut image = stencilcraft_raster::place(&pixels, "p", 254.0).unwrap();
+            image.x_mm = x;
+            let Effect::ImageAdded { id } = engine.run(Command::ImagePlace { image }).unwrap()
+            else {
+                panic!("expected ImageAdded");
+            };
+            ids.push(id);
+        }
+        let Effect::ShapeAdded { id: shape } = engine
+            .run(Command::ShapeAddRect {
+                x: 50.0,
+                y: 5.0,
+                width: 10.0,
+                height: 10.0,
+            })
+            .unwrap()
+        else {
+            panic!("expected ShapeAdded");
+        };
+        engine
+            .run(Command::ObjectsRemove {
+                shape_ids: vec![shape],
+                image_ids: ids.clone(),
+            })
+            .unwrap();
+        assert!(engine.doc.images.is_empty());
+        assert_eq!(engine.doc.shape_count(), 0);
+        assert!(engine.undo());
+        assert_eq!(
+            engine.doc.images.len(),
+            2,
+            "one undo brings both images back"
+        );
+        assert_eq!(engine.doc.shape_count(), 1, "and the shape");
+        assert!(
+            engine
+                .run(Command::ObjectsRemove {
+                    shape_ids: vec![],
+                    image_ids: vec![9999],
+                })
+                .is_err()
+        );
+        assert_eq!(engine.doc.images.len(), 2, "a bad id removes nothing");
     }
 
     #[test]

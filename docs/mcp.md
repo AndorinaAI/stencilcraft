@@ -314,6 +314,7 @@ produces a response with `id: null`. No request may abort the session on a bad p
 | `import.file` | `{path, fit_to_page?, join?, join_tolerance?, dpi?}` | `{shapes: [id], images: [id]}` |
 | `image.trace` | `{id, options?, style?}` | `{ShapesAdded: {ids}}` |
 | `image.remove-background` | `{id, tolerance}` | `{ImageChanged: {id}}` |
+| `objects.remove` | `{shape_ids?, image_ids?}` | `{ObjectsRemoved: {shape_ids, image_ids}}`; one undo step for the whole set |
 | `command.execute` | `{command: <command name>, params: <command parameters>}` | engine result |
 | `shapes.replicate-side` | `{ids, side, gap_mm}` | `{ShapesAdded: {ids}}` |
 | `shapes.replicate-array` | `{ids, axis, count, gap_mm}` | `{ShapesAdded: {ids}}` |

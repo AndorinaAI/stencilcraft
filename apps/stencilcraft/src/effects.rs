@@ -808,6 +808,7 @@ impl StencilApp {
                         self.status = format!("{title} applied");
                     }
                     Ok(stencilcraft_engine::Effect::ShapesNested { ids, algorithm }) => {
+                        let images = self.selected_images.len();
                         self.set_selection(ids);
                         self.status = if algorithm != stencilcraft_engine::NestAlgorithm::Voxel
                             && params.get("algorithm").and_then(Value::as_str) == Some("voxel")
@@ -817,6 +818,10 @@ impl StencilApp {
                         } else {
                             format!("{title} applied")
                         };
+                        if images > 0 {
+                            self.status
+                                .push_str(&format!("; {images} placed image(s) were not moved"));
+                        }
                     }
                     Ok(_) => self.status = format!("{title} applied"),
                     Err(e) => {

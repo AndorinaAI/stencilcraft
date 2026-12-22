@@ -102,6 +102,14 @@ Completed items should be marked here only when behavior is usable end-to-end.
 
 ## Progress log
 
+- 2026-12-20 — A mixed selection of shapes and placed images stays coherent: Delete removes
+  it in one undo step (`objects.remove`), Deselect and Esc clear the picked images, undo drops
+  images that no longer exist, each tab keeps its picked images, the Geometry tree and the
+  canvas agree on which images are picked, a lasso takes images by its own outline, and a
+  marquee does not take a turned image by the empty corners of its bounds. Every picked
+  image is outlined on the canvas; the transform box stays for a single pick. Measured by unit
+  tests.
+
 - 2026-12-18 — The shared AppShell places the editor bars, tool rail and workspace.
   New Document uses the suite's category tabs and preset grid. Profiles, Send,
   About and preview controls use shared layouts and widgets.

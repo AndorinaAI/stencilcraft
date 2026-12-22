@@ -251,17 +251,15 @@ pub(crate) fn shapes_of_geo_selection(
     out
 }
 
-/// The placed image a geometry selection names: every key must be an image row
-/// (images are never selected together with shapes). The lead image is returned.
-pub(crate) fn image_of_geo_selection(keys: &[GeoKey]) -> Option<u64> {
-    let mut image = None;
-    for key in keys {
-        match key {
-            GeoKey::Image(id) => image = Some(*id),
-            _ => return None,
-        }
-    }
-    image
+/// Every placed image a geometry selection names, in tree order. Shapes may be picked beside
+/// them (Select All, a marquee), so the shape keys are not an obstacle.
+pub(crate) fn images_of_geo_selection(keys: &[GeoKey]) -> Vec<u64> {
+    keys.iter()
+        .filter_map(|key| match key {
+            GeoKey::Image(id) => Some(*id),
+            _ => None,
+        })
+        .collect()
 }
 
 /// The group that directly contains `id`, if any (for the ".." navigation row).

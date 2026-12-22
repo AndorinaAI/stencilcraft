@@ -63,6 +63,9 @@ impl StencilApp {
             .map(|op| op.members.clone())
             .unwrap_or_default();
         self.select_exact(members);
+        // The operation's members replace the whole pick, placed images included.
+        self.selected_images.clear();
+        self.selected_image = None;
     }
 
     pub(crate) fn selected_operation_ids(&self) -> Vec<u64> {
@@ -176,12 +179,7 @@ impl StencilApp {
             self.status = "select an operation to add the geometry to".to_string();
             return;
         };
-        let mut ids = self.selected_shapes.clone();
-        if let Some(image) = self.selected_image
-            && !ids.contains(&image)
-        {
-            ids.push(image);
-        }
+        let ids = self.picked_geometry();
         self.add_shapes_to_operation(id, &ids);
     }
 
@@ -461,6 +459,86 @@ mod tests {
     }
 
     #[test]
+    fn every_picked_image_counts_as_geometry_and_in_the_bounds() {
+        let mut app = StencilApp::new(None);
+        let mut place = |x_mm: f64| {
+            let image = stencilcraft_doc::RasterImage {
+                id: 0,
+                name: "photo".to_string(),
+                x_mm,
+                y_mm: 0.0,
+                width_mm: 10.0,
+                height_mm: 10.0,
+                rotation_deg: 0.0,
+                width_px: 1,
+                height_px: 1,
+                png_base64: "x".into(),
+                original_png_base64: None,
+            };
+            match app.engine.run(Command::ImagePlace { image }) {
+                Ok(stencilcraft_engine::Effect::ImageAdded { id }) => Some(id),
+                _ => None,
+            }
+        };
+        let (Some(near), Some(far)) = (place(0.0), place(100.0)) else {
+            panic!("images placed");
+        };
+        app.selected_images = vec![near, far];
+        app.selected_image = Some(far);
+        let geometry = app.picked_geometry();
+        assert!(geometry.contains(&near) && geometry.contains(&far));
+        assert_eq!(geometry.len(), 2, "no id twice");
+        let bounds = app.picked_bounds().expect("bounds of two images");
+        assert!(bounds.width() > 100.0, "the box spans both images");
+    }
+
+    #[test]
+    fn the_tree_follows_a_switch_between_two_picked_images() {
+        let mut app = StencilApp::new(None);
+        let mut ids = Vec::new();
+        for x_mm in [0.0, 50.0] {
+            let image = stencilcraft_doc::RasterImage {
+                id: 0,
+                name: "photo".to_string(),
+                x_mm,
+                y_mm: 0.0,
+                width_mm: 10.0,
+                height_mm: 10.0,
+                rotation_deg: 0.0,
+                width_px: 1,
+                height_px: 1,
+                png_base64: "x".into(),
+                original_png_base64: None,
+            };
+            if let Ok(stencilcraft_engine::Effect::ImageAdded { id }) =
+                app.engine.run(Command::ImagePlace { image })
+            {
+                ids.push(id);
+            }
+        }
+        let [first, second] = ids[..] else {
+            panic!("two images placed");
+        };
+        app.selected_images = vec![first];
+        app.selected_image = Some(first);
+        app.sync_geometry_with_selection();
+        app.selected_images = vec![second];
+        app.selected_image = Some(second);
+        app.sync_geometry_with_selection();
+        assert!(
+            app.geo_selection
+                .items
+                .contains(&crate::rows::GeoKey::Image(second)),
+            "the tree row follows the canvas pick"
+        );
+        assert!(
+            !app.geo_selection
+                .items
+                .contains(&crate::rows::GeoKey::Image(first))
+        );
+    }
+
+    #[test]
     fn selecting_members_leaves_group_mates_outside_the_operation_unselected() {
         let mut app = StencilApp::new(None);
         for x in [0.0, 20.0] {
@@ -500,8 +578,13 @@ mod tests {
             Some(vec![1])
         );
 
+        // Images picked before (Select All) do not stay beside the operation's members.
+        app.selected_images = vec![42];
+        app.selected_image = Some(42);
         app.select_operation_members(op);
 
         assert_eq!(app.selected_shapes, vec![1]);
+        assert!(app.selected_images.is_empty());
+        assert_eq!(app.selected_image, None);
     }
 }

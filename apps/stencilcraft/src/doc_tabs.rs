@@ -36,6 +36,8 @@ pub struct DocSlot {
     open_path: Option<String>,
     mat: stencilcraft_machine::Mat,
     selected: Vec<u64>,
+    /// The placed images picked with them (Select All and a marquee pick both).
+    selected_images: Vec<u64>,
     geo: GeoState,
     view: stencilcraft_ui_egui::View,
     view_initialized: bool,
@@ -198,6 +200,7 @@ impl StencilApp {
             open_path: self.open_path.take(),
             mat: self.mat,
             selected: self.selected_shapes.clone(),
+            selected_images: self.selected_images.clone(),
             geo: self.take_geo_state(),
             view: self.view,
             view_initialized: self.view_initialized,
@@ -248,6 +251,12 @@ impl StencilApp {
         // Restore the shapes exactly: a child selected in the tree must not widen to its
         // group when its tab comes back.
         self.select_exact(slot.selected);
+        self.selected_images = slot.selected_images;
+        self.selected_image = if self.selected_shapes.is_empty() {
+            self.selected_images.last().copied()
+        } else {
+            None
+        };
     }
 
     /// Show tab `id`'s document.
@@ -603,6 +612,32 @@ mod tests {
         // A tab that is not there changes nothing.
         app.switch_tab(999);
         assert_eq!(app.tabs.active, first);
+    }
+
+    #[test]
+    fn a_tab_keeps_its_picked_placed_images() {
+        use craft_raster_codecs::common::{Pixel, Pixels};
+        let mut app = StencilApp::new(None);
+        let pixels = Pixels::from_pixel(60, 60, Pixel([20, 200, 20, 255]));
+        for name in ["a.png", "b.png"] {
+            let placed = stencilcraft_raster::place(&pixels, name, 300.0).expect("placed");
+            app.place_image(placed);
+        }
+        add_rect(&mut app);
+        app.select_all_shapes();
+        let picked = app.selected_images.clone();
+        assert_eq!(picked.len(), 2);
+        let first = app.tabs.active;
+        assert!(app.tab_for_new_document());
+        assert!(
+            app.selected_images.is_empty(),
+            "the new tab starts with no pick"
+        );
+        app.switch_tab(first);
+        assert_eq!(
+            app.selected_images, picked,
+            "the mixed pick came back with its tab"
+        );
     }
 
     #[test]
