@@ -7083,7 +7083,7 @@ dependencies = [
  "craft-pdf 0.1.0 (git+https://github.com/storytold/craft-libs?rev=875531c29b68d98190d976ccb577536f03c908c8)",
  "kurbo",
  "stencilcraft-doc",
- "stencilcraft-layout",
+ "stencilcraft-raster",
  "thiserror 2.0.21",
 ]
 
