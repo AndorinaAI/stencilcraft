@@ -105,6 +105,20 @@ fn choose_strategy(
     }
 }
 
+/// Switching an operation's Kind to Engrave in the popover is an explicit choice of the
+/// strategy it then shows, so seed that strategy's settings: otherwise a dropdown that
+/// reads "Fill" would still trace the outline until a Fill field was edited.
+fn choose_kind(
+    settings: &mut stencilcraft_doc::OperationSettings,
+    from: stencilcraft_doc::OperationKind,
+    to: stencilcraft_doc::OperationKind,
+) {
+    if from != to && to == stencilcraft_doc::OperationKind::Engrave {
+        // Engrave opens on Fill; the strategy of the kind it came from is not one it accepts.
+        choose_strategy(settings, stencilcraft_doc::Strategy::Fill);
+    }
+}
+
 impl StencilApp {
     /// The operation-tag overflow menu on a geometry row: remove membership,
     /// toggle visibility, select members (D-09).
@@ -313,7 +327,9 @@ impl StencilApp {
         let _ = craft_ui::popover::Popover::new("Operation settings", Bind::bound(&mut open))
             .opened_by(&anchor)
             .show(ui, |ui, _| {
+                let kind_before = kind;
                 let _ = Select::new("Kind", Bind::bound(&mut kind), &kind_entries).show(ui);
+                choose_kind(&mut settings, kind_before, kind);
                 if kind == stencilcraft_doc::OperationKind::Engrave {
                     let entries = [
                         Entry::new(stencilcraft_doc::Strategy::Fill, "Fill"),
@@ -641,8 +657,26 @@ pub(crate) fn strategy_parameters(
 
 #[cfg(test)]
 mod tests {
-    use super::choose_strategy;
-    use stencilcraft_doc::{OperationSettings, Strategy};
+    use super::{choose_kind, choose_strategy};
+    use stencilcraft_doc::{OperationKind, OperationSettings, Strategy};
+
+    #[test]
+    fn switching_to_engrave_seeds_the_strategy_it_shows() {
+        let mut settings = OperationSettings::default();
+        choose_kind(&mut settings, OperationKind::Cut, OperationKind::Engrave);
+        assert!(settings.fill.is_some(), "a shown Fill must not trace");
+    }
+
+    #[test]
+    fn keeping_the_kind_leaves_a_saved_trace_alone() {
+        let mut settings = OperationSettings::default();
+        choose_kind(
+            &mut settings,
+            OperationKind::Engrave,
+            OperationKind::Engrave,
+        );
+        assert!(settings.fill.is_none());
+    }
 
     #[test]
     fn choosing_fill_seeds_the_sweep_settings() {
