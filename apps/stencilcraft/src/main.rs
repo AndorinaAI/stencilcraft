@@ -16,7 +16,9 @@ use craft_draw::ui::pen::{
 use craft_keymap::{Key, Mods};
 #[cfg(not(target_arch = "wasm32"))]
 use craft_settings::{Location, Settings, SettingsStore};
-use craft_theme::{ControlSize, TypeRole, Variant};
+#[cfg(not(target_arch = "wasm32"))]
+use craft_theme::Variant;
+use craft_theme::{ControlSize, TypeRole};
 use craft_ui::bars::{AlignAction, Bar, BarKind, BarTool, StatusMessage};
 use craft_ui::buttons::{Button, IconButton, ToggleButton};
 use craft_ui::choice::Checkbox;

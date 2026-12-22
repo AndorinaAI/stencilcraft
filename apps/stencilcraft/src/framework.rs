@@ -6,9 +6,11 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use eframe::egui;
 
+#[cfg(not(target_arch = "wasm32"))]
+use craft_host::target::Backend;
 #[cfg(any(test, target_arch = "wasm32"))]
 use craft_host::target::Caps;
-use craft_host::target::{Backend, ShellInfo};
+use craft_host::target::ShellInfo;
 use craft_host::{AppInfo, Host};
 use craft_i18n::Lang;
 use craft_keymap::{Chord, Key, Mods};
@@ -19,7 +21,9 @@ use craft_ui::runtime::commands::{
     AppCatalog, Binding, CommandDef, CommandInput, CommandKind, CommandSet, CommandState,
     CommandStates, Dispatch, EditCommands, FirePhase, Scope,
 };
-use craft_ui::runtime::env::{Direction, SystemReader};
+use craft_ui::runtime::env::Direction;
+#[cfg(not(target_arch = "wasm32"))]
+use craft_ui::runtime::env::SystemReader;
 use craft_ui::runtime::focus::{EditSet, KeyUse};
 use craft_ui::runtime::frame::FrameInput;
 use craft_ui::runtime::keys::{Intent, with_window_intents};
@@ -27,7 +31,9 @@ use craft_ui::shell::embed;
 pub use craft_ui::shell::embed::CloseDecision;
 #[cfg(any(test, target_arch = "wasm32"))]
 use craft_window::system::NoWindows;
-use craft_window::system::{SystemWindows, WindowSystem};
+#[cfg(not(target_arch = "wasm32"))]
+use craft_window::system::SystemWindows;
+use craft_window::system::WindowSystem;
 
 /// The settings folder name and display name the framework's dialogs and the window host use.
 const APP: AppInfo = AppInfo {
