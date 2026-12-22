@@ -958,10 +958,18 @@ fn silhouette(image: &stencilcraft_doc::RasterImage, cell_mm: f64) -> Vec<BezPat
     if sw < 2 || sh < 2 {
         return Vec::new();
     }
+    // Each sample keeps the most opaque pixel of its `step` × `step` block, so the outline
+    // never falls inside the artwork: an edge block or a line thinner than a block is reserved
+    // rather than lost between samples, and packed images cannot overlap where they print.
     let mut small = stencilcraft_raster::RgbaImage::new(sw, sh);
     for y in 0..sh {
         for x in 0..sw {
-            let alpha = pixels.get_pixel((x * step).min(w - 1), (y * step).min(h - 1))[3];
+            let mut alpha = 0u8;
+            for py in (y * step)..((y + 1) * step).min(h) {
+                for px in (x * step)..((x + 1) * step).min(w) {
+                    alpha = alpha.max(pixels.get_pixel(px, py)[3]);
+                }
+            }
             small.put_pixel(
                 x,
                 y,
@@ -978,9 +986,11 @@ fn silhouette(image: &stencilcraft_doc::RasterImage, cell_mm: f64) -> Vec<BezPat
     let Ok(traced) = stencilcraft_raster::trace(&small, &options) else {
         return Vec::new();
     };
+    // One sample is a whole block of the source, so it maps back at the block's true size; the
+    // last, partial block reaches a little past the image, which only reserves more.
     let (sx, sy) = (
-        image.width_mm / f64::from(sw),
-        image.height_mm / f64::from(sh),
+        image.width_mm * f64::from(step) / f64::from(w),
+        image.height_mm * f64::from(step) / f64::from(h),
     );
     let map = |p: Point| Point::new(image.x_mm + p.x * sx, image.y_mm + p.y * sy);
     traced
@@ -1459,6 +1469,47 @@ mod tests {
         let r = corner(rect_id, rect_map);
         assert!(l.x0.abs() < 1e-6 && l.y0.abs() < 1e-6, "{l:?}");
         assert!(r.x0 > 1.0 || r.y0 > 1.0, "{r:?}");
+    }
+
+    #[test]
+    fn a_silhouette_keeps_a_line_thinner_than_one_sample() {
+        use craft_raster_codecs::common::{Pixel, Pixels};
+        // 120 px over 40 mm with a 1 mm cell samples blocks of 3 × 3 px. A one-pixel column at
+        // x = 61 falls between the blocks' first pixels (60, 63), yet it prints and is reserved.
+        let mut pixels = Pixels::from_pixel(120, 120, Pixel([0, 0, 0, 0]));
+        for y in 30..90 {
+            pixels.put_pixel(61, y, Pixel([0, 0, 0, 255]));
+        }
+        let image = stencilcraft_doc::RasterImage {
+            id: 1,
+            name: "line.png".into(),
+            x_mm: 0.0,
+            y_mm: 0.0,
+            width_mm: 40.0,
+            height_mm: 40.0,
+            rotation_deg: 0.0,
+            width_px: 120,
+            height_px: 120,
+            png_base64: stencilcraft_raster::encode_png_base64(&pixels)
+                .unwrap()
+                .into(),
+            original_png_base64: None,
+        };
+        let paths = silhouette(&image, 1.0);
+        let bounds = paths
+            .iter()
+            .map(Shape::bounding_box)
+            .reduce(|a, b| a.union(b))
+            .expect("the line is traced");
+        // The line covers 20.33–20.67 mm across and 10–30 mm down.
+        assert!(
+            bounds.x0 <= 61.0 / 3.0 + 1e-6 && bounds.x1 >= 62.0 / 3.0 - 1e-6,
+            "{bounds:?}"
+        );
+        assert!(
+            bounds.y0 <= 10.0 + 1e-6 && bounds.y1 >= 30.0 - 1e-6,
+            "{bounds:?}"
+        );
     }
 
     #[test]
