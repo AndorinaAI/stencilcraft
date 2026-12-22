@@ -470,6 +470,9 @@ pub enum Command {
     /// Reverse the direction (winding / cutting order) of every contour in the shapes.
     #[serde(rename = "path.reverse")]
     PathReverse { ids: Vec<u64> },
+    /// Insert a midpoint anchor on every segment of every contour in the shapes.
+    #[serde(rename = "path.add-anchor-points")]
+    PathAddAnchorPoints { ids: Vec<u64> },
     /// Replace each stroked path with the filled contour of a stroke `width_mm` wide.
     #[serde(rename = "path.outline-stroke")]
     PathOutlineStroke {
@@ -1055,6 +1058,7 @@ impl Engine {
                 | Command::PathSetSegment { .. }
                 | Command::PathSimplify { .. }
                 | Command::PathReverse { .. }
+                | Command::PathAddAnchorPoints { .. }
                 | Command::PathOutlineStroke { .. }
                 | Command::ShapesMakeCompound { .. }
                 | Command::ShapesReleaseCompound { .. }
@@ -2079,6 +2083,9 @@ impl Engine {
             }
             Command::PathReverse { ids } => {
                 self.edit_each(&ids, "path.reverse", path_edit::reverse)
+            }
+            Command::PathAddAnchorPoints { ids } => {
+                self.edit_each(&ids, "path.add-anchor-points", path_edit::add_anchor_points)
             }
             Command::PathOutlineStroke {
                 ids,
@@ -4083,6 +4090,7 @@ fn edit_targets(command: &Command) -> Vec<u64> {
         | Command::ShapesDistributeAnchors { ids, .. }
         | Command::PathSimplify { ids, .. }
         | Command::PathReverse { ids }
+        | Command::PathAddAnchorPoints { ids }
         | Command::PathOutlineStroke { ids, .. }
         | Command::ShapesToPath { ids }
         | Command::ShapesMakeCompound { ids }
@@ -7251,5 +7259,56 @@ mod tests {
                 .run(Command::PathReverse { ids: vec![open_id] })
                 .is_err()
         );
+    }
+
+    #[test]
+    fn path_add_anchor_points_doubles_nodes_and_preserves_area_with_undo() {
+        use kurbo::Shape as _;
+
+        let mut engine = Engine::default();
+        let Effect::ShapeAdded { id } = engine
+            .run(Command::ShapeAddRect {
+                x: 0.0,
+                y: 0.0,
+                width: 20.0,
+                height: 10.0,
+            })
+            .unwrap()
+        else {
+            panic!()
+        };
+        let Effect::NodeCount(before) = engine
+            .run(Command::QueryNodeCount { ids: vec![id] })
+            .unwrap()
+        else {
+            panic!()
+        };
+        let area_before = engine.doc.get_shape(id).unwrap().path.area().abs();
+
+        let cmd: Command = serde_json::from_value(json!({
+            "command": "path.add-anchor-points",
+            "params": { "ids": [id] }
+        }))
+        .unwrap();
+        engine.run(cmd).unwrap();
+
+        let Effect::NodeCount(after) = engine
+            .run(Command::QueryNodeCount { ids: vec![id] })
+            .unwrap()
+        else {
+            panic!()
+        };
+        let area_after = engine.doc.get_shape(id).unwrap().path.area().abs();
+        assert_eq!(after.nodes, before.nodes * 2);
+        assert!((area_after - area_before).abs() < 1e-6);
+
+        assert!(engine.undo());
+        let Effect::NodeCount(undone) = engine
+            .run(Command::QueryNodeCount { ids: vec![id] })
+            .unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(undone.nodes, before.nodes);
     }
 }

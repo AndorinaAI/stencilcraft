@@ -401,6 +401,24 @@ pub(crate) fn reverse(path: &mut PathData) -> Result<(), String> {
     Ok(())
 }
 
+/// Cap input nodes before subdividing so repeated Add Anchor Points cannot exhaust memory.
+const MAX_ADD_ANCHOR_NODES: usize = 50_000;
+
+/// Insert a midpoint anchor on every segment of every contour in `path`.
+pub(crate) fn add_anchor_points(path: &mut PathData) -> Result<(), String> {
+    if path.subpaths.is_empty() {
+        return Err("the shape has no contours to subdivide".to_string());
+    }
+    let nodes: usize = path.subpaths.iter().map(|sp| sp.anchors.len()).sum();
+    if nodes > MAX_ADD_ANCHOR_NODES {
+        return Err(format!(
+            "the shape already has {nodes} nodes (limit {MAX_ADD_ANCHOR_NODES} before subdividing)"
+        ));
+    }
+    *path = vectorcraft_pathops::add_anchor_points(path);
+    Ok(())
+}
+
 pub(crate) fn outline_stroke(
     path: &PathData,
     width_mm: f64,

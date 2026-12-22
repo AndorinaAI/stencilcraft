@@ -104,6 +104,8 @@ pub enum EditAction {
     Simplify,
     /// Reverse the contour direction of selected paths.
     ReversePath,
+    /// Insert a midpoint anchor on every segment of selected paths.
+    AddAnchorPoints,
     /// Join the first two selected shapes' open ends.
     Join,
     /// Average the selected nodes.
@@ -748,6 +750,11 @@ impl StencilApp {
             EditAction::ReversePath => {
                 self.run_adding(Command::PathReverse { ids }, true, "path reversed")
             }
+            EditAction::AddAnchorPoints => self.run_adding(
+                Command::PathAddAnchorPoints { ids },
+                true,
+                "anchor points added",
+            ),
             EditAction::OutlineStroke => self.run_adding(
                 Command::PathOutlineStroke {
                     ids,
