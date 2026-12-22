@@ -82,6 +82,7 @@ mod home;
 mod i18n;
 mod launch_profile;
 mod measure_tool;
+mod media_presets;
 mod nightly_session;
 mod objects;
 mod operation_actions;
@@ -164,6 +165,8 @@ pub struct UserPrefs {
     pub starter_mode: bool,
     /// Send › My materials: saved cut settings.
     pub custom_materials: Vec<send_modes::CustomMaterial>,
+    /// Page Setup › My sizes: media sizes saved under a name.
+    pub media_presets: Vec<media_presets::MediaPreset>,
     /// The cutter model and material last used, restored at start (Silhouette remembers
     /// them).
     pub machine_model: Option<String>,
@@ -350,6 +353,7 @@ impl Default for UserPrefs {
             mat_preview: true,
             starter_mode: false,
             custom_materials: Vec::new(),
+            media_presets: Vec::new(),
             machine_model: None,
             media_id: None,
             mat_id: None,
@@ -1881,6 +1885,8 @@ pub struct StencilApp {
     pub canvas_hover_only: bool,
     /// The file and folder dialogs; a test or a headless run scripts the answers.
     pub picker: pickers::Picker,
+    /// Page Setup › My sizes: the name field and the saved size picked.
+    pub media_presets: media_presets::MediaPresetUi,
     pub status: String,
     pub open_path: Option<String>,
     pub send_mode: bool,
@@ -2477,6 +2483,7 @@ impl StencilApp {
             group_name_draft: None,
             canvas_hover_only: false,
             picker: pickers::Picker::from_env(),
+            media_presets: media_presets::MediaPresetUi::default(),
             status,
             open_path: open_path.clone(),
             send_mode: false,
