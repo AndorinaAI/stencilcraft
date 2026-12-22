@@ -4821,7 +4821,7 @@ impl StencilApp {
         }
     }
 
-    /// Place a raster image at 300 dpi at the page's top left, selected.
+    /// Place a raster image at its embedded DPI (or 300 dpi fallback) at the page's top left, selected.
     pub fn import_image(&mut self, path: std::path::PathBuf) {
         let name = path
             .file_name()
@@ -4833,10 +4833,21 @@ impl StencilApp {
             .is_some_and(|e| e.eq_ignore_ascii_case("png"));
         let placed = std::fs::read(&path)
             .map_err(|e| e.to_string())
-            .and_then(|bytes| stencilcraft_raster::decode(&bytes).map_err(|e| e.to_string()))
-            .and_then(|pixels| {
+            .and_then(|bytes| {
+                stencilcraft_raster::decode_with_dpi(&bytes).map_err(|e| e.to_string())
+            })
+            .and_then(|(pixels, embedded_dpi)| {
                 let clear = stencilcraft_raster::has_transparency(&pixels);
-                stencilcraft_raster::place(&pixels, &name, 300.0)
+                let (dpi_x, dpi_y) = embedded_dpi
+                    .map(|(x, y)| (f64::from(x), f64::from(y)))
+                    .filter(|(x, y)| {
+                        x.is_finite()
+                            && y.is_finite()
+                            && (1.0..=10_000.0).contains(x)
+                            && (1.0..=10_000.0).contains(y)
+                    })
+                    .unwrap_or((300.0, 300.0));
+                stencilcraft_raster::place_with_dpi_xy(&pixels, &name, dpi_x, dpi_y)
                     .map(|image| (image, clear))
                     .map_err(|e| e.to_string())
             });

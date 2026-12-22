@@ -72,8 +72,10 @@ pub struct ImportOptions {
     /// Explicitly grouped artwork and compound shapes keep their source geometry.
     pub join: bool,
     pub join_tolerance_mm: f64,
-    /// Raster images: pixels per inch for their physical size.
+    /// Raster images: fallback pixels per inch when embedded DPI is absent or ignored.
     pub dpi: f64,
+    /// Raster images: prefer embedded DPI metadata (PNG pHYs, JPEG JFIF/EXIF) over `dpi`.
+    pub use_embedded_dpi: bool,
 }
 
 impl Default for ImportOptions {
@@ -84,6 +86,7 @@ impl Default for ImportOptions {
             join: true,
             join_tolerance_mm: 0.05,
             dpi: 96.0,
+            use_embedded_dpi: true,
         }
     }
 }
@@ -173,7 +176,18 @@ fn imported_document(
                 )
             })?;
             let label = name.rsplit(['/', '\\']).next().unwrap_or(name);
-            let image = stencilcraft_raster::place(&pixels, label, options.dpi)
+            let (dpi_x, dpi_y) = image
+                .dpi
+                .filter(|_| options.use_embedded_dpi)
+                .map(|(x, y)| (f64::from(x), f64::from(y)))
+                .filter(|(x, y)| {
+                    x.is_finite()
+                        && y.is_finite()
+                        && (1.0..=10_000.0).contains(x)
+                        && (1.0..=10_000.0).contains(y)
+                })
+                .unwrap_or((options.dpi, options.dpi));
+            let image = stencilcraft_raster::place_with_dpi_xy(&pixels, label, dpi_x, dpi_y)
                 .map_err(|e| bad(name, e))?;
             let mut doc = Document {
                 board: stencilcraft_doc::Board {

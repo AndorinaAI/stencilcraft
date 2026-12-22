@@ -56,6 +56,11 @@ pub fn decode(bytes: &[u8]) -> Result<RgbaImage, RasterError> {
     common::decode_rgba(bytes, decode_limits()).map_err(|e| bad(e.to_string()))
 }
 
+/// Decode an image file under the caps along with its embedded horizontal/vertical DPI, if present.
+pub fn decode_with_dpi(bytes: &[u8]) -> Result<(RgbaImage, Option<(f32, f32)>), RasterError> {
+    common::decode_rgba_with_dpi(bytes, decode_limits()).map_err(|e| bad(e.to_string()))
+}
+
 /// Encode pixels as base64 PNG, the document's image storage.
 pub fn encode_png_base64(pixels: &RgbaImage) -> Result<String, RasterError> {
     common::encode_png_base64(pixels).map_err(|e| bad(e.to_string()))
@@ -194,17 +199,29 @@ pub fn burn_pixels(image: &RasterImage) -> Result<(RgbaImage, [f64; 4]), RasterE
 
 /// A placed image from pixels, at the origin, sized by `dpi` (pixels per inch).
 pub fn place(pixels: &RgbaImage, name: &str, dpi: f64) -> Result<RasterImage, RasterError> {
-    if !(dpi.is_finite() && (1.0..=10_000.0).contains(&dpi)) {
-        return Err(bad(format!("dpi {dpi} is outside 1–10000")));
+    place_with_dpi_xy(pixels, name, dpi, dpi)
+}
+
+/// A placed image from pixels, at the origin, sized by separate horizontal and vertical DPI.
+pub fn place_with_dpi_xy(
+    pixels: &RgbaImage,
+    name: &str,
+    dpi_x: f64,
+    dpi_y: f64,
+) -> Result<RasterImage, RasterError> {
+    if !(dpi_x.is_finite() && (1.0..=10_000.0).contains(&dpi_x)) {
+        return Err(bad(format!("dpi {dpi_x} is outside 1–10000")));
     }
-    let mm_per_px = 25.4 / dpi;
+    if !(dpi_y.is_finite() && (1.0..=10_000.0).contains(&dpi_y)) {
+        return Err(bad(format!("dpi {dpi_y} is outside 1–10000")));
+    }
     Ok(RasterImage {
         id: 0,
         name: name.to_string(),
         x_mm: 0.0,
         y_mm: 0.0,
-        width_mm: f64::from(pixels.width()) * mm_per_px,
-        height_mm: f64::from(pixels.height()) * mm_per_px,
+        width_mm: f64::from(pixels.width()) * (25.4 / dpi_x),
+        height_mm: f64::from(pixels.height()) * (25.4 / dpi_y),
         rotation_deg: 0.0,
         width_px: pixels.width(),
         height_px: pixels.height(),

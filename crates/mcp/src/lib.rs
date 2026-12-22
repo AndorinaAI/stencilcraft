@@ -426,7 +426,10 @@ impl Session {
                 options.join = flag("join").unwrap_or(options.join);
                 options.join_tolerance_mm =
                     num("join_tolerance").unwrap_or(options.join_tolerance_mm);
-                options.dpi = num("dpi").unwrap_or(options.dpi);
+                if let Some(dpi) = num("dpi") {
+                    options.dpi = dpi;
+                    options.use_embedded_dpi = false;
+                }
                 let mut imported = stencilcraft_import::import_file(&path, &options)
                     .map_err(|e| ProtocolError::Bad(e.to_string()))?;
                 let images = std::mem::take(&mut imported.images);

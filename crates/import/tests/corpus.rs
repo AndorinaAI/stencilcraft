@@ -417,3 +417,79 @@ fn svg_import_keeps_nested_groups_compound_paths_and_dimensions() {
     assert!((bounds.y0 - 4.0).abs() < 1e-9);
     doc.validate().unwrap();
 }
+
+#[test]
+fn raster_export_and_reimport_preserve_physical_size_via_dpi() {
+    let mut doc = stencilcraft_doc::Document::default();
+    doc.board.width_mm = 60.0;
+    doc.board.height_mm = 40.0;
+    let mut path = kurbo::BezPath::new();
+    path.move_to((7.0, 5.0));
+    path.line_to((37.0, 5.0));
+    path.line_to((37.0, 27.0));
+    path.line_to((7.0, 27.0));
+    path.close_path();
+    let shape = doc.push_shape(0, path).unwrap();
+    doc.operations.push(stencilcraft_doc::Operation {
+        id: 1,
+        name: "cut".to_string(),
+        kind: stencilcraft_doc::OperationKind::Cut,
+        settings: Default::default(),
+        color: None,
+        visible: true,
+        locked: false,
+        members: vec![shape.id],
+        icon: None,
+    });
+
+    for (ext, filename) in [("png", "roundtrip.png"), ("jpg", "roundtrip.jpg")] {
+        let bytes = stencilcraft_import::write_document(&doc, ext, 300.0).unwrap();
+        let reimported = import_bytes(&bytes, filename, &ImportOptions::default()).unwrap();
+        assert_eq!(reimported.images.len(), 1);
+        // 1 pixel at 300 DPI is 0.085 mm; ceil() during rasterization rounds up by < 1 px.
+        assert!(
+            (reimported.board.width_mm - 60.0).abs() < 0.25,
+            "{ext}: expected ~60 mm width, got {}",
+            reimported.board.width_mm
+        );
+        assert!(
+            (reimported.board.height_mm - 40.0).abs() < 0.25,
+            "{ext}: expected ~40 mm height, got {}",
+            reimported.board.height_mm
+        );
+        assert!((reimported.images[0].width_mm - reimported.board.width_mm).abs() < 1e-6);
+        assert!((reimported.images[0].height_mm - reimported.board.height_mm).abs() < 1e-6);
+
+        // Explicit DPI override ignores embedded metadata.
+        let overridden = import_bytes(
+            &bytes,
+            filename,
+            &ImportOptions {
+                dpi: 96.0,
+                use_embedded_dpi: false,
+                ..ImportOptions::default()
+            },
+        )
+        .unwrap();
+        assert!(
+            overridden.board.width_mm > 180.0,
+            "{ext}: explicit 96 dpi override should scale 300-dpi pixels up"
+        );
+    }
+}
+
+#[test]
+fn svg_shape_coordinates_in_mm_import_at_physical_size() {
+    let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="60mm" height="40mm">
+  <rect x="7mm" y="5mm" width="30mm" height="22mm"/>
+</svg>"#;
+    let doc = import_bytes(svg, "mm-rect.svg", &ImportOptions::default()).unwrap();
+    assert!((doc.board.width_mm - 60.0).abs() < 1e-4);
+    assert!((doc.board.height_mm - 40.0).abs() < 1e-4);
+    assert_eq!(doc.shape_count(), 1);
+    let bounds = doc.shapes().next().unwrap().bounds().unwrap();
+    assert!((bounds.x0 - 7.0).abs() < 1e-3, "bounds: {bounds:?}");
+    assert!((bounds.y0 - 5.0).abs() < 1e-3, "bounds: {bounds:?}");
+    assert!((bounds.width() - 30.0).abs() < 1e-3, "bounds: {bounds:?}");
+    assert!((bounds.height() - 22.0).abs() < 1e-3, "bounds: {bounds:?}");
+}

@@ -105,7 +105,10 @@ pub fn import_command(args: &[String]) -> Result<(), String> {
                 advance = 1;
             }
             "--join-tolerance" => options.join_tolerance_mm = number(args, i, arg)?,
-            "--dpi" => options.dpi = number(args, i, arg)?,
+            "--dpi" => {
+                options.dpi = number(args, i, arg)?;
+                options.use_embedded_dpi = false;
+            }
             "-h" | "--help" => {
                 println!("{IMPORT_USAGE}");
                 return Ok(());
@@ -146,7 +149,7 @@ pub fn trace_command(args: &[String]) -> Result<(), String> {
     let (mut input, mut output, mut image_id) = (None, None, None);
     let mut options = TraceOptions::default();
     let mut background: Option<f64> = None;
-    let mut dpi = ImportOptions::default().dpi;
+    let mut dpi: Option<f64> = None;
     let mut style = CutStyle::Cut;
     let mut range: Option<ColourRange> = None;
     let mut min_saturation = 0.0;
@@ -197,7 +200,7 @@ pub fn trace_command(args: &[String]) -> Result<(), String> {
                 };
             }
             "--remove-background" => background = Some(number(args, i, arg)?),
-            "--dpi" => dpi = number(args, i, arg)?,
+            "--dpi" => dpi = Some(number(args, i, arg)?),
             "--engrave" => {
                 style = CutStyle::Engrave;
                 advance = 1;
@@ -224,10 +227,11 @@ pub fn trace_command(args: &[String]) -> Result<(), String> {
     let mut engine = if is_native {
         Engine::new(stencilcraft_doc::load_from(&input).map_err(|e| e.to_string())?)
     } else {
-        let options = ImportOptions {
-            dpi,
-            ..ImportOptions::default()
-        };
+        let mut options = ImportOptions::default();
+        if let Some(dpi) = dpi {
+            options.dpi = dpi;
+            options.use_embedded_dpi = false;
+        }
         Engine::new(stencilcraft_import::import_file(&input, &options).map_err(|e| e.to_string())?)
     };
     let id = image_id

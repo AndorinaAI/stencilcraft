@@ -176,12 +176,13 @@ pub fn render_document(
         RenderFormat::Png => "png",
         RenderFormat::Jpeg => "jpg",
     };
-    craft_file_import::write::write_raster(
+    craft_file_import::write::write_raster_with_dpi(
         extension,
         pixels.width(),
         pixels.height(),
         pixels.as_raw(),
         90,
+        Some((dpi as f32, dpi as f32)),
     )
     .map_err(|e| bad(format!("render: could not encode: {e}")))
 }

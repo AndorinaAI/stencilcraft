@@ -22,12 +22,13 @@ pub fn write_document(doc: &Document, extension: &str, dpi: f64) -> Result<Vec<u
         craft_file_import::write::WriteFormat::Png
         | craft_file_import::write::WriteFormat::Jpeg => {
             let pixels = crate::render(doc, dpi).map_err(|e| bad(&name, e))?;
-            craft_file_import::write::write_raster(
+            craft_file_import::write::write_raster_with_dpi(
                 &extension,
                 pixels.width(),
                 pixels.height(),
                 pixels.as_raw(),
                 90,
+                Some((dpi as f32, dpi as f32)),
             )
             .map_err(|e| bad(&name, e))
         }
