@@ -71,6 +71,21 @@ pub fn default_operation_name(kind: OperationKind) -> String {
         .unwrap_or_else(|| kind.kind_name().to_string())
 }
 
+/// The name a new operation is born with: "Operation N", with N the first number from the
+/// operation count plus one upward that no existing operation already uses. The app picks no
+/// name that describes the work; renaming is the user's call.
+pub fn next_operation_name<'a>(existing: impl IntoIterator<Item = &'a str>) -> String {
+    let taken: Vec<&str> = existing.into_iter().map(str::trim).collect();
+    let mut n = taken.len() + 1;
+    loop {
+        let name = format!("Operation {n}");
+        if !taken.iter().any(|t| t.eq_ignore_ascii_case(&name)) {
+            return name;
+        }
+        n += 1;
+    }
+}
+
 /// Whether `name` is still the kind's default name: the preset label or the
 /// wire name, compared case-insensitively after trimming. A custom name is not.
 pub fn is_default_operation_name(name: &str, kind: OperationKind) -> bool {
@@ -1880,5 +1895,29 @@ mod tests {
             DEFAULT_PROFILE_LIMIT,
         );
         assert_eq!(second.added, 0, "repeated extraction adds nothing");
+    }
+}
+
+#[cfg(test)]
+mod next_name_tests {
+    use super::next_operation_name;
+
+    #[test]
+    fn a_new_document_starts_at_one() {
+        assert_eq!(next_operation_name([]), "Operation 1");
+    }
+
+    #[test]
+    fn the_counter_follows_the_operation_count() {
+        assert_eq!(next_operation_name(["Cut", "Pase interior"]), "Operation 3");
+    }
+
+    #[test]
+    fn a_collision_moves_the_counter_on() {
+        assert_eq!(next_operation_name(["Operation 2", "Capa1"]), "Operation 3");
+        assert_eq!(
+            next_operation_name(["Operation 3", "operation 4", "Grabado"]),
+            "Operation 5"
+        );
     }
 }

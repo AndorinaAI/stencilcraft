@@ -263,10 +263,10 @@ fn uat05_new_file_import_photo_and_burn_it_as_a_raster() {
 
     // The person makes it a Raster operation: Operation settings ▸ Kind ▸ Engrave,
     // Strategy ▸ Raster. The photo stays a member through both changes.
-    click(&mut h, "Operation settings Cut");
+    click(&mut h, "Operation settings Operation 1");
     crate::ui_e2e::choose_option(&mut h, "Kind", "Engrave");
     if !has_label_containing(&h, "Strategy") {
-        click(&mut h, "Operation settings Cut");
+        click(&mut h, "Operation settings Operation 1");
     }
     crate::ui_e2e::choose_option(&mut h, "Strategy", "Raster");
     let op = h.state().engine.doc.operations.first().expect("operation");

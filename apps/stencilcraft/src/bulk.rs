@@ -38,20 +38,17 @@ pub(crate) enum BulkKind {
 }
 
 impl BulkKind {
-    /// The operations this action creates over the geometry, as (name, color, members).
-    fn plan(self, geometry: &[u64]) -> Vec<(String, Option<String>, Vec<u64>)> {
+    /// The operations this action creates over the geometry, as (color, members); each is named when it is created.
+    fn plan(self, geometry: &[u64]) -> Vec<(Option<String>, Vec<u64>)> {
         match self {
             Self::AllSelected => {
                 if geometry.is_empty() {
                     Vec::new()
                 } else {
-                    vec![("Cut".to_string(), None, geometry.to_vec())]
+                    vec![(None, geometry.to_vec())]
                 }
             }
-            Self::EachSelected => geometry
-                .iter()
-                .map(|id| (format!("Cut #{id}"), None, vec![*id]))
-                .collect(),
+            Self::EachSelected => geometry.iter().map(|id| (None, vec![*id])).collect(),
         }
     }
 }
@@ -143,7 +140,10 @@ impl StencilApp {
         let mut created = 0usize;
         let mut failed = 0usize;
         let mut first_error: Option<String> = None;
-        for (name, color, members) in plans {
+        for (color, members) in plans {
+            let name = operations::next_operation_name(
+                self.engine.doc.operations.iter().map(|op| op.name.as_str()),
+            );
             let result =
                 self.run_command_result(Command::Document(DocumentCommand::OperationCreate {
                     name,
@@ -399,6 +399,27 @@ mod tests {
     }
 
     #[test]
+    fn bulk_operations_are_born_as_numbered_operations_that_never_collide() {
+        let mut app = app_with_shapes(2);
+        let before = app.engine.doc.operations.len();
+        app.run_bulk(BulkKind::EachSelected, &[1, 2]);
+        app.run_bulk(BulkKind::AllSelected, &[1, 2]);
+        let names: Vec<String> = app.engine.doc.operations[before..]
+            .iter()
+            .map(|op| op.name.clone())
+            .collect();
+        assert_eq!(names.len(), 3);
+        assert!(
+            names.iter().all(|n| n.starts_with("Operation ")),
+            "{names:?}"
+        );
+        let mut unique = names.clone();
+        unique.sort();
+        unique.dedup();
+        assert_eq!(unique.len(), 3, "no two share a name: {names:?}");
+    }
+
+    #[test]
     fn a_failed_bulk_creation_reports_the_created_and_failed_counts() {
         let mut app = app_with_shapes(3);
         // A shape can disappear between the request and the run (e.g. deleted from the
@@ -419,7 +440,7 @@ mod tests {
             .doc
             .operations
             .iter()
-            .filter(|op| op.name.starts_with("Cut #"))
+            .filter(|op| op.name.starts_with("Operation "))
             .collect();
         assert_eq!(
             bulk_ops.len(),
