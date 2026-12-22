@@ -260,7 +260,9 @@ impl StencilApp {
                     .fill_width()
                     .align(craft_ui::layout::RowAlign::End)
                     .show(ui, |ui, _| {
-                        if IconButton::new(IconId::new("trash"))
+                        // Each footer action has its own drawing: a cube split apart, a cube in its frame, a list
+                        // gaining an entry. Operations keeps the plus-square and the link.
+                        if IconButton::new(IconId::new("split_cross"))
                             .label("Ungroup selected")
                             .enabled(!selected_keys.is_empty())
                             .show(ui)
@@ -268,7 +270,7 @@ impl StencilApp {
                         {
                             pass.ungroup = true;
                         }
-                        if IconButton::new(IconId::new("plus"))
+                        if IconButton::new(IconId::new("cube_focus"))
                             .label("Group selection")
                             .enabled(!selected_keys.is_empty())
                             .show(ui)
@@ -276,8 +278,8 @@ impl StencilApp {
                         {
                             pass.make_group = true;
                         }
-                        if IconButton::new(IconId::new("plus"))
-                            .label("Add shape")
+                        if IconButton::new(IconId::new("list_plus"))
+                            .label("Add shape to operation")
                             .show(ui)
                             .clicked()
                         {

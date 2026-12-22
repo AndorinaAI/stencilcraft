@@ -39,7 +39,7 @@ impl StencilApp {
                     .show(ui, |ui, _| {
                         #[cfg(not(target_arch = "wasm32"))]
                         {
-                            if IconButton::new(IconId::new("open"))
+                            if IconButton::new(IconId::new("export"))
                                 .label("Export profiles")
                                 .size(ControlSize::Sm)
                                 .tooltip("Save the profile library to a JSON file")
@@ -48,7 +48,7 @@ impl StencilApp {
                             {
                                 export = true;
                             }
-                            if IconButton::new(IconId::new("folder_open"))
+                            if IconButton::new(IconId::new("import"))
                                 .label("Import profiles")
                                 .size(ControlSize::Sm)
                                 .tooltip("Load profiles from a JSON file")

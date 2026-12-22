@@ -28,7 +28,7 @@ Feature: Operation assignment
   @UI-01
   Scenario: adding geometry requires choosing its operation
     Given a document with 1 shape
-    When I click the "Add shape" button
+    When I click the "Add shape to operation" button
     Then "Choose an operation" is on screen
 
   @OP-07
