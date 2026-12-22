@@ -18,6 +18,9 @@ craft-automation = { workspace = true, features = ["ui"] }
 craft-draw = { workspace = true }
 craft-settings = { workspace = true }
 craft-theme = { workspace = true }
+craft-objects.workspace = true
+craft-geom.workspace = true
+craft-platform = { workspace = true, features = ["clipboard"] }
 craft-ui = { workspace = true, features = ["app"] }
 craft-behavior = { workspace = true }
 craft-host = { workspace = true }
@@ -52,6 +55,9 @@ craft-raster-codecs = { workspace = true }
 kurbo = { workspace = true }
 log = { workspace = true }
 tiny-skia = { workspace = true }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+craft-platform = { workspace = true, features = ["clipboard-system"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 rfd = { workspace = true, features = ["file-handle-inner"] }

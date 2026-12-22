@@ -419,11 +419,11 @@ fn edit_menu(app: &StencilApp) -> Vec<MenuEntry<A>> {
         SEP,
         item("Cut", A::Cut)
             .shortcut(Chord::new(Mods::CMD, Key::X))
-            .enabled(any)
+            .enabled(any || app.selected_image.is_some() || !app.selected_images.is_empty())
             .into(),
         item("Copy", A::Copy)
             .shortcut(Chord::new(Mods::CMD, Key::C))
-            .enabled(any)
+            .enabled(any || app.selected_image.is_some() || !app.selected_images.is_empty())
             .into(),
         item("Paste", A::Paste(PasteMode::Offset))
             .shortcut(Chord::new(Mods::CMD, Key::V))

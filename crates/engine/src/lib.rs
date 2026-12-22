@@ -826,6 +826,8 @@ struct History {
 
 #[derive(Debug, Clone)]
 struct MappingSnapshot {
+    /// Restore the namespace of the shape and layer IDs on undo, redo or rollback.
+    instance_id: u64,
     shape_nodes: BTreeMap<u64, u64>,
     node_shapes: BTreeMap<u64, u64>,
     node_layers: BTreeMap<u64, usize>,
@@ -911,8 +913,7 @@ pub struct NewShapeStyle {
 /// VectorCraft supplies the actual editing session and reusable geometry commands. StencilCraft
 /// keeps its production document as the stable public model and adapts operations at this boundary.
 pub struct Engine {
-    /// Identifies this engine instance for its whole life, whatever its document holds. A
-    /// document replaced by opening another gets a new engine and so a new id.
+    /// Identifies the current document, including when a command replaces it in this engine.
     instance_id: u64,
     pub doc: Document,
     history: History,
@@ -940,9 +941,8 @@ impl Default for Engine {
 static NEXT_ENGINE_INSTANCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 impl Engine {
-    /// The id of this engine instance: it stays the same while commands edit the document
-    /// and changes when another document replaces it, so a caller can tell that a document
-    /// it saw earlier is gone.
+    /// Stable across edits to the same document. Replacing the document allocates a new
+    /// identity, and undo or redo restores the identity of the document it brings back.
     pub fn instance_id(&self) -> u64 {
         self.instance_id
     }
@@ -952,6 +952,11 @@ impl Engine {
     /// undone shape id may now be reused.
     pub fn revision(&self) -> u64 {
         self.history.revision
+    }
+
+    fn replace_document(&mut self, doc: Document) {
+        self.instance_id = NEXT_ENGINE_INSTANCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.doc = doc;
     }
 
     pub fn new(doc: Document) -> Self {
@@ -1750,7 +1755,7 @@ impl Engine {
                         "document.new: {width_mm}×{height_mm} is not a positive finite board"
                     )));
                 }
-                self.doc = Document {
+                self.replace_document(Document {
                     board: stencilcraft_doc::Board {
                         width_mm,
                         height_mm,
@@ -1759,7 +1764,7 @@ impl Engine {
                     layers: vec![stencilcraft_doc::Layer::new("base")],
                     next_shape_id: 1,
                     ..Document::default()
-                };
+                });
                 Ok(Effect::DocumentReset)
             }
             Command::ImagePlace { image } => Ok(Effect::ImageAdded {
@@ -3882,6 +3887,7 @@ impl Engine {
         HistoryEntry {
             snapshot: self.doc.clone(),
             mappings: MappingSnapshot {
+                instance_id: self.instance_id,
                 shape_nodes: self.shape_nodes.clone(),
                 node_shapes: self.node_shapes.clone(),
                 node_layers: self.node_layers.clone(),
@@ -3894,6 +3900,7 @@ impl Engine {
     }
 
     fn restore_mappings(&mut self, mappings: MappingSnapshot) {
+        self.instance_id = mappings.instance_id;
         self.shape_nodes = mappings.shape_nodes;
         self.node_shapes = mappings.node_shapes;
         self.node_layers = mappings.node_layers;

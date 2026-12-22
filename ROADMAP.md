@@ -114,6 +114,10 @@ Completed items should be marked here only when behavior is usable end-to-end.
   with no visible result. Measured: a unit test for the refusal, and the placed-image nesting walk
   on the real window (headless Weston, screenshots per step).
 
+- 2026-12-18 — Desktop Copy, Cut and Paste exchange paths, groups and placed images
+  through Craft Objects. Native copies retain editable text. Cross-app copies use outlines
+  and embedded pixels, and mixed pastes undo in one step.
+
 - 2026-12-11 — An effect's Apply is in the Operations panel's footer, so it stays on screen at the
   default window height; a Nesting with two images selected used to push it one scroll below the fold,
   where the click reached nothing and the images never moved. Measured: a Weston scenario walks

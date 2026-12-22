@@ -185,9 +185,12 @@ clean-room posture for studying Silhouette Studio and Cricut Design Space.
     Curve, Arc, Freehand, Smooth Freehand, Knife and Eraser — with Shift/Alt modifiers,
     polygon/star/corner options, and point editing with click-to-add, a right-click point
     menu, drag-an-end-to-join, break/join/close, corner/smooth, flat/curve, simplify and a
-    node count (Points panel). Still to check or build against Silhouette: on-canvas
-    rounded-corner handles (needs parametric rounded rectangles), clipboard and Paste in
-    Front, Select by Color, Detach Lines, Silhouette's separate rotation knob above the
+    node count (Points panel). Desktop Copy, Cut and Paste use Craft Objects. Paste in
+    Front keeps the original position. Cross-app text, tables and clipped groups need a
+    sender-provided fallback. Images in groups paste independently. Rich text editing,
+    multiple paints and blend modes do not transfer. Still to check or build against
+    Silhouette: on-canvas rounded-corner handles (needs parametric rounded rectangles),
+    Select by Color, Detach Lines, Silhouette's separate rotation knob above the
     selection (the desktop rotates from the band outside a corner), a preference
     for what a tool does after use, and warp.
 24. **Trace**: the desktop Trace panel follows SS 5.0.556 (2026-11-23,
