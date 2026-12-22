@@ -3,26 +3,69 @@
 
 use crate::StencilApp;
 use kurbo::{BezPath, PathEl};
-use stencilcraft_doc::Shape;
+use stencilcraft_doc::{Document, Shape};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SelectionMatch {
+    SameFillAndStroke,
+    SameStrokeWeight,
     FontFamily,
     FontFamilyStyle,
     FontFamilyStyleSize,
     FontSize,
     TextFill,
     TextStroke,
+    StrayPoints,
     OpenPaths,
     TextObjects,
 }
 
 impl SelectionMatch {
-    /// Attribute matching starts from the last selected live text, not an unrelated path.
-    fn matches(self, shape: &Shape, reference: Option<&Shape>) -> bool {
+    fn uses_text_reference(self) -> bool {
+        matches!(
+            self,
+            Self::FontFamily
+                | Self::FontFamilyStyle
+                | Self::FontFamilyStyleSize
+                | Self::FontSize
+                | Self::TextFill
+                | Self::TextStroke
+        )
+    }
+
+    fn matches(self, doc: &Document, shape: &Shape, reference: Option<&Shape>) -> bool {
         match self {
+            Self::StrayPoints => shape.text.is_none() && is_stray_point(&shape.path),
             Self::OpenPaths => has_open_contour(&shape.path),
             Self::TextObjects => shape.text.is_some(),
+            Self::SameFillAndStroke => {
+                let Some(reference) = reference else {
+                    return false;
+                };
+                same_effective_colour(
+                    doc,
+                    shape.id,
+                    &shape.production.fill_color,
+                    reference.id,
+                    &reference.production.fill_color,
+                ) && has_closed_contour(&shape.path) == has_closed_contour(&reference.path)
+                    && same_effective_colour(
+                        doc,
+                        shape.id,
+                        &shape.production.line_color,
+                        reference.id,
+                        &reference.production.line_color,
+                    )
+            }
+            Self::SameStrokeWeight => {
+                let Some(reference) = reference else {
+                    return false;
+                };
+                same_stroke_weight(
+                    shape.production.stroke_width_mm,
+                    reference.production.stroke_width_mm,
+                )
+            }
             _ => {
                 let Some(reference) = reference else {
                     return false;
@@ -45,7 +88,11 @@ impl SelectionMatch {
                         &shape.production.line_color,
                         &reference.production.line_color,
                     ),
-                    Self::OpenPaths | Self::TextObjects => false,
+                    Self::SameFillAndStroke
+                    | Self::SameStrokeWeight
+                    | Self::StrayPoints
+                    | Self::OpenPaths
+                    | Self::TextObjects => false,
                 }
             }
         }
@@ -58,6 +105,50 @@ fn same_colour(a: &Option<String>, b: &Option<String>) -> bool {
         (None, None) => true,
         _ => false,
     }
+}
+
+fn same_effective_colour(
+    doc: &Document,
+    a_id: u64,
+    a: &Option<String>,
+    b_id: u64,
+    b: &Option<String>,
+) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
+        (None, None) => {
+            stencilcraft_engine::document::style_of_shape(doc, a_id)
+                == stencilcraft_engine::document::style_of_shape(doc, b_id)
+        }
+        _ => false,
+    }
+}
+
+fn same_stroke_weight(a: Option<f64>, b: Option<f64>) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(a), Some(b)) => (a - b).abs() <= 1e-6,
+        _ => false,
+    }
+}
+
+fn has_closed_contour(path: &BezPath) -> bool {
+    path.elements()
+        .iter()
+        .any(|el| matches!(el, PathEl::ClosePath))
+}
+
+/// Isolated anchor point(s) with no drawing segments.
+fn is_stray_point(path: &BezPath) -> bool {
+    let mut has_move = false;
+    for el in path.elements() {
+        match el {
+            PathEl::MoveTo(_) => has_move = true,
+            PathEl::LineTo(_) | PathEl::QuadTo(_, _) | PathEl::CurveTo(_, _, _) => return false,
+            PathEl::ClosePath => {}
+        }
+    }
+    has_move
 }
 
 /// A compound path can have both closed and open contours; isolated move points are not
@@ -80,12 +171,19 @@ fn has_open_contour(path: &BezPath) -> bool {
 
 impl StencilApp {
     pub(crate) fn select_matching(&mut self, kind: SelectionMatch) {
-        let reference = self.selected_shapes.iter().rev().find_map(|id| {
-            self.engine
-                .doc
-                .get_shape(*id)
-                .filter(|shape| shape.text.is_some())
-        });
+        let reference = if kind.uses_text_reference() {
+            self.selected_shapes.iter().rev().find_map(|id| {
+                self.engine
+                    .doc
+                    .get_shape(*id)
+                    .filter(|shape| shape.text.is_some())
+            })
+        } else {
+            self.selected_shapes
+                .iter()
+                .rev()
+                .find_map(|id| self.engine.doc.get_shape(*id))
+        };
         let ids: Vec<u64> = self
             .engine
             .doc
@@ -95,7 +193,8 @@ impl StencilApp {
             .flat_map(|layer| layer.members.iter())
             .filter_map(|id| self.engine.doc.get_shape(*id))
             .filter(|shape| {
-                stencilcraft_ui_egui::is_selectable(shape) && kind.matches(shape, reference)
+                stencilcraft_ui_egui::is_selectable(shape)
+                    && kind.matches(&self.engine.doc, shape, reference)
             })
             .map(|shape| shape.id)
             .collect();
@@ -189,5 +288,104 @@ mod tests {
         assert_eq!(app.selected_shapes, vec![ids[0]]);
         app.handle_menu_action(TopMenuAction::SelectMatching(SelectionMatch::TextObjects));
         assert_eq!(app.selected_shapes, vec![ids[0], ids[1]]);
+    }
+
+    #[test]
+    fn same_fill_and_stroke_requires_both_to_match() {
+        use stencilcraft_engine::ProductionCommand;
+        let mut app = StencilApp::new(None);
+        for x in [0.0, 20.0, 40.0, 60.0] {
+            app.run_command(Command::ShapeAddRect {
+                x,
+                y: 0.0,
+                width: 10.0,
+                height: 10.0,
+            });
+        }
+        let ids = app.engine.doc.layers[0].members.clone();
+        // Shape 0 and 1: same fill AND same stroke.
+        // Shape 2: same fill, different stroke.
+        // Shape 3: different fill, same stroke.
+        let set_colors = |app: &mut StencilApp, ids: Vec<u64>, fill: &str, line: &str| {
+            app.run_command(Command::Production(ProductionCommand::SetProduction {
+                ids,
+                operation: None,
+                line_color: Some(line.to_string()),
+                fill_color: Some(fill.to_string()),
+                material: None,
+                send: None,
+                clear: Vec::new(),
+            }));
+        };
+        set_colors(&mut app, vec![ids[0], ids[1]], "#ff0000", "#0000ff");
+        set_colors(&mut app, vec![ids[2]], "#ff0000", "#111111");
+        set_colors(&mut app, vec![ids[3]], "#00ff00", "#0000ff");
+        app.set_selection([ids[0]]);
+        app.handle_menu_action(TopMenuAction::SelectMatching(
+            SelectionMatch::SameFillAndStroke,
+        ));
+        assert_eq!(app.selected_shapes, vec![ids[0], ids[1]]);
+    }
+
+    #[test]
+    fn same_stroke_weight_matches_hairline_and_explicit_widths() {
+        use stencilcraft_engine::ProductionCommand;
+        let mut app = StencilApp::new(None);
+        for x in [0.0, 20.0, 40.0, 60.0] {
+            app.run_command(Command::ShapeAddRect {
+                x,
+                y: 0.0,
+                width: 10.0,
+                height: 10.0,
+            });
+        }
+        let ids = app.engine.doc.layers[0].members.clone();
+        app.run_command(Command::Production(ProductionCommand::SetStrokeWidth {
+            ids: vec![ids[0], ids[2]],
+            width_mm: Some(1.5),
+        }));
+        app.run_command(Command::Production(ProductionCommand::SetStrokeWidth {
+            ids: vec![ids[1]],
+            width_mm: Some(0.5),
+        }));
+        // ids[3] remains default hairline (None).
+        app.set_selection([ids[0]]);
+        app.handle_menu_action(TopMenuAction::SelectMatching(
+            SelectionMatch::SameStrokeWeight,
+        ));
+        assert_eq!(app.selected_shapes, vec![ids[0], ids[2]]);
+
+        app.set_selection([ids[3]]);
+        app.handle_menu_action(TopMenuAction::SelectMatching(
+            SelectionMatch::SameStrokeWeight,
+        ));
+        assert_eq!(app.selected_shapes, vec![ids[3]]);
+    }
+
+    #[test]
+    fn stray_points_selects_isolated_move_points_only() {
+        let mut app = StencilApp::new(None);
+        app.run_command(Command::ShapeAddRect {
+            x: 0.0,
+            y: 0.0,
+            width: 10.0,
+            height: 10.0,
+        });
+        let mut open = BezPath::new();
+        open.move_to((20.0, 20.0));
+        open.line_to((30.0, 20.0));
+        app.run_command(Command::ShapeAddPath {
+            path: open,
+            style: stencilcraft_doc::CutStyle::Cut,
+        });
+        let mut stray = BezPath::new();
+        stray.move_to((50.0, 50.0));
+        app.run_command(Command::ShapeAddPath {
+            path: stray,
+            style: stencilcraft_doc::CutStyle::Cut,
+        });
+        let ids = app.engine.doc.layers[0].members.clone();
+        app.handle_menu_action(TopMenuAction::SelectMatching(SelectionMatch::StrayPoints));
+        assert_eq!(app.selected_shapes, vec![ids[2]]);
     }
 }

@@ -267,9 +267,10 @@ clean-room posture for studying Silhouette Studio and Cricut Design Space.
     panel sets the page, mat, orientation and grid. Make Guides turns a
     shape into its bounds' edge lines, not a guide of its own outline (guides are
     straight lines only).
-37. **Select menu**: Select Inverse, Select Same (fill, stroke, layer, operation), Next
-    Object Above/Below, Select by Color and saved selections (Save/Edit Selection) exist.
-    Select Same stroke weight is missing.
+37. **Select menu**: Select Inverse, Select Same (fill, stroke, fill & stroke, stroke
+    weight, layer, operation, text attributes), Select Object (same layers, stray points,
+    open paths, text objects), Next Object Above/Below, Select by Color and saved
+    selections (Save/Edit Selection) exist.
 38. **Rhinestone, lattice and other generators**: the Effects panel runs rhinestone,
     sketch, stipple, emboss patterns, warp, puzzle, pop-up card, weed lines, lattice and
     stencil bridges, with a live preview; Free Distort and Lattice Distort bend shapes by
