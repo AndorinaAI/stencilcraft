@@ -32,6 +32,28 @@ pub fn history_title(label: &str) -> String {
     }
 }
 
+/// Parameters for Object › Path › Split Into Grid….
+#[derive(Clone, Debug, PartialEq)]
+pub struct SplitGridDraft {
+    pub open: bool,
+    pub rows: u32,
+    pub columns: u32,
+    pub row_gutter_mm: f64,
+    pub col_gutter_mm: f64,
+}
+
+impl Default for SplitGridDraft {
+    fn default() -> Self {
+        Self {
+            open: false,
+            rows: 2,
+            columns: 2,
+            row_gutter_mm: 2.0,
+            col_gutter_mm: 2.0,
+        }
+    }
+}
+
 /// A named selection (Select › Save Selection).
 #[derive(Clone, Debug, PartialEq)]
 pub struct SavedSelection {
@@ -646,6 +668,128 @@ impl StencilApp {
         }
     }
 
+    /// Object › Path › Split Into Grid…: split selected shapes into a grid of cut rectangles.
+    pub fn split_grid_dialog(&mut self, ui: &mut egui::Ui) {
+        use craft_ui::dialog::Dialog;
+        use craft_ui::sections::{DialogRole, FooterButton};
+        if !self.split_grid.open {
+            return;
+        }
+        let numbers = self.locale_numbers.clone();
+        let unit = self.prefs.length_unit;
+        let mut rows = f64::from(self.split_grid.rows);
+        let mut columns = f64::from(self.split_grid.columns);
+        let mut row_gutter_display = unit.from_mm(self.split_grid.row_gutter_mm);
+        let mut col_gutter_display = unit.from_mm(self.split_grid.col_gutter_mm);
+        let can_apply =
+            !self.selected_shapes.is_empty() && (rows.round() as u32 * columns.round() as u32) >= 2;
+        let mut open = true;
+        let shown = Dialog::new(crate::i18n::t("Split Into Grid"))
+            .id_salt("split-into-grid-dialog")
+            .opened(Bind::bound(&mut open))
+            .buttons([
+                FooterButton::new(crate::i18n::t("Apply"), DialogRole::Accept).enabled(can_apply),
+                FooterButton::new(crate::i18n::t("Cancel"), DialogRole::Cancel),
+            ])
+            .show(ui, |ui, _| {
+                crate::panels::number(
+                    ui,
+                    "split-grid-rows",
+                    &crate::i18n::t("Rows"),
+                    &mut rows,
+                    1.0..=100.0,
+                    "{n}",
+                    &numbers,
+                );
+                crate::panels::number(
+                    ui,
+                    "split-grid-cols",
+                    &crate::i18n::t("Columns"),
+                    &mut columns,
+                    1.0..=100.0,
+                    "{n}",
+                    &numbers,
+                );
+                crate::panels::number(
+                    ui,
+                    "split-grid-row-gutter",
+                    &crate::i18n::t("Row Gutter"),
+                    &mut row_gutter_display,
+                    0.0..=unit.from_mm(500.0),
+                    unit.template(),
+                    &numbers,
+                );
+                crate::panels::number(
+                    ui,
+                    "split-grid-col-gutter",
+                    &crate::i18n::t("Column Gutter"),
+                    &mut col_gutter_display,
+                    0.0..=unit.from_mm(500.0),
+                    unit.template(),
+                    &numbers,
+                );
+                hint(
+                    ui,
+                    &crate::i18n::t(
+                        "Replaces each selected shape's bounding box with an evenly spaced grid of cut rectangles.",
+                    ),
+                );
+            });
+        self.split_grid.rows = (rows.round() as u32).clamp(1, 100);
+        self.split_grid.columns = (columns.round() as u32).clamp(1, 100);
+        self.split_grid.row_gutter_mm = unit.to_mm(row_gutter_display.max(0.0));
+        self.split_grid.col_gutter_mm = unit.to_mm(col_gutter_display.max(0.0));
+        if shown.output.picked == Some(0) {
+            self.split_grid.open = false;
+            self.apply_split_into_grid();
+        } else if !open || shown.output.closed.is_some() || shown.output.picked == Some(1) {
+            self.split_grid.open = false;
+        }
+    }
+
+    /// Execute `path.split-into-grid` using the current `split_grid` parameters.
+    pub fn apply_split_into_grid(&mut self) {
+        if self.selected_shapes.is_empty() {
+            return;
+        }
+        match self
+            .engine
+            .run(stencilcraft_engine::Command::PathSplitIntoGrid {
+                ids: self.selected_shapes.clone(),
+                rows: self.split_grid.rows,
+                columns: self.split_grid.columns,
+                row_gutter_mm: self.split_grid.row_gutter_mm,
+                col_gutter_mm: self.split_grid.col_gutter_mm,
+            }) {
+            Ok(stencilcraft_engine::Effect::ShapesAdded { ids }) => {
+                self.set_selection(ids);
+            }
+            Ok(_) => {}
+            Err(err) => {
+                self.status = err.to_string();
+            }
+        }
+    }
+
+    /// Object › Create Trim Marks: add corner crop marks around the selection and select them.
+    pub fn create_trim_marks(&mut self) {
+        match self
+            .engine
+            .run(stencilcraft_engine::Command::ShapesCreateTrimMarks {
+                ids: self.selected_shapes.clone(),
+                length_mm: 6.0,
+                offset_mm: 2.0,
+            }) {
+            Ok(stencilcraft_engine::Effect::ShapeAdded { id }) => {
+                self.set_selection(vec![id]);
+            }
+            Ok(_) => {}
+            Err(err) => {
+                self.status = err.to_string();
+            }
+        }
+    }
+
     /// Select › Update Selection: replace the active saved selection's shapes with the current selection.
     pub fn update_active_saved_selection(&mut self) {
         if self.selected_shapes.is_empty() {
@@ -881,6 +1025,52 @@ mod tests {
         close.click();
         settle(&mut h);
         assert!(!h.state().keyboard_shortcuts_open);
+    }
+
+    #[test]
+    fn trim_marks_and_split_grid_dialog_execute_engine_commands() {
+        use crate::ui_e2e::settle;
+        use egui_kittest::Harness;
+        use egui_kittest::kittest::Queryable as _;
+
+        let mut app = StencilApp::new(None);
+        app.run_command(Command::ShapeAddRect {
+            x: 10.0,
+            y: 10.0,
+            width: 40.0,
+            height: 20.0,
+        });
+        let id = app.engine.doc.shapes().next().expect("rect").id;
+        app.set_selection(vec![id]);
+        app.handle_menu_action(TopMenuAction::CreateTrimMarks);
+        assert_eq!(app.engine.doc.shapes().count(), 2);
+        assert_ne!(app.selected_shapes, vec![id]);
+
+        app.set_selection(vec![id]);
+        app.handle_menu_action(TopMenuAction::OpenSplitIntoGrid);
+        assert!(app.split_grid.open);
+        assert!(app.modal_open());
+
+        let mut h = Harness::builder()
+            .with_step_dt(0.05)
+            .with_max_steps(crate::ui_e2e::MAX_SETTLE_STEPS)
+            .with_context_setup(|ctx| {
+                crate::framework::install_headless(ctx).expect("install runtime");
+            })
+            .build_ui_state(|ui, app: &mut StencilApp| app.split_grid_dialog(ui), app);
+        settle(&mut h);
+        let dialog = h.get_by_role_and_label(egui::accesskit::Role::Dialog, "Split Into Grid");
+        assert!(dialog.rect().width() > 0.0);
+        let apply = dialog
+            .get_all_by_label("Apply")
+            .last()
+            .expect("Apply button");
+        apply.click();
+        settle(&mut h);
+        assert!(!h.state().split_grid.open);
+        // 1 trim-marks shape + 4 grid cells = 5 shapes, with the 4 grid cells selected.
+        assert_eq!(h.state().engine.doc.shapes().count(), 5);
+        assert_eq!(h.state().selected_shapes.len(), 4);
     }
 
     #[test]

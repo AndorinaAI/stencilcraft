@@ -1251,6 +1251,10 @@ pub enum TopMenuAction {
     HelpCheatsheet,
     HelpFileCompatibility,
     HelpAbout,
+    /// Object › Create Trim Marks: corner crop lines around the selection.
+    CreateTrimMarks,
+    /// Object › Path › Split Into Grid…: open the Split Into Grid dialog.
+    OpenSplitIntoGrid,
     /// File › Show in Folder: reveal the active document in the OS file manager.
     ShowInFolder,
     /// File › File Info…: read-only document metadata and counts.
@@ -2064,6 +2068,8 @@ pub struct StencilApp {
     /// Whether Edit › Edit Custom Dictionary… is open.
     pub custom_dictionary_open: bool,
     pub custom_dictionary_draft: String,
+    /// Object › Path › Split Into Grid… dialog state.
+    pub split_grid: misc_panels::SplitGridDraft,
     /// Whether Edit › Keyboard Shortcuts… is open.
     pub keyboard_shortcuts_open: bool,
     pub keyboard_shortcuts_filter: String,
@@ -2607,6 +2613,7 @@ impl StencilApp {
             file_info_open: false,
             custom_dictionary_open: false,
             custom_dictionary_draft: String::new(),
+            split_grid: misc_panels::SplitGridDraft::default(),
             keyboard_shortcuts_open: false,
             keyboard_shortcuts_filter: String::new(),
             #[cfg(not(target_arch = "wasm32"))]
@@ -4549,6 +4556,7 @@ impl StencilApp {
             || self.file_info_open
             || self.custom_dictionary_open
             || self.keyboard_shortcuts_open
+            || self.split_grid.open
             || self.design_file_reference.is_some()
             || self.confirm_restore_defaults
             || self.import_error.is_some()
@@ -6022,6 +6030,8 @@ impl StencilApp {
                 self.save_prefs();
             }
             TopMenuAction::ResetWorkspace => self.reset_workspace(),
+            TopMenuAction::CreateTrimMarks => self.create_trim_marks(),
+            TopMenuAction::OpenSplitIntoGrid => self.split_grid.open = true,
             TopMenuAction::ShowInFolder => self.show_in_folder(),
             TopMenuAction::FileInfo => self.file_info_open = true,
             TopMenuAction::EditCustomDictionary => self.custom_dictionary_open = true,
@@ -9760,6 +9770,7 @@ impl eframe::App for StencilApp {
         contributors::about(ui, &mut self.about_open);
         self.file_info_dialog(ui);
         self.keyboard_shortcuts_dialog(ui);
+        self.split_grid_dialog(ui);
         self.design_file_compatibility_dialog(ui);
         self.restore_defaults_dialog(ui);
         self.import_error_dialog(ui);

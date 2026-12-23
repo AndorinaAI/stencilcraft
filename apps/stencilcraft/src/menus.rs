@@ -748,7 +748,7 @@ fn object(app: &StencilApp) -> Vec<MenuEntry<A>> {
             .into(),
         todo("Crop Image"),
         todo("Rasterize…"),
-        todo("Create Trim Marks"),
+        when("Create Trim Marks", A::CreateTrimMarks, any),
         SEP,
         sub(
             "Path",
@@ -771,7 +771,7 @@ fn object(app: &StencilApp) -> Vec<MenuEntry<A>> {
                 eff("Smooth…", crate::effects::EffectMenu::Smooth),
                 edit("Add Anchor Points", E::AddAnchorPoints, any),
                 edit("Delete Points", E::DeleteNodes, nodes),
-                todo("Split Into Grid…"),
+                when("Split Into Grid…", A::OpenSplitIntoGrid, any),
                 edit("Clean Up", E::CleanUp, true),
                 SEP,
                 edit("Break at Point", E::Break, nodes),

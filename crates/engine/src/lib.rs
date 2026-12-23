@@ -450,6 +450,29 @@ pub enum Command {
         #[serde(default)]
         ids: Vec<u64>,
     },
+    /// Split each target shape's bounding box into a `rows × columns` grid of cut rectangles
+    /// (`Object › Path › Split Into Grid…`).
+    #[serde(rename = "path.split-into-grid")]
+    PathSplitIntoGrid {
+        ids: Vec<u64>,
+        rows: u32,
+        columns: u32,
+        #[serde(default)]
+        row_gutter_mm: f64,
+        #[serde(default)]
+        col_gutter_mm: f64,
+    },
+    /// Add corner crop/trim marks around the union bounding box of `ids` (or all visible shapes
+    /// when `ids` is empty) (`Object › Create Trim Marks`).
+    #[serde(rename = "shapes.create-trim-marks")]
+    ShapesCreateTrimMarks {
+        #[serde(default)]
+        ids: Vec<u64>,
+        #[serde(default = "default_trim_mark_length_mm")]
+        length_mm: f64,
+        #[serde(default = "default_trim_mark_offset_mm")]
+        offset_mm: f64,
+    },
     /// Close an open contour (coincident ends merge, otherwise a closing line is added).
     #[serde(rename = "path.close")]
     PathClose {
@@ -755,6 +778,14 @@ pub enum Side {
 
 fn default_miter_limit() -> f64 {
     stencilcraft_kerf::DEFAULT_MITER_LIMIT
+}
+
+fn default_trim_mark_length_mm() -> f64 {
+    6.0
+}
+
+fn default_trim_mark_offset_mm() -> f64 {
+    2.0
 }
 
 /// Largest `count` a replicate command accepts, and most shapes one may add.
@@ -1077,6 +1108,8 @@ impl Engine {
                 | Command::PathJoin { .. }
                 | Command::PathAverageAndJoin { .. }
                 | Command::PathCleanUp { .. }
+                | Command::PathSplitIntoGrid { .. }
+                | Command::ShapesCreateTrimMarks { .. }
                 | Command::PathClose { .. }
                 | Command::PathAverageNodes { .. }
                 | Command::PathMergeNodes { .. }
@@ -2077,6 +2110,18 @@ impl Engine {
                 b_end,
             } => self.average_and_join_paths((a, a_contour, a_end), (b, b_contour, b_end)),
             Command::PathCleanUp { ids } => self.clean_up_paths(&ids),
+            Command::PathSplitIntoGrid {
+                ids,
+                rows,
+                columns,
+                row_gutter_mm,
+                col_gutter_mm,
+            } => self.split_into_grid(&ids, rows, columns, row_gutter_mm, col_gutter_mm),
+            Command::ShapesCreateTrimMarks {
+                ids,
+                length_mm,
+                offset_mm,
+            } => self.create_trim_marks(&ids, length_mm, offset_mm),
             Command::PathClose { id, contour } => {
                 self.edit_anchors(id, "path.close", |p| path_edit::close(p, contour))
             }
@@ -2609,6 +2654,188 @@ impl Engine {
         } else {
             Ok(Effect::ShapesEdited { ids: edited })
         }
+    }
+
+    /// `path.split-into-grid`: replace each selected shape's bounding box with a `rows × columns`
+    /// grid of rectangle cut shapes.
+    fn split_into_grid(
+        &mut self,
+        ids: &[u64],
+        rows: u32,
+        columns: u32,
+        row_gutter_mm: f64,
+        col_gutter_mm: f64,
+    ) -> Result<Effect, EngineError> {
+        const NAME: &str = "path.split-into-grid";
+        const MAX_DIM: u32 = 100;
+        const MAX_TOTAL_CELLS: usize = 2_000;
+        let ids = unique_ids(ids, NAME)?;
+        if !(1..=MAX_DIM).contains(&rows) || !(1..=MAX_DIM).contains(&columns) {
+            return Err(EngineError::Invalid(format!(
+                "{NAME}: rows and columns must be between 1 and {MAX_DIM}"
+            )));
+        }
+        let cells_per_shape = (rows as usize).saturating_mul(columns as usize);
+        if cells_per_shape < 2 {
+            return Err(EngineError::Invalid(format!(
+                "{NAME}: grid must have at least 2 cells"
+            )));
+        }
+        if ids.len().saturating_mul(cells_per_shape) > MAX_TOTAL_CELLS {
+            return Err(EngineError::Invalid(format!(
+                "{NAME}: grid would create more than {MAX_TOTAL_CELLS} shapes"
+            )));
+        }
+        if !row_gutter_mm.is_finite()
+            || !col_gutter_mm.is_finite()
+            || row_gutter_mm < 0.0
+            || col_gutter_mm < 0.0
+        {
+            return Err(EngineError::Invalid(format!(
+                "{NAME}: gutters must be finite and non-negative"
+            )));
+        }
+        let mut plans = Vec::with_capacity(ids.len());
+        for id in &ids {
+            let shape = self
+                .doc
+                .get_shape(*id)
+                .ok_or_else(|| EngineError::Invalid(format!("{NAME}: no shape has id {id}")))?;
+            let bounds = kurbo::Shape::bounding_box(&shape.path);
+            if bounds.width() <= 1e-4 || bounds.height() <= 1e-4 {
+                return Err(EngineError::Invalid(format!(
+                    "{NAME}: shape {id} has zero width or height"
+                )));
+            }
+            let total_col_gutter = col_gutter_mm * f64::from(columns - 1);
+            let total_row_gutter = row_gutter_mm * f64::from(rows - 1);
+            let cell_w = (bounds.width() - total_col_gutter) / f64::from(columns);
+            let cell_h = (bounds.height() - total_row_gutter) / f64::from(rows);
+            if !cell_w.is_finite() || !cell_h.is_finite() || cell_w <= 1e-4 || cell_h <= 1e-4 {
+                return Err(EngineError::Invalid(format!(
+                    "{NAME}: gutters exceed the bounds of shape {id}"
+                )));
+            }
+            let layer_index = self
+                .doc
+                .layers
+                .iter()
+                .position(|l| l.members.contains(id))
+                .unwrap_or(0);
+            let op_ids: Vec<u64> = self
+                .doc
+                .operations
+                .iter()
+                .filter(|op| op.members.contains(id))
+                .map(|op| op.id)
+                .collect();
+            let production = shape.production.clone();
+            plans.push((*id, bounds, cell_w, cell_h, layer_index, op_ids, production));
+        }
+        let mut added = Vec::with_capacity(ids.len() * cells_per_shape);
+        for (old_id, bounds, cell_w, cell_h, layer_index, op_ids, production) in plans {
+            let mut created_for_shape = Vec::with_capacity(cells_per_shape);
+            for r in 0..rows {
+                for c in 0..columns {
+                    let x0 = bounds.x0 + f64::from(c) * (cell_w + col_gutter_mm);
+                    let y0 = bounds.y0 + f64::from(r) * (cell_h + row_gutter_mm);
+                    let mut path = BezPath::new();
+                    path.move_to((x0, y0));
+                    path.line_to((x0 + cell_w, y0));
+                    path.line_to((x0 + cell_w, y0 + cell_h));
+                    path.line_to((x0, y0 + cell_h));
+                    path.close_path();
+                    let new_id = self.doc.push_shape(layer_index, path)?.id;
+                    if let Some(shape) = self.doc.get_shape_mut(new_id) {
+                        shape.production = production.clone();
+                    }
+                    created_for_shape.push(new_id);
+                }
+            }
+            for op_id in op_ids {
+                document::op_add_members(&mut self.doc, op_id, &created_for_shape);
+            }
+            self.remove_shape_references(old_id);
+            added.extend(created_for_shape);
+        }
+        Ok(Effect::ShapesAdded { ids: added })
+    }
+
+    /// `shapes.create-trim-marks`: add eight corner crop lines around the union bounds of `ids`
+    /// (or all visible shapes when `ids` is empty).
+    fn create_trim_marks(
+        &mut self,
+        ids: &[u64],
+        length_mm: f64,
+        offset_mm: f64,
+    ) -> Result<Effect, EngineError> {
+        const NAME: &str = "shapes.create-trim-marks";
+        if !length_mm.is_finite() || !(0.5..=100.0).contains(&length_mm) {
+            return Err(EngineError::Invalid(format!(
+                "{NAME}: length_mm must be between 0.5 and 100.0"
+            )));
+        }
+        if !offset_mm.is_finite() || !(0.0..=50.0).contains(&offset_mm) {
+            return Err(EngineError::Invalid(format!(
+                "{NAME}: offset_mm must be between 0.0 and 50.0"
+            )));
+        }
+        let target_ids: Vec<u64> = if ids.is_empty() {
+            self.doc
+                .shapes()
+                .filter(|s| !s.hidden)
+                .map(|s| s.id)
+                .collect()
+        } else {
+            unique_ids(ids, NAME)?
+        };
+        let mut union: Option<kurbo::Rect> = None;
+        for id in &target_ids {
+            let shape = self
+                .doc
+                .get_shape(*id)
+                .ok_or_else(|| EngineError::Invalid(format!("{NAME}: no shape has id {id}")))?;
+            let b = kurbo::Shape::bounding_box(&shape.path);
+            if b.width() <= 0.0 && b.height() <= 0.0 {
+                continue;
+            }
+            union = Some(match union {
+                Some(acc) => acc.union(b),
+                None => b,
+            });
+        }
+        let Some(b) = union else {
+            return Err(EngineError::Invalid(format!(
+                "{NAME}: no shapes with bounds to mark"
+            )));
+        };
+        let mut path = BezPath::new();
+        let corners = [
+            (b.x0, b.y0, -1.0, -1.0),
+            (b.x1, b.y0, 1.0, -1.0),
+            (b.x0, b.y1, -1.0, 1.0),
+            (b.x1, b.y1, 1.0, 1.0),
+        ];
+        for (cx, cy, dx, dy) in corners {
+            path.move_to((cx + dx * offset_mm, cy));
+            path.line_to((cx + dx * (offset_mm + length_mm), cy));
+            path.move_to((cx, cy + dy * offset_mm));
+            path.line_to((cx, cy + dy * (offset_mm + length_mm)));
+        }
+        let layer = self
+            .doc
+            .layers
+            .iter()
+            .rposition(|l| l.takes_new_shapes())
+            .unwrap_or(0);
+        let id = self.doc.push_shape(layer, path)?.id;
+        let op_id = document::ensure_operation(
+            &mut self.doc,
+            stencilcraft_doc::OperationKind::Cut,
+            stencilcraft_doc::OperationSettings::default(),
+        );
+        document::op_add_members(&mut self.doc, op_id, &[id]);
+        Ok(Effect::ShapeAdded { id })
     }
 
     fn make_compound(&mut self, ids: &[u64]) -> Result<Effect, EngineError> {
@@ -4261,6 +4488,7 @@ fn edit_targets(command: &Command) -> Vec<u64> {
         | Command::PathReverse { ids }
         | Command::PathAddAnchorPoints { ids }
         | Command::PathCleanUp { ids }
+        | Command::PathSplitIntoGrid { ids, .. }
         | Command::PathOutlineStroke { ids, .. }
         | Command::ShapesToPath { ids }
         | Command::ShapesMakeCompound { ids }
@@ -7585,5 +7813,65 @@ mod tests {
         );
         assert!(engine.undo());
         assert!(engine.doc.get_shape(stray_id).is_some());
+    }
+
+    #[test]
+    fn create_trim_marks_and_split_into_grid_work_and_undo() {
+        let mut engine = Engine::default();
+        let Effect::ShapeAdded { id } = engine
+            .run(Command::ShapeAddRect {
+                x: 20.0,
+                y: 30.0,
+                width: 40.0,
+                height: 20.0,
+            })
+            .unwrap()
+        else {
+            panic!();
+        };
+
+        let trim: Command = serde_json::from_value(serde_json::json!({
+            "command": "shapes.create-trim-marks",
+            "params": { "ids": [id], "length_mm": 5.0, "offset_mm": 2.0 }
+        }))
+        .unwrap();
+        let Effect::ShapeAdded { id: mark_id } = engine.run(trim).unwrap() else {
+            panic!();
+        };
+        let marks_bounds = kurbo::Shape::bounding_box(&engine.doc.get_shape(mark_id).unwrap().path);
+        assert!((marks_bounds.x0 - 13.0).abs() < 1e-6);
+        assert!((marks_bounds.x1 - 67.0).abs() < 1e-6);
+        assert!((marks_bounds.y0 - 23.0).abs() < 1e-6);
+        assert!((marks_bounds.y1 - 57.0).abs() < 1e-6);
+        assert!(engine.undo());
+        assert!(engine.doc.get_shape(mark_id).is_none());
+
+        let split: Command = serde_json::from_value(serde_json::json!({
+            "command": "path.split-into-grid",
+            "params": { "ids": [id], "rows": 2, "columns": 2, "row_gutter_mm": 2.0, "col_gutter_mm": 2.0 }
+        }))
+        .unwrap();
+        let Effect::ShapesAdded { ids: cells } = engine.run(split).unwrap() else {
+            panic!();
+        };
+        assert_eq!(cells.len(), 4);
+        assert!(engine.doc.get_shape(id).is_none());
+        let first_cell = kurbo::Shape::bounding_box(&engine.doc.get_shape(cells[0]).unwrap().path);
+        assert!((first_cell.width() - 19.0).abs() < 1e-6);
+        assert!((first_cell.height() - 9.0).abs() < 1e-6);
+        assert!(
+            engine
+                .run(Command::PathSplitIntoGrid {
+                    ids: vec![cells[0]],
+                    rows: 2,
+                    columns: 2,
+                    row_gutter_mm: 50.0,
+                    col_gutter_mm: 50.0,
+                })
+                .is_err()
+        );
+        assert!(engine.undo());
+        assert!(engine.doc.get_shape(id).is_some());
+        assert!(engine.doc.get_shape(cells[0]).is_none());
     }
 }

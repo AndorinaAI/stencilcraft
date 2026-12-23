@@ -93,6 +93,8 @@ repeat its first node). Segment `s` runs from node `s` to the next.
 | `path.add-anchor-points` | `{ids}` | Inserts a midpoint anchor on every segment of every contour in the shapes. |
 | `path.average-and-join` | `{a, a_contour?, b, b_contour?, a_end?, b_end?}` | Moves the chosen/nearest ends of two open contours (or both ends of one open contour) to their midpoint and fuses them into one node. |
 | `path.clean-up` | `{ids?}` | Removes stray move-only points and empty contours from the document (or from `ids` when non-empty). |
+| `path.split-into-grid` | `{ids, rows, columns, row_gutter_mm?, col_gutter_mm?}` | Replaces each target shape's bounding box with a `rows × columns` grid of rectangle cut shapes (`ShapesAdded`). |
+| `shapes.create-trim-marks` | `{ids?, length_mm?, offset_mm?}` | Adds 8 corner crop/trim marks around the union bounds of `ids` (or all visible shapes when empty) (`ShapeAdded`). |
 | `path.outline-stroke` / `path_outline_stroke` | `{ids, width_mm, join?, cap?, miter_limit?}` | Replaces each path with the filled outline of its stroke. `join`: `miter` (default), `round`, `bevel`; `cap`: `butt` (default), `round`, `square`; miter limit 1–100 (default 4). |
 | `shapes.to-path` / `shapes_to_path` | `{ids}` | Live rectangle/ellipse/polygon/star primitives become plain paths. |
 | `shapes.make-compound` / `shapes_make_compound` | `{ids}` | One compound path in the bottom-most shape's id and style. |
