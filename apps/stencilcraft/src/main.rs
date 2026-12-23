@@ -9738,6 +9738,9 @@ impl eframe::App for StencilApp {
     }
 }
 
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod native_font_tests;
+
 #[cfg(test)]
 mod tests {
     use super::*;

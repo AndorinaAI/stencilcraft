@@ -110,7 +110,13 @@ pub(crate) fn tool_catalog(lang: Lang) -> Option<AppCatalog> {
 }
 
 fn ui_fonts_for(lang: Lang) -> UiFonts<'static> {
-    UiFonts::new(&I18nScripts).ui_language(crate::i18n::code(lang))
+    let fonts = UiFonts::new(&I18nScripts).ui_language(crate::i18n::code(lang));
+    // The native build does not embed the suite's script fonts. Let the shared
+    // loader register installed fonts when a label needs glyphs outside the
+    // default faces. The same configuration is used on language changes.
+    #[cfg(not(target_arch = "wasm32"))]
+    let fonts = fonts.on_demand(Arc::new(craft_ui::fonts::SystemCandidates));
+    fonts
 }
 
 /// Workers have no current UI pass. Wake the root window that owns the
