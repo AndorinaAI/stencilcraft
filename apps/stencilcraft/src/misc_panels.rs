@@ -487,11 +487,132 @@ impl StencilApp {
         }
     }
 
+    /// File › File Info…: read-only summary of the active document's metadata and geometry counts.
+    pub fn file_info_dialog(&mut self, ui: &mut egui::Ui) {
+        use craft_ui::patterns::form_dialogs::{
+            DialogFields, PropertiesDialog, PropertiesTab, PropertyRow,
+        };
+        use kurbo::PathEl;
+        if !self.file_info_open {
+            return;
+        }
+        let doc = &self.engine.doc;
+        let unit = self.prefs.length_unit;
+        let mut shape_count = 0usize;
+        let mut text_count = 0usize;
+        let mut contour_count = 0usize;
+        let mut anchor_count = 0usize;
+        for shape in doc.shapes() {
+            shape_count += 1;
+            if shape.text.is_some() {
+                text_count += 1;
+            }
+            for el in shape.path.elements() {
+                match el {
+                    PathEl::MoveTo(_) => {
+                        contour_count += 1;
+                        anchor_count += 1;
+                    }
+                    PathEl::LineTo(_) | PathEl::QuadTo(_, _) | PathEl::CurveTo(_, _, _) => {
+                        anchor_count += 1;
+                    }
+                    PathEl::ClosePath => {}
+                }
+            }
+        }
+        let location = self
+            .open_path
+            .clone()
+            .unwrap_or_else(|| crate::i18n::t("Unsaved"));
+        let state = if self.is_modified() {
+            crate::i18n::t("Modified")
+        } else {
+            crate::i18n::t("Saved")
+        };
+        let board_size = format!(
+            "{} × {}",
+            unit.format(doc.board.width_mm, 0),
+            unit.format(doc.board.height_mm, 0)
+        );
+        let kerf = unit.format(doc.kerf.width_mm, 2);
+        let shapes_text = if text_count > 0 {
+            crate::i18n::fill(
+                "{count} ({text} live text)",
+                &[
+                    ("count", &shape_count.to_string()),
+                    ("text", &text_count.to_string()),
+                ],
+            )
+        } else {
+            shape_count.to_string()
+        };
+        let rows = vec![
+            PropertyRow::heading(crate::i18n::t("Document")),
+            PropertyRow::value(crate::i18n::t("Title"), self.doc_title.clone()),
+            PropertyRow::value(crate::i18n::t("Location"), location),
+            PropertyRow::value(crate::i18n::t("State"), state),
+            PropertyRow::value(crate::i18n::t("Page Size"), board_size),
+            PropertyRow::value(crate::i18n::t("Kerf"), kerf),
+            PropertyRow::space(),
+            PropertyRow::heading(crate::i18n::t("Contents")),
+            PropertyRow::value(crate::i18n::t("Layers"), doc.layers.len().to_string()),
+            PropertyRow::value(
+                crate::i18n::t("Operations"),
+                doc.operations.len().to_string(),
+            ),
+            PropertyRow::value(crate::i18n::t("Shapes"), shapes_text),
+            PropertyRow::value(crate::i18n::t("Contours"), contour_count.to_string()),
+            PropertyRow::value(crate::i18n::t("Anchor Points"), anchor_count.to_string()),
+            PropertyRow::value(crate::i18n::t("Groups"), doc.groups.len().to_string()),
+            PropertyRow::value(
+                crate::i18n::t("Placed Images"),
+                doc.images.len().to_string(),
+            ),
+        ];
+        let tabs = [PropertiesTab::new(crate::i18n::t("General"), rows).key("general")];
+        let mut fields = DialogFields::new();
+        let mut open = true;
+        let shown = PropertiesDialog::new(
+            "file.info",
+            crate::i18n::t("File Info"),
+            &tabs[..],
+            Bind::bound(&mut fields),
+        )
+        .read_only(true)
+        .opened(Bind::bound(&mut open))
+        .show(ui);
+        if !open || shown.closed.is_some() {
+            self.file_info_open = false;
+        }
+    }
+
+    /// Select › Update Selection: replace the active saved selection's shapes with the current selection.
+    pub fn update_active_saved_selection(&mut self) {
+        if self.selected_shapes.is_empty() {
+            return;
+        }
+        let Some(index) = self.active_saved_selection else {
+            return;
+        };
+        let Some(saved) = self.saved_selections.get_mut(index) else {
+            self.active_saved_selection = None;
+            return;
+        };
+        saved.ids = self.selected_shapes.clone();
+        let name = saved.name.clone();
+        let count = saved.ids.len();
+        self.status = crate::i18n::fill(
+            "Updated selection “{name}” ({count})",
+            &[("name", &name), ("count", &count.to_string())],
+        );
+    }
+
     pub fn selections_panel(&mut self, ui: &mut egui::Ui) {
         let any = !self.selected_shapes.is_empty();
         let mut name = self.selection_name_draft.clone();
         let mut save = false;
         let mut pick = None;
+        let mut update = None;
         let mut remove = None;
         let saved = self.saved_selections.clone();
         let _ = Panel::new("Selections")
@@ -511,6 +632,9 @@ impl StencilApp {
                         if button(ui, "Select", true) {
                             pick = Some(i);
                         }
+                        if button(ui, "Update", any) {
+                            update = Some(i);
+                        }
                         if button(ui, "Delete", true) {
                             remove = Some(i);
                         }
@@ -523,22 +647,43 @@ impl StencilApp {
         self.selection_name_draft = name.clone();
         if save {
             let name = name.trim().to_string();
-            self.saved_selections.retain(|s| s.name != name);
-            self.saved_selections.push(SavedSelection {
-                name,
-                ids: self.selected_shapes.clone(),
-            });
+            if let Some(existing) = self
+                .saved_selections
+                .iter_mut()
+                .position(|s| s.name == name)
+            {
+                self.saved_selections[existing].ids = self.selected_shapes.clone();
+                self.active_saved_selection = Some(existing);
+            } else {
+                self.saved_selections.push(SavedSelection {
+                    name,
+                    ids: self.selected_shapes.clone(),
+                });
+                self.active_saved_selection = Some(self.saved_selections.len() - 1);
+            }
         }
         if let Some(i) = pick
             && let Some(s) = self.saved_selections.get(i)
         {
             let ids = s.ids.clone();
+            self.active_saved_selection = Some(i);
             self.set_selection(ids);
+        }
+        if let Some(i) = update
+            && i < self.saved_selections.len()
+        {
+            self.active_saved_selection = Some(i);
+            self.update_active_saved_selection();
         }
         if let Some(i) = remove
             && i < self.saved_selections.len()
         {
             self.saved_selections.remove(i);
+            self.active_saved_selection = match self.active_saved_selection {
+                Some(active) if active == i => None,
+                Some(active) if active > i => Some(active - 1),
+                other => other,
+            };
         }
     }
 }
@@ -601,6 +746,76 @@ mod tests {
         assert_eq!(app.engine.doc.shapes().count(), 3);
         app.history_go_to(0);
         assert_eq!(app.engine.doc.shapes().count(), 0);
+    }
+
+    #[test]
+    fn file_info_dialog_shows_document_summary_and_closes() {
+        use crate::ui_e2e::settle;
+        use egui_kittest::Harness;
+        use egui_kittest::kittest::Queryable as _;
+
+        let mut app = StencilApp::new(None);
+        app.doc_title = "Badge".to_string();
+        app.run_command(Command::ShapeAddRect {
+            x: 10.0,
+            y: 10.0,
+            width: 40.0,
+            height: 20.0,
+        });
+        app.handle_menu_action(TopMenuAction::FileInfo);
+        assert!(app.file_info_open);
+        assert!(app.modal_open());
+
+        let mut h = Harness::builder()
+            .with_step_dt(0.05)
+            .with_max_steps(crate::ui_e2e::MAX_SETTLE_STEPS)
+            .with_context_setup(|ctx| {
+                crate::framework::install_headless(ctx).expect("install runtime");
+            })
+            .build_ui_state(|ui, app: &mut StencilApp| app.file_info_dialog(ui), app);
+        settle(&mut h);
+        let dialog = h.get_by_role_and_label(egui::accesskit::Role::Dialog, "File Info");
+        assert!(dialog.rect().width() > 0.0);
+        let close = dialog
+            .get_all_by_label("Close")
+            .last()
+            .expect("Close button");
+        close.click();
+        settle(&mut h);
+        assert!(!h.state().file_info_open);
+    }
+
+    #[test]
+    fn update_selection_replaces_active_saved_selection_ids() {
+        let mut app = StencilApp::new(None);
+        app.run_command(Command::ShapeAddRect {
+            x: 0.0,
+            y: 0.0,
+            width: 10.0,
+            height: 10.0,
+        });
+        app.run_command(Command::ShapeAddRect {
+            x: 20.0,
+            y: 0.0,
+            width: 10.0,
+            height: 10.0,
+        });
+        let ids: Vec<u64> = app.engine.doc.shapes().map(|s| s.id).collect();
+        app.saved_selections.push(SavedSelection {
+            name: "Stars".to_string(),
+            ids: vec![ids[0]],
+        });
+        app.active_saved_selection = Some(0);
+        app.set_selection(ids.clone());
+        app.handle_menu_action(TopMenuAction::UpdateSelection);
+        assert_eq!(app.saved_selections[0].ids, ids);
+
+        app.handle_menu_action(TopMenuAction::SetScreenMode(true));
+        assert!(app.fullscreen);
+        assert_eq!(app.pending_fullscreen, Some(true));
+        app.handle_menu_action(TopMenuAction::SetScreenMode(false));
+        assert!(!app.fullscreen);
+        assert_eq!(app.pending_fullscreen, Some(false));
     }
 }
 

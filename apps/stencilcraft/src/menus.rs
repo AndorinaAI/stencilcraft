@@ -397,7 +397,7 @@ fn file(app: &StencilApp) -> Vec<MenuEntry<A>> {
             .into(),
         SEP,
         item("Document Setup…", A::ShowPanel(P::PageSetup)).into(),
-        todo("File Info…"),
+        item("File Info…", A::FileInfo).into(),
         SEP,
         item("Print…", A::Print)
             .shortcut(Chord::new(Mods::CMD, Key::P))
@@ -1214,7 +1214,13 @@ fn select(app: &StencilApp) -> Vec<MenuEntry<A>> {
         item("Select by Color…", A::ShowPanel(P::SelectByColor)).into(),
         SEP,
         item("Save Selection…", A::ShowPanel(P::Selections)).into(),
-        todo("Update Selection"),
+        when(
+            "Update Selection",
+            A::UpdateSelection,
+            any && app
+                .active_saved_selection
+                .is_some_and(|i| i < app.saved_selections.len()),
+        ),
         item("Edit Selection…", A::ShowPanel(P::Selections)).into(),
     ]
 }
@@ -1310,7 +1316,14 @@ fn view(app: &StencilApp) -> Vec<MenuEntry<A>> {
         todo("Presentation Mode"),
         sub(
             "Screen Mode",
-            vec![todo("Normal Screen Mode"), todo("Full Screen Mode")],
+            vec![
+                item("Normal Screen Mode", A::SetScreenMode(false))
+                    .check(!app.fullscreen)
+                    .into(),
+                item("Full Screen Mode", A::SetScreenMode(true))
+                    .check(app.fullscreen)
+                    .into(),
+            ],
         ),
         SEP,
         item("Zoom In", A::ZoomIn)

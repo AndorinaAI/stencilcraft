@@ -52,6 +52,7 @@ pub(crate) fn action_available(action: Action) -> bool {
             | Action::CancelSend
             | Action::LoadOnMat(_)
             | Action::Print
+            | Action::SetScreenMode(_)
             | Action::NotYet
             | Action::ShowPanel(WorkspacePanel::Library)
     )

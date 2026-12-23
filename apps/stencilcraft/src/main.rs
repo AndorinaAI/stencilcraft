@@ -1250,6 +1250,12 @@ pub enum TopMenuAction {
     HelpCheatsheet,
     HelpFileCompatibility,
     HelpAbout,
+    /// File › File Info…: read-only document metadata and counts.
+    FileInfo,
+    /// Select › Update Selection: replace the active saved selection with the current shapes.
+    UpdateSelection,
+    /// View › Screen Mode › Normal / Full Screen.
+    SetScreenMode(bool),
     /// Type › Spelling…: the Check Spelling dialog.
     CheckSpelling,
 }
@@ -2020,6 +2026,8 @@ pub struct StencilApp {
     pub machine_action: Option<machine_menu::MachineAction>,
     /// Select › Save Selection: named selections for this session.
     pub saved_selections: Vec<misc_panels::SavedSelection>,
+    /// Index in `saved_selections` updated by Select › Update Selection.
+    pub active_saved_selection: Option<usize>,
     /// Graphic Styles panel: the name field.
     pub style_name_draft: String,
     /// Actions panel: the name field.
@@ -2040,6 +2048,12 @@ pub struct StencilApp {
     pub print_requested: bool,
     /// Whether Help → About is showing project credits.
     pub about_open: bool,
+    /// Whether File › File Info… is open.
+    pub file_info_open: bool,
+    /// Whether View › Screen Mode is currently full screen.
+    pub fullscreen: bool,
+    /// Pending full-screen change to apply on the next frame.
+    pub pending_fullscreen: Option<bool>,
     /// Help-only file compatibility reference; never changes a device setting.
     pub design_file_reference: Option<design_file_compatibility::ReferenceVendor>,
     /// The panel shown last (Panel Mode › Multiple stacks the next one under it).
@@ -2552,6 +2566,7 @@ impl StencilApp {
             recolor_row: None,
             machine_action: None,
             saved_selections: Vec::new(),
+            active_saved_selection: None,
             style_name_draft: String::new(),
             action_name_draft: String::new(),
             distort: None,
@@ -2566,6 +2581,9 @@ impl StencilApp {
             print_preview: None,
             print_requested: false,
             about_open: false,
+            file_info_open: false,
+            fullscreen: false,
+            pending_fullscreen: None,
             design_file_reference: None,
             selection_name_draft: String::new(),
             mat_before_unload: None,
@@ -4479,6 +4497,7 @@ impl StencilApp {
             || self.pending_revert
             || self.spelling.is_some()
             || self.about_open
+            || self.file_info_open
             || self.design_file_reference.is_some()
             || self.confirm_restore_defaults
             || self.import_error.is_some()
@@ -5952,6 +5971,12 @@ impl StencilApp {
                 self.save_prefs();
             }
             TopMenuAction::ResetWorkspace => self.reset_workspace(),
+            TopMenuAction::FileInfo => self.file_info_open = true,
+            TopMenuAction::UpdateSelection => self.update_active_saved_selection(),
+            TopMenuAction::SetScreenMode(on) => {
+                self.fullscreen = on;
+                self.pending_fullscreen = Some(on);
+            }
             TopMenuAction::CheckSpelling => self.open_spelling(),
             TopMenuAction::SetTheme(theme) => {
                 self.theme = theme;
@@ -9629,6 +9654,13 @@ impl eframe::App for StencilApp {
         if std::mem::take(&mut self.quit_requested) {
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(on) = self.pending_fullscreen.take() {
+            ui.ctx()
+                .send_viewport_cmd(egui::ViewportCommand::Fullscreen(on));
+        } else if let Some(actual) = ui.ctx().input(|i| i.viewport().fullscreen) {
+            self.fullscreen = actual;
+        }
 
         self.editor_shell(ui);
 
@@ -9650,6 +9682,7 @@ impl eframe::App for StencilApp {
         self.new_document_dialog(ui);
         self.spelling_dialog(ui);
         contributors::about(ui, &mut self.about_open);
+        self.file_info_dialog(ui);
         self.design_file_compatibility_dialog(ui);
         self.restore_defaults_dialog(ui);
         self.import_error_dialog(ui);
