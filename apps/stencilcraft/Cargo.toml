@@ -26,8 +26,8 @@ craft-behavior = { workspace = true }
 craft-host = { workspace = true }
 craft-i18n = { workspace = true }
 craft-font-manager = { workspace = true, features = ["ui"] }
-# Type › Spelling…: the Check Spelling dialog and the bundled English word list.
-craft-text = { workspace = true, features = ["ui"] }
+# Type › Spelling… and Edit › Find and Replace…: shared Craft dialogs and matcher.
+craft-text = { workspace = true, features = ["ui", "find"] }
 craft-keymap = { workspace = true }
 craft-menu = { workspace = true }
 craft-nightly = { workspace = true }

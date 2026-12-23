@@ -97,6 +97,7 @@ mod selection_menu;
 use bulk::{PendingBulk, SimilarBy};
 mod rows;
 use rows::{GeoKey, Highlight, OpKey, TagTarget};
+mod find_replace;
 mod spelling;
 
 /// The menu bar (Silhouette Studio order plus Illustrator-grade items; docs/menu-map.md).
@@ -1258,6 +1259,10 @@ pub enum TopMenuAction {
     SetScreenMode(bool),
     /// Type › Spelling…: the Check Spelling dialog.
     CheckSpelling,
+    /// Edit › Find and Replace…: the shared Find and Replace dialog.
+    FindAndReplace,
+    /// Edit › Find Next: step to the next live-text match.
+    FindNext,
 }
 
 fn apply_edit<T: Clone>(
@@ -2064,6 +2069,8 @@ pub struct StencilApp {
     pub import_error: Option<String>,
     /// Type › Spelling…, while open.
     pub spelling: Option<craft_text::ui::spelling::CheckSpellingDialog>,
+    /// Edit › Find and Replace… and Find Next state.
+    pub find_replace: find_replace::FindReplaceState,
     pub selection_name_draft: String,
     /// The mat before Load Type › Without Mat / Roll, for On Mat.
     pub mat_before_unload: Option<stencilcraft_machine::Mat>,
@@ -2575,6 +2582,7 @@ impl StencilApp {
             home: home::HomeState::default(),
             measure_line: None,
             spelling: None,
+            find_replace: find_replace::FindReplaceState::default(),
             confirm_restore_defaults: false,
             import_error: None,
             last_shown_panel: None,
@@ -5978,6 +5986,10 @@ impl StencilApp {
                 self.pending_fullscreen = Some(on);
             }
             TopMenuAction::CheckSpelling => self.open_spelling(),
+            TopMenuAction::FindAndReplace => {
+                self.open_find_replace(craft_text::ui::find::FindTab::Replace);
+            }
+            TopMenuAction::FindNext => self.find_next_action(),
             TopMenuAction::SetTheme(theme) => {
                 self.theme = theme;
                 self.save_prefs();
@@ -9681,6 +9693,7 @@ impl eframe::App for StencilApp {
         self.revert_question(ui);
         self.new_document_dialog(ui);
         self.spelling_dialog(ui);
+        self.find_replace_dialog(ui);
         contributors::about(ui, &mut self.about_open);
         self.file_info_dialog(ui);
         self.design_file_compatibility_dialog(ui);

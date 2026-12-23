@@ -649,6 +649,9 @@ pub enum Command {
     /// Convert the letter case of one or more live text objects in place.
     #[serde(rename = "text.change-case")]
     TextChangeCase { ids: Vec<u64>, case: text::TextCase },
+    /// Find and replace text across live text objects in place.
+    #[serde(rename = "text.replace-all")]
+    TextReplaceAll(text::TextReplaceAll),
     /// Keep the outlines as plain cut paths; the text is no longer editable.
     #[serde(rename = "text.to-outlines")]
     TextToOutlines { ids: Vec<u64> },
@@ -1096,6 +1099,7 @@ impl Engine {
                 | Command::TextAdd(_)
                 | Command::TextEdit(_)
                 | Command::TextChangeCase { .. }
+                | Command::TextReplaceAll(_)
                 | Command::TextToOutlines { .. }
                 | Command::TextUngroup { .. }
                 | Command::TextMonogram(_)
@@ -2262,6 +2266,7 @@ impl Engine {
             command @ (Command::TextAdd(_)
             | Command::TextEdit(_)
             | Command::TextChangeCase { .. }
+            | Command::TextReplaceAll(_)
             | Command::TextToOutlines { .. }
             | Command::TextUngroup { .. }
             | Command::TextFonts { .. }
@@ -4267,6 +4272,7 @@ fn edit_targets(command: &Command) -> Vec<u64> {
         | Command::ShapesSetHidden { ids, .. }
         | Command::TextChangeCase { ids, .. }
         | Command::TextToOutlines { ids } => ids.clone(),
+        Command::TextReplaceAll(params) => params.ids.clone(),
         Command::Production(c) => c.targets(),
         _ => Vec::new(),
     }

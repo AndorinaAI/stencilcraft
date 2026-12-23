@@ -24,6 +24,9 @@ use vectorcraft_geom::{FillRule, PathData};
 use vectorcraft_text::{FontDb, FontMatch};
 
 use crate::{Command, Effect, Engine, EngineError, POINTS_PER_MM, path_element_is_finite};
+use craft_text::find::{
+    FindOptions, FindPattern, expand_replacement, parse_replacement, resolve_group_names,
+};
 
 /// The built-in single-stroke family (pens, scoring, engraving); always available.
 pub const SINGLE_LINE_FAMILY: &str = "StencilCraft Single Line";
@@ -86,6 +89,106 @@ pub struct TextEdit {
 pub enum UngroupTo {
     Lines,
     Letters,
+}
+
+/// `text.replace-all` params: replace every match of `find` with `replace` across live text objects.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TextReplaceAll {
+    pub find: String,
+    pub replace: String,
+    #[serde(default)]
+    pub options: FindOptions,
+    /// When non-empty, limit replacements to these live text shape IDs; when empty, search all unlocked live text shapes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ids: Vec<u64>,
+}
+
+const MAX_REPLACE_PER_SHAPE: usize = 10_000;
+
+fn char_byte_offsets(text: &str) -> Vec<usize> {
+    text.char_indices()
+        .map(|(byte, _)| byte)
+        .chain(std::iter::once(text.len()))
+        .collect()
+}
+
+fn expand_for_match(
+    text: &str,
+    offsets: &[usize],
+    pattern: &FindPattern,
+    pieces: &[craft_text::find::ReplacePiece],
+    found: &std::ops::Range<usize>,
+) -> Option<String> {
+    let start = *offsets.get(found.start)?;
+    let end = *offsets.get(found.end)?;
+    let matched = text.get(start..end)?;
+    let groups = pattern.groups(text, found.clone());
+    let group_fn = |index: usize| -> Option<String> {
+        let range = groups.get(index)?.as_ref()?;
+        let gs = *offsets.get(range.start)?;
+        let ge = *offsets.get(range.end)?;
+        text.get(gs..ge).map(str::to_string)
+    };
+    Some(expand_replacement(pieces, matched, &group_fn, "").replace('\r', "\n"))
+}
+
+/// Replace every non-overlapping match of `pattern` in `text` with `with`, returning `(result, count)`.
+pub fn replace_matches(text: &str, pattern: &FindPattern, with: &str) -> (String, usize) {
+    let matches = pattern.find_all(text, MAX_REPLACE_PER_SHAPE);
+    if matches.is_empty() {
+        return (text.to_string(), 0);
+    }
+    let offsets = char_byte_offsets(text);
+    let pieces = resolve_group_names(parse_replacement(with, pattern.options()), &|name| {
+        pattern.group_index(name)
+    });
+    let mut out = String::with_capacity(text.len());
+    let mut cursor = 0usize;
+    let mut count = 0usize;
+    for found in matches {
+        let Some(&start) = offsets.get(found.start) else {
+            continue;
+        };
+        let Some(&end) = offsets.get(found.end) else {
+            continue;
+        };
+        if start < cursor || end < start {
+            continue;
+        }
+        let Some(replacement) = expand_for_match(text, &offsets, pattern, &pieces, &found) else {
+            continue;
+        };
+        out.push_str(text.get(cursor..start).unwrap_or_default());
+        out.push_str(&replacement);
+        cursor = end;
+        count += 1;
+    }
+    out.push_str(text.get(cursor..).unwrap_or_default());
+    (out, count)
+}
+
+/// Replace a single match at character range `found` in `text` with `with`.
+pub fn replace_match_at(
+    text: &str,
+    pattern: &FindPattern,
+    found: &std::ops::Range<usize>,
+    with: &str,
+) -> Option<String> {
+    let offsets = char_byte_offsets(text);
+    let start = *offsets.get(found.start)?;
+    let end = *offsets.get(found.end)?;
+    if end < start {
+        return None;
+    }
+    let pieces = resolve_group_names(parse_replacement(with, pattern.options()), &|name| {
+        pattern.group_index(name)
+    });
+    let replacement = expand_for_match(text, &offsets, pattern, &pieces, found)?;
+    let mut out = String::with_capacity(text.len() + replacement.len());
+    out.push_str(text.get(..start)?);
+    out.push_str(&replacement);
+    out.push_str(text.get(end..)?);
+    Some(out)
 }
 
 /// Letter-case transform for `text.change-case`.
@@ -204,6 +307,7 @@ pub(crate) fn run(engine: &mut Engine, command: Command) -> Result<Effect, Engin
         Command::TextAdd(add) => add_text(engine, add),
         Command::TextEdit(edit) => edit_text(engine, edit),
         Command::TextChangeCase { ids, case } => change_case(engine, &ids, case),
+        Command::TextReplaceAll(params) => replace_all(engine, params),
         Command::TextToOutlines { ids } => to_outlines(engine, &ids),
         Command::TextUngroup { id, to } => ungroup(engine, id, to),
         Command::TextFonts { query } => Ok(Effect::Fonts {
@@ -1049,6 +1153,49 @@ fn change_case(engine: &mut Engine, ids: &[u64], case: TextCase) -> Result<Effec
         }
     }
     Ok(Effect::ShapesEdited { ids })
+}
+
+fn replace_all(engine: &mut Engine, params: TextReplaceAll) -> Result<Effect, EngineError> {
+    const NAME: &str = "text.replace-all";
+    if params.find.is_empty() {
+        return Err(invalid(NAME, "find text must not be empty"));
+    }
+    let pattern =
+        FindPattern::compile(&params.find, &params.options).map_err(|e| invalid(NAME, e))?;
+    if pattern.is_empty() {
+        return Err(invalid(NAME, "find text must not be empty"));
+    }
+    let target_ids: Vec<u64> = if params.ids.is_empty() {
+        engine
+            .doc
+            .shapes()
+            .filter(|shape| shape.text.is_some() && !engine.doc.shape_locked(shape.id))
+            .map(|shape| shape.id)
+            .collect()
+    } else {
+        crate::unique_ids(&params.ids, NAME)?
+    };
+    let mut updated = Vec::new();
+    for id in target_ids {
+        let mut spec = current_spec(engine, id, NAME)?;
+        let (replaced, count) = replace_matches(&spec.text, &pattern, &params.replace);
+        if count == 0 || replaced == spec.text {
+            continue;
+        }
+        spec.text = replaced;
+        let spec = prepare(engine, spec, NAME)?;
+        let path = layout(&spec, NAME)?;
+        updated.push((id, spec, path));
+    }
+    let mut edited = Vec::with_capacity(updated.len());
+    for (id, spec, path) in updated {
+        if let Some(shape) = engine.doc.get_shape_mut(id) {
+            shape.path = path;
+            shape.text = Some(Box::new(spec));
+            edited.push(id);
+        }
+    }
+    Ok(Effect::ShapesEdited { ids: edited })
 }
 
 fn to_outlines(engine: &mut Engine, ids: &[u64]) -> Result<Effect, EngineError> {

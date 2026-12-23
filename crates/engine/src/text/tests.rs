@@ -959,3 +959,102 @@ fn change_case_converts_live_text_and_undoes() {
             .is_err()
     );
 }
+
+#[test]
+fn replace_all_replaces_across_live_text_and_undoes() {
+    let mut engine = Engine::default();
+    let a = add(&mut engine, spec("Cut vinyl, cut paper", pen()));
+    let b = add(&mut engine, spec("CUT faster", pen()));
+    let locked = add(&mut engine, spec("cut locked", pen()));
+    engine
+        .run(Command::ShapesSetLocked {
+            ids: vec![locked],
+            locked: true,
+        })
+        .unwrap();
+
+    // Case-insensitive literal replace skips locked shapes when ids is empty.
+    let cmd: Command = serde_json::from_value(serde_json::json!({
+        "command": "text.replace-all",
+        "params": {
+            "find": "cut",
+            "replace": "score",
+            "options": { "literal": true }
+        }
+    }))
+    .unwrap();
+    let Effect::ShapesEdited { ids } = engine.run(cmd).unwrap() else {
+        panic!("expected ShapesEdited");
+    };
+    assert_eq!(ids, vec![a, b]);
+    assert_eq!(
+        engine.doc.get_shape(a).unwrap().text.as_ref().unwrap().text,
+        "score vinyl, score paper"
+    );
+    assert_eq!(
+        engine.doc.get_shape(b).unwrap().text.as_ref().unwrap().text,
+        "score faster"
+    );
+    assert_eq!(
+        engine
+            .doc
+            .get_shape(locked)
+            .unwrap()
+            .text
+            .as_ref()
+            .unwrap()
+            .text,
+        "cut locked"
+    );
+
+    // Whole-word case-sensitive replace only updates exact word matches.
+    let Effect::ShapesEdited { ids } = engine
+        .run(Command::TextReplaceAll(TextReplaceAll {
+            find: "score".to_string(),
+            replace: "engrave".to_string(),
+            options: FindOptions {
+                match_case: true,
+                whole_word: true,
+                literal: true,
+                ..Default::default()
+            },
+            ids: vec![a],
+        }))
+        .unwrap()
+    else {
+        panic!("expected ShapesEdited");
+    };
+    assert_eq!(ids, vec![a]);
+    assert_eq!(
+        engine.doc.get_shape(a).unwrap().text.as_ref().unwrap().text,
+        "engrave vinyl, engrave paper"
+    );
+
+    // One undo reverts the second replace, a second undo reverts the first across both shapes.
+    assert!(engine.undo());
+    assert_eq!(
+        engine.doc.get_shape(a).unwrap().text.as_ref().unwrap().text,
+        "score vinyl, score paper"
+    );
+    assert!(engine.undo());
+    assert_eq!(
+        engine.doc.get_shape(a).unwrap().text.as_ref().unwrap().text,
+        "Cut vinyl, cut paper"
+    );
+    assert_eq!(
+        engine.doc.get_shape(b).unwrap().text.as_ref().unwrap().text,
+        "CUT faster"
+    );
+
+    // Rejects empty find pattern cleanly.
+    assert!(
+        engine
+            .run(Command::TextReplaceAll(TextReplaceAll {
+                find: String::new(),
+                replace: "x".to_string(),
+                options: FindOptions::default(),
+                ids: Vec::new(),
+            }))
+            .is_err()
+    );
+}

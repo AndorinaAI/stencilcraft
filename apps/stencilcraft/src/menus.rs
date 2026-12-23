@@ -457,8 +457,10 @@ fn edit_menu(app: &StencilApp) -> Vec<MenuEntry<A>> {
             .enabled(any)
             .into(),
         SEP,
-        todo("Find and Replace…"),
-        todo("Find Next"),
+        item("Find and Replace…", A::FindAndReplace).into(),
+        item("Find Next", A::FindNext)
+            .enabled(!app.find_replace.last_query.is_empty())
+            .into(),
         sub(
             "Spelling",
             vec![
