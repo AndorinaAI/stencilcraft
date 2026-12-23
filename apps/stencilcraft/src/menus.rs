@@ -1359,7 +1359,9 @@ fn view(app: &StencilApp) -> Vec<MenuEntry<A>> {
             .into(),
         todo("Pixel Preview"),
         todo("Trim View"),
-        todo("Presentation Mode"),
+        item("Presentation Mode", A::TogglePresentationMode)
+            .check(app.presentation_mode)
+            .into(),
         sub(
             "Screen Mode",
             vec![

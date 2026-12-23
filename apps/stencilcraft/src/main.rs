@@ -1267,6 +1267,8 @@ pub enum TopMenuAction {
     KeyboardShortcuts,
     /// Select › Update Selection: replace the active saved selection with the current shapes.
     UpdateSelection,
+    /// View › Presentation Mode: hide panels, tool rail, options and status bars for canvas review.
+    TogglePresentationMode,
     /// View › Screen Mode › Normal / Full Screen.
     SetScreenMode(bool),
     /// Type › Spelling…: the Check Spelling dialog.
@@ -2082,6 +2084,8 @@ pub struct StencilApp {
     /// Background worker result for File › Show in Folder.
     #[cfg(not(target_arch = "wasm32"))]
     pending_reveal: Option<std::sync::mpsc::Receiver<Result<(), String>>>,
+    /// Whether View › Presentation Mode is active (canvas-only distraction-free view).
+    pub presentation_mode: bool,
     /// Whether View › Screen Mode is currently full screen.
     pub fullscreen: bool,
     /// Pending full-screen change to apply on the next frame.
@@ -2626,6 +2630,7 @@ impl StencilApp {
             keyboard_shortcuts_filter: String::new(),
             #[cfg(not(target_arch = "wasm32"))]
             pending_reveal: None,
+            presentation_mode: false,
             fullscreen: false,
             pending_fullscreen: None,
             design_file_reference: None,
@@ -4915,6 +4920,8 @@ impl StencilApp {
             self.save_prefs();
         } else if take_shortcut(ctx, Mods::NONE, Key::F1) {
             self.handle_menu_action(TopMenuAction::HelpManual);
+        } else if self.presentation_mode && take_escape(ctx) {
+            self.presentation_mode = false;
         } else if !self.pen_drawing() && !self.editing_points() && take_escape(ctx) {
             self.set_selection([]);
             self.selected_image = None;
@@ -5966,6 +5973,9 @@ impl StencilApp {
             TopMenuAction::EditCustomDictionary => self.custom_dictionary_open = true,
             TopMenuAction::KeyboardShortcuts => self.keyboard_shortcuts_open = true,
             TopMenuAction::UpdateSelection => self.update_active_saved_selection(),
+            TopMenuAction::TogglePresentationMode => {
+                self.presentation_mode = !self.presentation_mode;
+            }
             TopMenuAction::SetScreenMode(on) => {
                 self.fullscreen = on;
                 self.pending_fullscreen = Some(on);
@@ -9458,6 +9468,16 @@ impl StencilApp {
     fn editor_shell(&mut self, ui: &mut egui::Ui) {
         use craft_ui::runtime::env::WindowKey;
         use craft_ui::shell::{AppShell, Slot, SlotSize};
+
+        if self.presentation_mode {
+            AppShell::<Self>::new(WindowKey::main())
+                .title_bar(|_| None, |ui, _, app| app.top_panel(ui))
+                .options_bar(false, |_| None, |_, _, _| {})
+                .status(false, |_| None, |_, _, _| {})
+                .body(|ui, _, app| app.canvas_body(ui))
+                .show(ui, self);
+            return;
+        }
 
         // Each region reads live editor state, so run it on every pass.
         AppShell::<Self>::new(WindowKey::main())

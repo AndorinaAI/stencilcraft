@@ -1530,6 +1530,12 @@ mod tests {
         app.handle_menu_action(TopMenuAction::SetScreenMode(false));
         assert!(!app.fullscreen);
         assert_eq!(app.pending_fullscreen, Some(false));
+
+        assert!(!app.presentation_mode);
+        app.handle_menu_action(TopMenuAction::TogglePresentationMode);
+        assert!(app.presentation_mode);
+        app.handle_menu_action(TopMenuAction::TogglePresentationMode);
+        assert!(!app.presentation_mode);
     }
 }
 
