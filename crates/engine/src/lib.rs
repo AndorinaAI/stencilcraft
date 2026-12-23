@@ -428,6 +428,28 @@ pub enum Command {
         #[serde(default)]
         b_end: Option<PathEnd>,
     },
+    /// Average the endpoints of two open contours (or both ends of one open contour) to their
+    /// midpoint and fuse them into a single node (`Object › Path › Average & Join`).
+    #[serde(rename = "path.average-and-join")]
+    PathAverageAndJoin {
+        a: u64,
+        #[serde(default)]
+        a_contour: usize,
+        b: u64,
+        #[serde(default)]
+        b_contour: usize,
+        #[serde(default)]
+        a_end: Option<PathEnd>,
+        #[serde(default)]
+        b_end: Option<PathEnd>,
+    },
+    /// Remove stray points (isolated move points with no drawing segments) and empty contours
+    /// from the document, or from `ids` when non-empty (`Object › Path › Clean Up`).
+    #[serde(rename = "path.clean-up")]
+    PathCleanUp {
+        #[serde(default)]
+        ids: Vec<u64>,
+    },
     /// Close an open contour (coincident ends merge, otherwise a closing line is added).
     #[serde(rename = "path.close")]
     PathClose {
@@ -1050,6 +1072,8 @@ impl Engine {
                 | Command::ImageRectify { .. }
                 | Command::PathBreak { .. }
                 | Command::PathJoin { .. }
+                | Command::PathAverageAndJoin { .. }
+                | Command::PathCleanUp { .. }
                 | Command::PathClose { .. }
                 | Command::PathAverageNodes { .. }
                 | Command::PathMergeNodes { .. }
@@ -2040,6 +2064,15 @@ impl Engine {
                 a_end,
                 b_end,
             } => self.join_paths((a, a_contour, a_end), (b, b_contour, b_end)),
+            Command::PathAverageAndJoin {
+                a,
+                a_contour,
+                b,
+                b_contour,
+                a_end,
+                b_end,
+            } => self.average_and_join_paths((a, a_contour, a_end), (b, b_contour, b_end)),
+            Command::PathCleanUp { ids } => self.clean_up_paths(&ids),
             Command::PathClose { id, contour } => {
                 self.edit_anchors(id, "path.close", |p| path_edit::close(p, contour))
             }
@@ -2442,6 +2475,135 @@ impl Engine {
             }
         }
         Ok(Effect::ShapesEdited { ids: vec![a] })
+    }
+
+    /// `path.average-and-join`: average two open ends to their midpoint and fuse them.
+    fn average_and_join_paths(
+        &mut self,
+        (a, a_contour, a_end): (u64, usize, Option<PathEnd>),
+        (b, b_contour, b_end): (u64, usize, Option<PathEnd>),
+    ) -> Result<Effect, EngineError> {
+        const NAME: &str = "path.average-and-join";
+        let anchors = |engine: &Self, id: u64| {
+            engine
+                .doc
+                .get_shape(id)
+                .map(|shape| AnchorPath::from_bezpath(&shape.path))
+                .ok_or_else(|| EngineError::Invalid(format!("{NAME}: no shape has id {id}")))
+        };
+        let contour = |path: &AnchorPath, id: u64, c: usize| {
+            path.subpaths.get(c).cloned().ok_or_else(|| {
+                EngineError::Invalid(format!("{NAME}: shape {id} has no contour {c}"))
+            })
+        };
+        let path_a = anchors(self, a)?;
+        if a == b && a_contour == b_contour {
+            let closed = path_edit::average_and_close(contour(&path_a, a, a_contour)?)
+                .map_err(|e| EngineError::Invalid(format!("{NAME}: {e}")))?;
+            return self.edit_anchors(a, NAME, |p| {
+                if let Some(slot) = p.subpaths.get_mut(a_contour) {
+                    *slot = closed;
+                }
+                Ok(())
+            });
+        }
+        let path_b = anchors(self, b)?;
+        let joined = path_edit::average_and_join(
+            contour(&path_a, a, a_contour)?,
+            a_end,
+            contour(&path_b, b, b_contour)?,
+            b_end,
+        )
+        .map_err(|e| EngineError::Invalid(format!("{NAME}: {e}")))?;
+        self.edit_anchors(a, NAME, |p| {
+            if let Some(slot) = p.subpaths.get_mut(a_contour) {
+                *slot = joined;
+            }
+            if a == b {
+                p.subpaths.remove(b_contour);
+            }
+            Ok(())
+        })?;
+        if a != b {
+            let mut rest = path_b;
+            rest.subpaths.remove(b_contour);
+            if rest.subpaths.is_empty() {
+                self.remove_shape_references(b);
+            } else if let Some(shape) = self.doc.get_shape_mut(b) {
+                shape.path = rest.to_bezpath();
+            }
+        }
+        Ok(Effect::ShapesEdited { ids: vec![a] })
+    }
+
+    fn remove_shape_references(&mut self, id: u64) {
+        for layer in &mut self.doc.layers {
+            layer.members.retain(|m| *m != id);
+        }
+        for op in &mut self.doc.operations {
+            op.members.retain(|m| *m != id);
+        }
+        for group in &mut self.doc.groups {
+            group
+                .children
+                .retain(|c| !matches!(c, stencilcraft_doc::GroupChild::Shape(s) if *s == id));
+        }
+        self.doc.groups.retain(|g| !g.children.is_empty());
+        self.doc.shapes.retain(|s| s.id != id);
+    }
+
+    /// `path.clean-up`: drop stray move points and empty contours from the document or `ids`.
+    fn clean_up_paths(&mut self, ids: &[u64]) -> Result<Effect, EngineError> {
+        const NAME: &str = "path.clean-up";
+        let targets: Vec<u64> = if ids.is_empty() {
+            self.doc
+                .shapes()
+                .filter(|s| !s.locked && s.text.is_none())
+                .map(|s| s.id)
+                .collect()
+        } else {
+            let unique = unique_ids(ids, NAME)?;
+            for id in &unique {
+                if self.doc.get_shape(*id).is_none() {
+                    return Err(EngineError::Invalid(format!(
+                        "{NAME}: no shape has id {id}"
+                    )));
+                }
+            }
+            unique
+        };
+        let mut removed = Vec::new();
+        let mut edited = Vec::new();
+        for id in targets {
+            let Some(shape) = self.doc.get_shape(id) else {
+                continue;
+            };
+            if shape.text.is_some() {
+                continue;
+            }
+            let (cleaned, dropped) = path_edit::clean_up_bezpath(&shape.path);
+            if cleaned.elements().is_empty() {
+                removed.push(id);
+            } else if dropped > 0 {
+                if let Some(shape) = self.doc.get_shape_mut(id) {
+                    shape.path = cleaned;
+                }
+                edited.push(id);
+            }
+        }
+        if removed.is_empty() && edited.is_empty() {
+            return Err(EngineError::Invalid(format!(
+                "{NAME}: no stray points or empty contours found"
+            )));
+        }
+        for id in &removed {
+            self.remove_shape_references(*id);
+        }
+        if !removed.is_empty() {
+            Ok(Effect::ShapesRemoved { ids: removed })
+        } else {
+            Ok(Effect::ShapesEdited { ids: edited })
+        }
     }
 
     fn make_compound(&mut self, ids: &[u64]) -> Result<Effect, EngineError> {
@@ -4078,7 +4240,9 @@ fn edit_targets(command: &Command) -> Vec<u64> {
         | Command::PathSetSegment { id, .. }
         | Command::TextUngroup { id, .. } => vec![*id],
         Command::TextEdit(edit) => vec![edit.id],
-        Command::ShapeBoolean { a, b, .. } | Command::PathJoin { a, b, .. } => vec![*a, *b],
+        Command::ShapeBoolean { a, b, .. }
+        | Command::PathJoin { a, b, .. }
+        | Command::PathAverageAndJoin { a, b, .. } => vec![*a, *b],
         Command::ObjectsRemove { shape_ids, .. } => shape_ids.clone(),
         Command::ShapesRemove { ids }
         | Command::ShapesSetStyle { ids, .. }
@@ -4091,6 +4255,7 @@ fn edit_targets(command: &Command) -> Vec<u64> {
         | Command::PathSimplify { ids, .. }
         | Command::PathReverse { ids }
         | Command::PathAddAnchorPoints { ids }
+        | Command::PathCleanUp { ids }
         | Command::PathOutlineStroke { ids, .. }
         | Command::ShapesToPath { ids }
         | Command::ShapesMakeCompound { ids }
@@ -7310,5 +7475,109 @@ mod tests {
             panic!()
         };
         assert_eq!(undone.nodes, before.nodes);
+    }
+
+    #[test]
+    fn path_average_and_join_fuses_endpoints_at_midpoint_and_clean_up_removes_strays() {
+        let mut engine = Engine::default();
+        let mut p1 = BezPath::new();
+        p1.move_to((0.0, 0.0));
+        p1.line_to((10.0, 0.0));
+        let mut p2 = BezPath::new();
+        p2.move_to((14.0, 4.0));
+        p2.line_to((20.0, 10.0));
+        let Effect::ShapeAdded { id: a } = engine
+            .run(Command::ShapeAddPath {
+                path: p1,
+                style: CutStyle::Cut,
+            })
+            .unwrap()
+        else {
+            panic!()
+        };
+        let Effect::ShapeAdded { id: b } = engine
+            .run(Command::ShapeAddPath {
+                path: p2,
+                style: CutStyle::Cut,
+            })
+            .unwrap()
+        else {
+            panic!()
+        };
+        let cmd: Command = serde_json::from_value(json!({
+            "command": "path.average-and-join",
+            "params": { "a": a, "b": b }
+        }))
+        .unwrap();
+        engine.run(cmd).unwrap();
+        assert!(engine.doc.get_shape(b).is_none());
+        let joined = AnchorPath::from_bezpath(&engine.doc.get_shape(a).unwrap().path);
+        assert_eq!(joined.subpaths.len(), 1);
+        assert_eq!(joined.subpaths[0].anchors.len(), 3);
+        // Midpoint of (10, 0) and (14, 4) is (12, 2).
+        assert!((joined.subpaths[0].anchors[1].p - kurbo::Point::new(12.0, 2.0)).hypot() < 1e-6);
+
+        // Average & Close one 3-node open contour.
+        engine
+            .run(Command::PathAverageAndJoin {
+                a,
+                a_contour: 0,
+                b: a,
+                b_contour: 0,
+                a_end: None,
+                b_end: None,
+            })
+            .unwrap();
+        let closed = AnchorPath::from_bezpath(&engine.doc.get_shape(a).unwrap().path);
+        assert!(closed.subpaths[0].closed);
+        assert_eq!(closed.subpaths[0].anchors.len(), 2);
+
+        assert!(engine.undo());
+        assert!(engine.undo());
+        assert!(engine.doc.get_shape(b).is_some());
+
+        // Clean Up removes stray move-only shapes and stray contours inside compound paths.
+        let mut stray = BezPath::new();
+        stray.move_to((50.0, 50.0));
+        let Effect::ShapeAdded { id: stray_id } = engine
+            .run(Command::ShapeAddPath {
+                path: stray,
+                style: CutStyle::Cut,
+            })
+            .unwrap()
+        else {
+            panic!()
+        };
+        let mut mixed = BezPath::new();
+        mixed.move_to((1.0, 1.0));
+        mixed.line_to((5.0, 1.0));
+        mixed.move_to((9.0, 9.0));
+        let Effect::ShapeAdded { id: mixed_id } = engine
+            .run(Command::ShapeAddPath {
+                path: mixed,
+                style: CutStyle::Cut,
+            })
+            .unwrap()
+        else {
+            panic!()
+        };
+
+        let clean: Command = serde_json::from_value(json!({
+            "command": "path.clean-up",
+            "params": {}
+        }))
+        .unwrap();
+        engine.run(clean).unwrap();
+        assert!(engine.doc.get_shape(stray_id).is_none());
+        let cleaned = &engine.doc.get_shape(mixed_id).unwrap().path;
+        assert_eq!(cleaned.elements().len(), 2);
+        // Second clean-up finds nothing left.
+        assert!(
+            engine
+                .run(Command::PathCleanUp { ids: Vec::new() })
+                .is_err()
+        );
+        assert!(engine.undo());
+        assert!(engine.doc.get_shape(stray_id).is_some());
     }
 }

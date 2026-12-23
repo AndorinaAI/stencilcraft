@@ -113,6 +113,10 @@ pub enum EditAction {
     AddAnchorPoints,
     /// Join the first two selected shapes' open ends.
     Join,
+    /// Average the endpoints of two open paths (or both ends of one open path) and join them.
+    AverageAndJoin,
+    /// Remove stray points and empty contours.
+    CleanUp,
     /// Average the selected nodes.
     Average(NodeAxis),
     MergeNodes,
@@ -910,6 +914,68 @@ impl StencilApp {
                     true,
                     "joined",
                 );
+            }
+            EditAction::AverageAndJoin => {
+                let (Some(&a), Some(&b)) = (ids.first(), ids.get(1).or(ids.first())) else {
+                    self.status = "select one or two open paths to average and join".to_string();
+                    return;
+                };
+                let (a_contour, b_contour) = if a == b {
+                    let open_contours: Vec<usize> = self
+                        .engine
+                        .doc
+                        .get_shape(a)
+                        .map(|s| {
+                            let mut contours = Vec::new();
+                            let mut idx = 0usize;
+                            let mut closed = false;
+                            let mut started = false;
+                            for el in s.path.elements() {
+                                match el {
+                                    kurbo::PathEl::MoveTo(_) => {
+                                        if started {
+                                            if !closed {
+                                                contours.push(idx);
+                                            }
+                                            idx += 1;
+                                        }
+                                        started = true;
+                                        closed = false;
+                                    }
+                                    kurbo::PathEl::ClosePath => closed = true,
+                                    _ => {}
+                                }
+                            }
+                            if started && !closed {
+                                contours.push(idx);
+                            }
+                            contours
+                        })
+                        .unwrap_or_default();
+                    match open_contours.as_slice() {
+                        [c0, c1, ..] => (*c0, *c1),
+                        [c0] => (*c0, *c0),
+                        [] => (0, 0),
+                    }
+                } else {
+                    (0, 0)
+                };
+                self.run_adding(
+                    Command::PathAverageAndJoin {
+                        a,
+                        a_contour,
+                        b,
+                        b_contour,
+                        a_end: None,
+                        b_end: None,
+                    },
+                    true,
+                    "averaged and joined",
+                );
+            }
+            EditAction::CleanUp => {
+                self.run_command(Command::PathCleanUp { ids });
+                self.retain_valid_selection();
             }
             EditAction::Close => {
                 let Some(id) = self.node_shape() else { return };
