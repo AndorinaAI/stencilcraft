@@ -162,6 +162,7 @@ command and a `--command` for `stencilcraft-cli run`; editing commands are one u
 | `text.edit` / `text_edit` | `{id, …any text.add field but style}` | `ShapesEdited`. Lays the text out again; moves, turns, scales and mirrors made to the shape since are kept. |
 | `text.change-case` | `{ids, case}` | `ShapesEdited`. Converts letter case (`upper`, `lower`, `title`, `sentence`) of one or more live text shapes in place. |
 | `text.replace-all` | `{find, replace, options?, ids?}` | `ShapesEdited`. Replaces every match of `find` with `replace` across unlocked live text shapes (or the given `ids`) in one undo step. |
+| `text.smart-punctuation` | `{ids?, quotes?, dashes?, ellipsis?}` | `ShapesEdited`. Converts straight quotes, `--`/`---` dashes and `...` ellipses into typographic punctuation across live text shapes in one undo step. |
 | `text.to-outlines` / `text_to_outlines` | `{ids}` | `ShapesEdited`. The outlines stay as plain paths; the text is no longer editable. |
 | `text.ungroup` / `text_ungroup` | `{id, to}` | `ShapesAdded` with every id (the first keeps `id`). `to: lines` makes one text object per line (straight text only); `letters` one per letter, each live text in its exact place (nudges, curve and path placement become its transform). |
 | `text.fonts` / `text_fonts` | `{query?}` | `{"Fonts": {families: [{family, styles, single_line}]}}`: the built-in single-line family first, then installed fonts and loaded font files whose name contains `query`. A query: not recorded. |

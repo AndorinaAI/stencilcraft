@@ -1058,3 +1058,46 @@ fn replace_all_replaces_across_live_text_and_undoes() {
             .is_err()
     );
 }
+
+#[test]
+fn smart_punctuation_converts_quotes_dashes_and_ellipses_and_undoes() {
+    assert_eq!(
+        apply_smart_punctuation(r#""Hello" -- '90s & 'world'...---done"#, true, true, true),
+        "\u{201C}Hello\u{201D} \u{2013} \u{2019}90s & \u{2018}world\u{2019}\u{2026}\u{2014}done"
+    );
+
+    let mut engine = Engine::default();
+    let id = add(&mut engine, spec(r#"It's "clean" -- wait..."#, pen()));
+    let cmd: Command = serde_json::from_value(serde_json::json!({
+        "command": "text.smart-punctuation",
+        "params": {}
+    }))
+    .unwrap();
+    let Effect::ShapesEdited { ids } = engine.run(cmd).unwrap() else {
+        panic!("expected ShapesEdited");
+    };
+    assert_eq!(ids, vec![id]);
+    assert_eq!(
+        engine
+            .doc
+            .get_shape(id)
+            .unwrap()
+            .text
+            .as_ref()
+            .unwrap()
+            .text,
+        "It\u{2019}s \u{201C}clean\u{201D} \u{2013} wait\u{2026}"
+    );
+    assert!(engine.undo());
+    assert_eq!(
+        engine
+            .doc
+            .get_shape(id)
+            .unwrap()
+            .text
+            .as_ref()
+            .unwrap()
+            .text,
+        r#"It's "clean" -- wait..."#
+    );
+}

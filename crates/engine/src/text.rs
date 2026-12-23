@@ -191,6 +191,88 @@ pub fn replace_match_at(
     Some(out)
 }
 
+fn default_smart_true() -> bool {
+    true
+}
+
+/// `text.smart-punctuation` params: convert straight quotes, dashes and ellipses into typographic
+/// punctuation across live text objects.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TextSmartPunctuation {
+    /// When non-empty, limit changes to these live text shape IDs; when empty, update all unlocked live text objects.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ids: Vec<u64>,
+    #[serde(default = "default_smart_true")]
+    pub quotes: bool,
+    #[serde(default = "default_smart_true")]
+    pub dashes: bool,
+    #[serde(default = "default_smart_true")]
+    pub ellipsis: bool,
+}
+
+/// Convert straight quotes, hyphens and triple dots into typographic punctuation.
+pub fn apply_smart_punctuation(text: &str, quotes: bool, dashes: bool, ellipsis: bool) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0usize;
+    let mut prev: Option<char> = None;
+    while let Some(&c) = chars.get(i) {
+        if ellipsis && c == '.' && chars.get(i + 1) == Some(&'.') && chars.get(i + 2) == Some(&'.')
+        {
+            out.push('\u{2026}');
+            prev = Some('\u{2026}');
+            i += 3;
+            continue;
+        }
+        if dashes && c == '-' && chars.get(i + 1) == Some(&'-') {
+            if chars.get(i + 2) == Some(&'-') {
+                out.push('\u{2014}');
+                prev = Some('\u{2014}');
+                i += 3;
+            } else {
+                out.push('\u{2013}');
+                prev = Some('\u{2013}');
+                i += 2;
+            }
+            continue;
+        }
+        if quotes && c == '"' {
+            let open = prev.is_none_or(|p| {
+                p.is_whitespace()
+                    || matches!(
+                        p,
+                        '(' | '[' | '{' | '\u{2018}' | '\u{2014}' | '\u{2013}' | '-'
+                    )
+            });
+            let ch = if open { '\u{201C}' } else { '\u{201D}' };
+            out.push(ch);
+            prev = Some(ch);
+            i += 1;
+            continue;
+        }
+        if quotes && c == '\'' {
+            let next_digit = chars.get(i + 1).is_some_and(char::is_ascii_digit);
+            let open = !next_digit
+                && prev.is_none_or(|p| {
+                    p.is_whitespace()
+                        || matches!(
+                            p,
+                            '(' | '[' | '{' | '"' | '\u{201C}' | '\u{2014}' | '\u{2013}' | '-'
+                        )
+                });
+            let ch = if open { '\u{2018}' } else { '\u{2019}' };
+            out.push(ch);
+            prev = Some(ch);
+            i += 1;
+            continue;
+        }
+        out.push(c);
+        prev = Some(c);
+        i += 1;
+    }
+    out
+}
+
 /// Letter-case transform for `text.change-case`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -308,6 +390,7 @@ pub(crate) fn run(engine: &mut Engine, command: Command) -> Result<Effect, Engin
         Command::TextEdit(edit) => edit_text(engine, edit),
         Command::TextChangeCase { ids, case } => change_case(engine, &ids, case),
         Command::TextReplaceAll(params) => replace_all(engine, params),
+        Command::TextSmartPunctuation(params) => smart_punctuation(engine, params),
         Command::TextToOutlines { ids } => to_outlines(engine, &ids),
         Command::TextUngroup { id, to } => ungroup(engine, id, to),
         Command::TextFonts { query } => Ok(Effect::Fonts {
@@ -1183,6 +1266,48 @@ fn replace_all(engine: &mut Engine, params: TextReplaceAll) -> Result<Effect, En
             continue;
         }
         spec.text = replaced;
+        let spec = prepare(engine, spec, NAME)?;
+        let path = layout(&spec, NAME)?;
+        updated.push((id, spec, path));
+    }
+    let mut edited = Vec::with_capacity(updated.len());
+    for (id, spec, path) in updated {
+        if let Some(shape) = engine.doc.get_shape_mut(id) {
+            shape.path = path;
+            shape.text = Some(Box::new(spec));
+            edited.push(id);
+        }
+    }
+    Ok(Effect::ShapesEdited { ids: edited })
+}
+
+fn smart_punctuation(
+    engine: &mut Engine,
+    params: TextSmartPunctuation,
+) -> Result<Effect, EngineError> {
+    const NAME: &str = "text.smart-punctuation";
+    if !params.quotes && !params.dashes && !params.ellipsis {
+        return Err(invalid(NAME, "select at least one punctuation option"));
+    }
+    let target_ids: Vec<u64> = if params.ids.is_empty() {
+        engine
+            .doc
+            .shapes()
+            .filter(|shape| shape.text.is_some() && !engine.doc.shape_locked(shape.id))
+            .map(|shape| shape.id)
+            .collect()
+    } else {
+        crate::unique_ids(&params.ids, NAME)?
+    };
+    let mut updated = Vec::new();
+    for id in target_ids {
+        let mut spec = current_spec(engine, id, NAME)?;
+        let converted =
+            apply_smart_punctuation(&spec.text, params.quotes, params.dashes, params.ellipsis);
+        if converted == spec.text {
+            continue;
+        }
+        spec.text = converted;
         let spec = prepare(engine, spec, NAME)?;
         let path = layout(&spec, NAME)?;
         updated.push((id, spec, path));

@@ -675,6 +675,9 @@ pub enum Command {
     /// Find and replace text across live text objects in place.
     #[serde(rename = "text.replace-all")]
     TextReplaceAll(text::TextReplaceAll),
+    /// Convert straight quotes, double/triple hyphens and ellipses into typographic punctuation.
+    #[serde(rename = "text.smart-punctuation")]
+    TextSmartPunctuation(text::TextSmartPunctuation),
     /// Keep the outlines as plain cut paths; the text is no longer editable.
     #[serde(rename = "text.to-outlines")]
     TextToOutlines { ids: Vec<u64> },
@@ -1133,6 +1136,7 @@ impl Engine {
                 | Command::TextEdit(_)
                 | Command::TextChangeCase { .. }
                 | Command::TextReplaceAll(_)
+                | Command::TextSmartPunctuation(_)
                 | Command::TextToOutlines { .. }
                 | Command::TextUngroup { .. }
                 | Command::TextMonogram(_)
@@ -2312,6 +2316,7 @@ impl Engine {
             | Command::TextEdit(_)
             | Command::TextChangeCase { .. }
             | Command::TextReplaceAll(_)
+            | Command::TextSmartPunctuation(_)
             | Command::TextToOutlines { .. }
             | Command::TextUngroup { .. }
             | Command::TextFonts { .. }
@@ -4501,6 +4506,7 @@ fn edit_targets(command: &Command) -> Vec<u64> {
         | Command::TextChangeCase { ids, .. }
         | Command::TextToOutlines { ids } => ids.clone(),
         Command::TextReplaceAll(params) => params.ids.clone(),
+        Command::TextSmartPunctuation(params) => params.ids.clone(),
         Command::Production(c) => c.targets(),
         _ => Vec::new(),
     }

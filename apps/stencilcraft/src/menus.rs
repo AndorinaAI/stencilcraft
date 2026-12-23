@@ -1159,7 +1159,11 @@ fn type_menu(app: &StencilApp) -> Vec<MenuEntry<A>> {
                 ),
             ],
         ),
-        todo("Smart Punctuation…"),
+        when(
+            "Smart Punctuation…",
+            A::OpenSmartPunctuation,
+            app.engine.doc.shapes().any(|s| s.text.is_some()),
+        ),
         SEP,
         when("Create Outlines", A::TextToOutlines, text),
         when("Ungroup to Letters", A::TextUngroupLetters, text),

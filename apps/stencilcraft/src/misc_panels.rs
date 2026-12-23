@@ -32,6 +32,26 @@ pub fn history_title(label: &str) -> String {
     }
 }
 
+/// Parameters for Type › Smart Punctuation….
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SmartPunctuationDraft {
+    pub open: bool,
+    pub quotes: bool,
+    pub dashes: bool,
+    pub ellipsis: bool,
+}
+
+impl Default for SmartPunctuationDraft {
+    fn default() -> Self {
+        Self {
+            open: false,
+            quotes: true,
+            dashes: true,
+            ellipsis: true,
+        }
+    }
+}
+
 /// Parameters for Object › Path › Split Into Grid….
 #[derive(Clone, Debug, PartialEq)]
 pub struct SplitGridDraft {
@@ -790,6 +810,83 @@ impl StencilApp {
         }
     }
 
+    /// Type › Smart Punctuation…: convert straight quotes, dashes and ellipses on live text.
+    pub fn smart_punctuation_dialog(&mut self, ui: &mut egui::Ui) {
+        use craft_ui::dialog::Dialog;
+        use craft_ui::sections::{DialogRole, FooterButton};
+        if !self.smart_punctuation.open {
+            return;
+        }
+        let mut quotes = self.smart_punctuation.quotes;
+        let mut dashes = self.smart_punctuation.dashes;
+        let mut ellipsis = self.smart_punctuation.ellipsis;
+        let can_apply = quotes || dashes || ellipsis;
+        let mut open = true;
+        let shown = Dialog::new(crate::i18n::t("Smart Punctuation"))
+            .id_salt("smart-punctuation-dialog")
+            .opened(Bind::bound(&mut open))
+            .buttons([
+                FooterButton::new(crate::i18n::t("Apply"), DialogRole::Accept).enabled(can_apply),
+                FooterButton::new(crate::i18n::t("Cancel"), DialogRole::Cancel),
+            ])
+            .show(ui, |ui, _| {
+                let _ = Checkbox::new(Bind::bound(&mut quotes))
+                    .label(crate::i18n::t("Smart quotes (“ ” ‘ ’)"))
+                    .show(ui);
+                let _ = Checkbox::new(Bind::bound(&mut dashes))
+                    .label(crate::i18n::t("En and em dashes (– —)"))
+                    .show(ui);
+                let _ = Checkbox::new(Bind::bound(&mut ellipsis))
+                    .label(crate::i18n::t("Ellipses (…)"))
+                    .show(ui);
+                let scope = if self.selected_text_ids().next().is_some() {
+                    "Applies to the selected live text objects."
+                } else {
+                    "Applies to all unlocked live text objects in the document."
+                };
+                hint(ui, &crate::i18n::t(scope));
+            });
+        self.smart_punctuation.quotes = quotes;
+        self.smart_punctuation.dashes = dashes;
+        self.smart_punctuation.ellipsis = ellipsis;
+        if shown.output.picked == Some(0) {
+            self.smart_punctuation.open = false;
+            self.apply_smart_punctuation();
+        } else if !open || shown.output.closed.is_some() || shown.output.picked == Some(1) {
+            self.smart_punctuation.open = false;
+        }
+    }
+
+    /// Execute `text.smart-punctuation` on selected live text (or all unlocked live text when none is selected).
+    pub fn apply_smart_punctuation(&mut self) {
+        let ids: Vec<u64> = self.selected_text_ids().collect();
+        match self
+            .engine
+            .run(stencilcraft_engine::Command::TextSmartPunctuation(
+                stencilcraft_engine::text::TextSmartPunctuation {
+                    ids,
+                    quotes: self.smart_punctuation.quotes,
+                    dashes: self.smart_punctuation.dashes,
+                    ellipsis: self.smart_punctuation.ellipsis,
+                },
+            )) {
+            Ok(stencilcraft_engine::Effect::ShapesEdited { ids }) => {
+                self.status = if ids.is_empty() {
+                    crate::i18n::t("No straight punctuation found.")
+                } else {
+                    crate::i18n::fill(
+                        "Updated punctuation in {count} text object(s).",
+                        &[("count", &ids.len().to_string())],
+                    )
+                };
+            }
+            Ok(_) => {}
+            Err(err) => {
+                self.status = err.to_string();
+            }
+        }
+    }
+
     /// Select › Update Selection: replace the active saved selection's shapes with the current selection.
     pub fn update_active_saved_selection(&mut self) {
         if self.selected_shapes.is_empty() {
@@ -1071,6 +1168,53 @@ mod tests {
         // 1 trim-marks shape + 4 grid cells = 5 shapes, with the 4 grid cells selected.
         assert_eq!(h.state().engine.doc.shapes().count(), 5);
         assert_eq!(h.state().selected_shapes.len(), 4);
+    }
+
+    #[test]
+    fn smart_punctuation_dialog_applies_typographic_punctuation() {
+        use crate::ui_e2e::settle;
+        use egui_kittest::Harness;
+        use egui_kittest::kittest::Queryable as _;
+        use stencilcraft_engine::text::{SINGLE_LINE_FAMILY, TextAdd};
+        use stencilcraft_geom::Point;
+
+        let mut app = StencilApp::new(None);
+        let mut spec =
+            app.new_text_spec(r#""Hello" -- world..."#.to_string(), Point::new(10.0, 10.0));
+        spec.font.family = SINGLE_LINE_FAMILY.to_string();
+        spec.font.file = None;
+        app.run_command(Command::TextAdd(TextAdd { spec, style: None }));
+        let id = app.engine.doc.shapes().next().expect("text").id;
+        app.set_selection(vec![id]);
+
+        app.handle_menu_action(TopMenuAction::OpenSmartPunctuation);
+        assert!(app.smart_punctuation.open);
+        assert!(app.modal_open());
+
+        let mut h = Harness::builder()
+            .with_step_dt(0.05)
+            .with_max_steps(crate::ui_e2e::MAX_SETTLE_STEPS)
+            .with_context_setup(|ctx| {
+                crate::framework::install_headless(ctx).expect("install runtime");
+            })
+            .build_ui_state(
+                |ui, app: &mut StencilApp| app.smart_punctuation_dialog(ui),
+                app,
+            );
+        settle(&mut h);
+        let dialog = h.get_by_role_and_label(egui::accesskit::Role::Dialog, "Smart Punctuation");
+        assert!(dialog.rect().width() > 0.0);
+        let apply = dialog
+            .get_all_by_label("Apply")
+            .last()
+            .expect("Apply button");
+        apply.click();
+        settle(&mut h);
+        assert!(!h.state().smart_punctuation.open);
+        assert_eq!(
+            h.state().text_spec_of(id).expect("text").text,
+            "\u{201C}Hello\u{201D} \u{2013} world\u{2026}"
+        );
     }
 
     #[test]
