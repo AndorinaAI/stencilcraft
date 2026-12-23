@@ -21,6 +21,46 @@ use stencilcraft_engine::{
 use crate::panels::{EditAction as E, ScreenSide};
 use crate::{StencilApp, TopMenuAction as A, WorkspacePanel as P};
 
+/// Every real menu item with a keyboard shortcut, formatted for `platform`, in menu order.
+pub fn collect_shortcuts(
+    app: &StencilApp,
+    platform: craft_keymap::Platform,
+) -> Vec<(String, String)> {
+    fn walk_entries(
+        prefix: &str,
+        entries: &[MenuEntry<A>],
+        platform: craft_keymap::Platform,
+        out: &mut Vec<(String, String)>,
+    ) {
+        for entry in entries {
+            let MenuEntry::Item(item) = entry else {
+                continue;
+            };
+            let name = item.shown_label();
+            let path = if prefix.is_empty() {
+                name
+            } else {
+                format!("{prefix} › {name}")
+            };
+            if let Some(children) = item.children() {
+                walk_entries(&path, children, platform, out);
+            } else if item.command != Some(A::NotYet)
+                && let Some(chord) = item.shortcut
+            {
+                out.push((path, chord.display(platform)));
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for top in build(app) {
+        let title = top.shown_label();
+        if let Some(children) = top.children() {
+            walk_entries(&title, children, platform, &mut out);
+        }
+    }
+    out
+}
+
 /// The tooltip of an item whose command does not exist yet.
 pub const NOT_YET: &str = "Not yet implemented";
 
@@ -304,7 +344,7 @@ fn file(app: &StencilApp) -> Vec<MenuEntry<A>> {
             .shortcut(Chord::new(Mods::CMD, Key::O))
             .into(),
         sub("Open Recent Files", recent),
-        todo("Show in Folder"),
+        when("Show in Folder", A::ShowInFolder, app.open_path.is_some()),
         SEP,
         item("Close", A::CloseDoc)
             .shortcut(Chord::new(Mods::CMD, Key::W))
@@ -470,7 +510,7 @@ fn edit_menu(app: &StencilApp) -> Vec<MenuEntry<A>> {
                 todo("Auto Spell Check"),
             ],
         ),
-        todo("Edit Custom Dictionary…"),
+        item("Edit Custom Dictionary…", A::EditCustomDictionary).into(),
         SEP,
         item("Duplicate", A::Duplicate)
             .shortcut(Chord::new(Mods::CMD, Key::D))
@@ -486,7 +526,7 @@ fn edit_menu(app: &StencilApp) -> Vec<MenuEntry<A>> {
         item("Select by Color…", A::ShowPanel(P::SelectByColor)).into(),
         SEP,
         item("History…", A::ShowPanel(P::History)).into(),
-        todo("Keyboard Shortcuts…"),
+        item("Keyboard Shortcuts…", A::KeyboardShortcuts).into(),
         item("Preferences…", A::ShowPanel(P::Preferences))
             .shortcut(Chord::new(Mods::CMD, Key::K))
             .into(),

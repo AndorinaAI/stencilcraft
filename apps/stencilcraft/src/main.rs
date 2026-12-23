@@ -1251,8 +1251,14 @@ pub enum TopMenuAction {
     HelpCheatsheet,
     HelpFileCompatibility,
     HelpAbout,
+    /// File › Show in Folder: reveal the active document in the OS file manager.
+    ShowInFolder,
     /// File › File Info…: read-only document metadata and counts.
     FileInfo,
+    /// Edit › Edit Custom Dictionary…: view and edit learned spelling words.
+    EditCustomDictionary,
+    /// Edit › Keyboard Shortcuts…: searchable reference of active menu shortcuts.
+    KeyboardShortcuts,
     /// Select › Update Selection: replace the active saved selection with the current shapes.
     UpdateSelection,
     /// View › Screen Mode › Normal / Full Screen.
@@ -2055,6 +2061,15 @@ pub struct StencilApp {
     pub about_open: bool,
     /// Whether File › File Info… is open.
     pub file_info_open: bool,
+    /// Whether Edit › Edit Custom Dictionary… is open.
+    pub custom_dictionary_open: bool,
+    pub custom_dictionary_draft: String,
+    /// Whether Edit › Keyboard Shortcuts… is open.
+    pub keyboard_shortcuts_open: bool,
+    pub keyboard_shortcuts_filter: String,
+    /// Background worker result for File › Show in Folder.
+    #[cfg(not(target_arch = "wasm32"))]
+    pending_reveal: Option<std::sync::mpsc::Receiver<Result<(), String>>>,
     /// Whether View › Screen Mode is currently full screen.
     pub fullscreen: bool,
     /// Pending full-screen change to apply on the next frame.
@@ -2590,6 +2605,12 @@ impl StencilApp {
             print_requested: false,
             about_open: false,
             file_info_open: false,
+            custom_dictionary_open: false,
+            custom_dictionary_draft: String::new(),
+            keyboard_shortcuts_open: false,
+            keyboard_shortcuts_filter: String::new(),
+            #[cfg(not(target_arch = "wasm32"))]
+            pending_reveal: None,
             fullscreen: false,
             pending_fullscreen: None,
             design_file_reference: None,
@@ -3221,6 +3242,26 @@ impl StencilApp {
 
     /// Open the file at `path`: its tab when it is open already, else the live tab when it is
     /// blank, else a new tab.
+    /// File › Show in Folder: reveal the active saved document in the OS file manager.
+    pub fn show_in_folder(&mut self) {
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.web_unavailable();
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let Some(path) = self.open_path.as_deref().map(std::path::PathBuf::from) else {
+                self.status = i18n::t("Save the document before showing it in a folder.");
+                return;
+            };
+            let (tx, rx) = std::sync::mpsc::channel();
+            self.pending_reveal = Some(rx);
+            std::thread::spawn(move || {
+                let _ = tx.send(craft_platform::open::reveal(&path));
+            });
+        }
+    }
+
     pub fn open_document(&mut self, path: &str) {
         if let Some(id) = self.tab_with_path(path) {
             self.switch_tab(id);
@@ -4506,6 +4547,8 @@ impl StencilApp {
             || self.spelling.is_some()
             || self.about_open
             || self.file_info_open
+            || self.custom_dictionary_open
+            || self.keyboard_shortcuts_open
             || self.design_file_reference.is_some()
             || self.confirm_restore_defaults
             || self.import_error.is_some()
@@ -5979,7 +6022,10 @@ impl StencilApp {
                 self.save_prefs();
             }
             TopMenuAction::ResetWorkspace => self.reset_workspace(),
+            TopMenuAction::ShowInFolder => self.show_in_folder(),
             TopMenuAction::FileInfo => self.file_info_open = true,
+            TopMenuAction::EditCustomDictionary => self.custom_dictionary_open = true,
+            TopMenuAction::KeyboardShortcuts => self.keyboard_shortcuts_open = true,
             TopMenuAction::UpdateSelection => self.update_active_saved_selection(),
             TopMenuAction::SetScreenMode(on) => {
                 self.fullscreen = on;
@@ -9660,6 +9706,22 @@ impl eframe::App for StencilApp {
             }
         }
         #[cfg(not(target_arch = "wasm32"))]
+        if let Some(rx) = &self.pending_reveal {
+            match rx.try_recv() {
+                Ok(Ok(())) => {
+                    self.pending_reveal = None;
+                }
+                Ok(Err(err)) => {
+                    self.pending_reveal = None;
+                    self.status = err;
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.pending_reveal = None;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            }
+        }
+        #[cfg(not(target_arch = "wasm32"))]
         self.autosave_tick();
         #[cfg(target_arch = "wasm32")]
         self.web_finish_pick();
@@ -9693,9 +9755,11 @@ impl eframe::App for StencilApp {
         self.revert_question(ui);
         self.new_document_dialog(ui);
         self.spelling_dialog(ui);
+        self.custom_dictionary_dialog(ui);
         self.find_replace_dialog(ui);
         contributors::about(ui, &mut self.about_open);
         self.file_info_dialog(ui);
+        self.keyboard_shortcuts_dialog(ui);
         self.design_file_compatibility_dialog(ui);
         self.restore_defaults_dialog(ui);
         self.import_error_dialog(ui);

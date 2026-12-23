@@ -586,6 +586,66 @@ impl StencilApp {
         }
     }
 
+    /// Edit › Keyboard Shortcuts…: searchable reference of all active menu shortcuts.
+    pub fn keyboard_shortcuts_dialog(&mut self, ui: &mut egui::Ui) {
+        use craft_ui::contract::Scroll;
+        use craft_ui::dialog::Dialog;
+        use craft_ui::layout_components::Stack;
+        use craft_ui::sections::{DialogRole, FooterButton};
+        if !self.keyboard_shortcuts_open {
+            return;
+        }
+        let platform = craft_keymap::egui::platform(ui.ctx());
+        let shortcuts = crate::menus::collect_shortcuts(self, platform);
+        let mut filter = self.keyboard_shortcuts_filter.clone();
+        let needle = filter.trim().to_lowercase();
+        let filtered: Vec<(String, String)> = shortcuts
+            .into_iter()
+            .filter(|(action, key)| {
+                needle.is_empty()
+                    || action.to_lowercase().contains(&needle)
+                    || key.to_lowercase().contains(&needle)
+            })
+            .collect();
+        let mut open = true;
+        let shown = Dialog::new(crate::i18n::t("Keyboard Shortcuts"))
+            .id_salt("keyboard-shortcuts-dialog")
+            .opened(Bind::bound(&mut open))
+            .buttons([FooterButton::new(
+                crate::i18n::t("Close"),
+                DialogRole::Cancel,
+            )])
+            .show(ui, |ui, _| {
+                let _ =
+                    TextField::new(crate::i18n::t("Filter shortcuts"), Bind::bound(&mut filter))
+                        .id_salt("keyboard-shortcuts-filter")
+                        .show(ui);
+                if filter.chars().count() > 80 {
+                    filter = filter.chars().take(80).collect();
+                }
+                let env = craft_ui::runtime::env::Env::of(ui);
+                let height = craft_ui::style::StyleCx::of_env(ui.ctx(), &env).button_height();
+                Stack::new()
+                    .scroll(Scroll::vertical())
+                    .room_height(height * 12.0)
+                    .show(ui, |ui, _| {
+                        if filtered.is_empty() {
+                            hint(ui, &crate::i18n::t("No matching shortcuts."));
+                        }
+                        for (action, key) in &filtered {
+                            Row::new().show(ui, |ui, _| {
+                                let _ = Text::new(action.clone()).show(ui);
+                                let _ = Text::new(key.clone()).role(TypeRole::Label).show(ui);
+                            });
+                        }
+                    });
+            });
+        self.keyboard_shortcuts_filter = filter;
+        if !open || shown.output.closed.is_some() || shown.output.picked.is_some() {
+            self.keyboard_shortcuts_open = false;
+        }
+    }
+
     /// Select › Update Selection: replace the active saved selection's shapes with the current selection.
     pub fn update_active_saved_selection(&mut self) {
         if self.selected_shapes.is_empty() {
@@ -783,6 +843,44 @@ mod tests {
         close.click();
         settle(&mut h);
         assert!(!h.state().file_info_open);
+    }
+
+    #[test]
+    fn keyboard_shortcuts_dialog_lists_live_menu_chords_and_closes() {
+        use crate::ui_e2e::settle;
+        use egui_kittest::Harness;
+        use egui_kittest::kittest::Queryable as _;
+
+        let mut app = StencilApp::new(None);
+        let shortcuts = crate::menus::collect_shortcuts(&app, craft_keymap::Platform::Mac);
+        assert!(
+            shortcuts.iter().any(|(path, _)| path.ends_with("Undo")),
+            "live menu shortcuts include Undo"
+        );
+        app.handle_menu_action(TopMenuAction::KeyboardShortcuts);
+        assert!(app.keyboard_shortcuts_open);
+        assert!(app.modal_open());
+
+        let mut h = Harness::builder()
+            .with_step_dt(0.05)
+            .with_max_steps(crate::ui_e2e::MAX_SETTLE_STEPS)
+            .with_context_setup(|ctx| {
+                crate::framework::install_headless(ctx).expect("install runtime");
+            })
+            .build_ui_state(
+                |ui, app: &mut StencilApp| app.keyboard_shortcuts_dialog(ui),
+                app,
+            );
+        settle(&mut h);
+        let dialog = h.get_by_role_and_label(egui::accesskit::Role::Dialog, "Keyboard Shortcuts");
+        assert!(dialog.rect().width() > 0.0);
+        let close = dialog
+            .get_all_by_label("Close")
+            .last()
+            .expect("Close button");
+        close.click();
+        settle(&mut h);
+        assert!(!h.state().keyboard_shortcuts_open);
     }
 
     #[test]
