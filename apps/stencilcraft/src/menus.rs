@@ -1029,18 +1029,35 @@ fn type_menu(app: &StencilApp) -> Vec<MenuEntry<A>> {
             .text_session
             .as_ref()
             .is_some_and(|session| session.id.is_some());
+    let ((is_bold, is_italic), (can_bold, can_italic)) = app.text_bold_italic_menu_state();
+    let recent_fonts = if app.prefs.recent_fonts.is_empty() {
+        vec![when("No Recent Fonts", A::NotYet, false)]
+    } else {
+        app.prefs
+            .recent_fonts
+            .iter()
+            .enumerate()
+            .map(|(i, family)| item(family, A::UseRecentFont(i)).literal().into())
+            .collect()
+    };
     vec![
         sub(
             "Font",
             vec![item("System Fonts…", A::ShowPanel(P::TextStyle)).into()],
         ),
-        todo("Recent Fonts"),
+        sub("Recent Fonts", recent_fonts),
         sub(
             "Size",
             vec![item("Custom…", A::ShowPanel(P::TextStyle)).into()],
         ),
-        todo("Bold"),
-        todo("Italic"),
+        item("Bold", A::ToggleTextBold)
+            .enabled(can_bold)
+            .check(is_bold)
+            .into(),
+        item("Italic", A::ToggleTextItalic)
+            .enabled(can_italic)
+            .check(is_italic)
+            .into(),
         SEP,
         item("Glyphs", A::ShowPanel(P::Glyphs)).into(),
         sub(
@@ -1876,6 +1893,8 @@ mod tests {
             "Clear Guides",
             "Paste in Back",
             "Create Outlines",
+            "Bold",
+            "Italic",
             "UPPERCASE",
             "lowercase",
             "Title Case",

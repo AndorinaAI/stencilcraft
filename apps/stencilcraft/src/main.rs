@@ -1136,6 +1136,9 @@ pub enum TopMenuAction {
     SetStyle(CutStyle),
     PlaceText,
     EditText,
+    ToggleTextBold,
+    ToggleTextItalic,
+    UseRecentFont(usize),
     InsertGlyph(char),
     /// Type › Change Case: convert letter case of selected live text shapes.
     TextChangeCase(stencilcraft_engine::text::TextCase),
@@ -5660,6 +5663,9 @@ impl StencilApp {
             }
             TopMenuAction::EditText => self.edit_selected_text(),
             TopMenuAction::InsertGlyph(glyph) => self.insert_glyph(&glyph.to_string()),
+            TopMenuAction::ToggleTextBold => self.toggle_text_face(true),
+            TopMenuAction::ToggleTextItalic => self.toggle_text_face(false),
+            TopMenuAction::UseRecentFont(index) => self.use_recent_font(index),
             TopMenuAction::TextChangeCase(case) => {
                 let ids: Vec<u64> = self.selected_text_ids().collect();
                 if !ids.is_empty() {
