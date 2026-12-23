@@ -313,8 +313,8 @@ produces a response with `id: null`. No request may abort the session on a bad p
 | `export.svg` | `{path, artwork?}` | `{path}`. Set `artwork: true` for a page-sized artwork SVG with visual stroke widths and unassigned paths; hidden shapes, hidden contours and guide-only shapes are left out. The default exports production geometry. |
 | `export.dxf` | `{path}` | `{path}` |
 | `export.gcode` | `{path, feed?, power?, engrave_power?, passes?, ramp?, mode?}` | `{path, warnings: [..]}` |
-| `tile.run` | `{path, sheet_w, sheet_h, overlap, marks?}` | `{tiles: n, warnings: [..]}` (a warning when shapes extend past the page, which tiling does not cover) |
-| `tile.preview` | `{path, sheet_w, sheet_h, overlap, columns?, scale?, marks?}` | `{path, tiles: n, warnings: [..]}` |
+| `tile.run` | `{path, sheet_w, sheet_h, overlap, marks?, bounds?}` | `{tiles: n, warnings: [..]}` (`bounds`: `"page"` default or `"artwork"` to tile visible output geometry past the page edge) |
+| `tile.preview` | `{path, sheet_w, sheet_h, overlap, columns?, scale?, marks?, bounds?}` | `{path, tiles: n, warnings: [..]}` |
 | `machines.list` | `{}` | array of machines: `{id, name, vendor, protocol, stock_surface, preparation_mat_group, make_export, make_connections, support, usb, firmware, cut_width_mm, cut_length_mm, media_width_mm, mats, tool_holders, tools, max_force_gf, force{min,max,unit}, speed{min,max,unit}, roll_feed, bluetooth, regmarks, quad_regmarks, overcut, multi_pass, notes}` (`null` = undocumented or unset) |
 | `machine.capabilities` | `{model}` | that machine's full capabilities row |
 | `machine.dry_run` | `{model, media?, force?, speed?, tool?, holder?, depth?, passes?, overcut?, mat?, media_size?: [w, l], pen?, track_enhancing?, bbox?, regmarks?: {width, length, x, y, search?, quad?}, order?: "none"\|"speed"\|"roller", interior_first?, closed_overcut?, mirror?, weld?, layers?: [{layer, skip?, holder?, passes?, force?, speed?}], path?}` | `{model, protocol, commands, bytes, bbox_mm, registration_wait, order, interior_first, closed_overcut_mm, mirror, weld, operations: [{layer, holder, passes, force, speed, paths}], truncated, transcript: [..], path}` |

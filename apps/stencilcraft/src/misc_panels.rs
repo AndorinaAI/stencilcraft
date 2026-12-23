@@ -32,6 +32,30 @@ pub fn history_title(label: &str) -> String {
     }
 }
 
+/// Parameters for File › Export › Tiled SVG Sheets….
+#[derive(Clone, Debug, PartialEq)]
+pub struct TiledExportDraft {
+    pub open: bool,
+    pub sheet_w_mm: f64,
+    pub sheet_h_mm: f64,
+    pub overlap_mm: f64,
+    pub marks: bool,
+    pub scope: stencilcraft_tiling::TileScope,
+}
+
+impl Default for TiledExportDraft {
+    fn default() -> Self {
+        Self {
+            open: false,
+            sheet_w_mm: 300.0,
+            sheet_h_mm: 300.0,
+            overlap_mm: 10.0,
+            marks: true,
+            scope: stencilcraft_tiling::TileScope::Page,
+        }
+    }
+}
+
 /// Parameters for Type › Smart Punctuation….
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SmartPunctuationDraft {
@@ -887,6 +911,211 @@ impl StencilApp {
         }
     }
 
+    /// File › Export › Tiled SVG Sheets…: configure sheet size, overlap, marks and tile area.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn tiled_export_dialog(&mut self, ui: &mut egui::Ui) {
+        use craft_ui::dialog::Dialog;
+        use craft_ui::sections::{DialogRole, FooterButton};
+        use stencilcraft_tiling::TileScope;
+        if !self.tiled_export.open {
+            return;
+        }
+        let numbers = self.locale_numbers.clone();
+        let unit = self.prefs.length_unit;
+        let mut sheet_w_display = unit.from_mm(self.tiled_export.sheet_w_mm);
+        let mut sheet_h_display = unit.from_mm(self.tiled_export.sheet_h_mm);
+        let mut overlap_display = unit.from_mm(self.tiled_export.overlap_mm);
+        let mut marks = self.tiled_export.marks;
+        let mut scope = self.tiled_export.scope;
+        let max_sheet = unit.from_mm(5000.0);
+        let min_sheet = unit.from_mm(20.0);
+        let max_overlap = unit.from_mm(
+            (self
+                .tiled_export
+                .sheet_w_mm
+                .min(self.tiled_export.sheet_h_mm)
+                - 1.0)
+                .max(0.0),
+        );
+        let mut open = true;
+        let shown = Dialog::new(crate::i18n::t("Export Tiled SVG Sheets"))
+            .id_salt("export-tiled-svg-dialog")
+            .opened(Bind::bound(&mut open))
+            .buttons([
+                FooterButton::new(crate::i18n::t("Export…"), DialogRole::Accept)
+                    .enabled(self.engine.doc.shape_count() > 0),
+                FooterButton::new(crate::i18n::t("Cancel"), DialogRole::Cancel),
+            ])
+            .show(ui, |ui, _| {
+                Row::new().wrap(true).show(ui, |ui, _| {
+                    for (label, w, h) in [
+                        ("300 × 300 mm", 300.0, 300.0),
+                        ("A4", 210.0, 297.0),
+                        ("Letter", 215.9, 279.4),
+                        ("12 × 12 in", 304.8, 304.8),
+                    ] {
+                        if button(ui, label, true) {
+                            sheet_w_display = unit.from_mm(w);
+                            sheet_h_display = unit.from_mm(h);
+                        }
+                    }
+                });
+                crate::panels::number(
+                    ui,
+                    "tiled-sheet-width",
+                    &crate::i18n::t("Sheet Width"),
+                    &mut sheet_w_display,
+                    min_sheet..=max_sheet,
+                    unit.template(),
+                    &numbers,
+                );
+                crate::panels::number(
+                    ui,
+                    "tiled-sheet-height",
+                    &crate::i18n::t("Sheet Height"),
+                    &mut sheet_h_display,
+                    min_sheet..=max_sheet,
+                    unit.template(),
+                    &numbers,
+                );
+                crate::panels::number(
+                    ui,
+                    "tiled-sheet-overlap",
+                    &crate::i18n::t("Overlap"),
+                    &mut overlap_display,
+                    0.0..=max_overlap,
+                    unit.template(),
+                    &numbers,
+                );
+                let _ = Segmented::new(
+                    crate::i18n::t("Tile Area"),
+                    Bind::bound(&mut scope),
+                    &[
+                        Entry::new(TileScope::Page, crate::i18n::t("Page")),
+                        Entry::new(TileScope::Artwork, crate::i18n::t("Artwork")),
+                    ],
+                )
+                .id_salt("tiled-sheet-scope")
+                .show(ui);
+                let _ = Checkbox::new(Bind::bound(&mut marks))
+                    .label(crate::i18n::t("Include registration marks"))
+                    .show(ui);
+                if scope == TileScope::Page {
+                    let past = stencilcraft_tiling::shapes_past_board(&self.engine.doc);
+                    if past > 0 {
+                        hint(
+                            ui,
+                            &crate::i18n::fill(
+                                "{count} shape(s) extend past the page. Switch Tile Area to Artwork to include them.",
+                                &[("count", &past.to_string())],
+                            ),
+                        );
+                    }
+                }
+            });
+        let sheet_w_mm = unit.to_mm(sheet_w_display).clamp(20.0, 5000.0);
+        let sheet_h_mm = unit.to_mm(sheet_h_display).clamp(20.0, 5000.0);
+        let max_ov = (sheet_w_mm.min(sheet_h_mm) - 1.0).max(0.0);
+        self.tiled_export.sheet_w_mm = sheet_w_mm;
+        self.tiled_export.sheet_h_mm = sheet_h_mm;
+        self.tiled_export.overlap_mm = unit.to_mm(overlap_display).clamp(0.0, max_ov);
+        self.tiled_export.marks = marks;
+        self.tiled_export.scope = scope;
+        if shown.output.picked == Some(0) {
+            self.tiled_export.open = false;
+            if let Some(dir) = self.picker.folder() {
+                self.export_tiled_svg_to_dir(&dir);
+            }
+        } else if !open || shown.output.closed.is_some() || shown.output.picked == Some(1) {
+            self.tiled_export.open = false;
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn export_tiled_svg_to_dir(&mut self, dir: &std::path::Path) {
+        let options = stencilcraft_tiling::SheetOptions {
+            sheet_w: self.tiled_export.sheet_w_mm,
+            sheet_h: self.tiled_export.sheet_h_mm,
+            overlap_mm: self.tiled_export.overlap_mm,
+            marks: self.tiled_export.marks,
+            scope: self.tiled_export.scope,
+        };
+        let tiled = stencilcraft_kerf::apply_for_export(&self.engine.doc, &Default::default())
+            .map_err(|e| e.to_string())
+            .and_then(|working| {
+                let past = if options.scope == stencilcraft_tiling::TileScope::Page {
+                    stencilcraft_tiling::shapes_past_board(&working)
+                } else {
+                    0
+                };
+                stencilcraft_tiling::tile_document_with(&working, &options)
+                    .map(|sheets| (sheets, past))
+                    .map_err(|e| e.to_string())
+            });
+        match tiled {
+            Ok((sheets, past)) => {
+                let mut saved = 0usize;
+                let mut failed = 0usize;
+                let mut first_error: Option<String> = None;
+                for (i, sheet_doc) in sheets.iter().enumerate() {
+                    let out_file = dir.join(format!("sheet_{:02}.svg", i + 1));
+                    let write_res = stencilcraft_import::write_document(sheet_doc, "svg", 300.0)
+                        .map_err(|e| e.to_string())
+                        .and_then(|svg| {
+                            std::fs::write(&out_file, svg)
+                                .map_err(|e| format!("{}: {e}", out_file.display()))
+                        });
+                    match write_res {
+                        Ok(()) => saved += 1,
+                        Err(err) => {
+                            failed += 1;
+                            if first_error.is_none() {
+                                first_error = Some(err);
+                            }
+                        }
+                    }
+                }
+                let preview_path = dir.join("preview.svg");
+                let preview = stencilcraft_svg::export_tile_preview(
+                    &sheets,
+                    &stencilcraft_svg::TilePreviewOptions::default(),
+                )
+                .and_then(|svg| {
+                    std::fs::write(&preview_path, svg).map_err(|e| {
+                        stencilcraft_svg::SvgError::Write(format!(
+                            "{}: {e}",
+                            preview_path.display()
+                        ))
+                    })
+                });
+                self.status = match (failed, first_error, preview) {
+                    (0, _, Ok(())) => format!(
+                        "exported {saved} tiled sheets and preview.svg to {}",
+                        dir.display()
+                    ),
+                    (0, _, Err(e)) => format!(
+                        "exported {saved} tiled sheets to {} (preview failed: {e})",
+                        dir.display()
+                    ),
+                    (n, err, Ok(())) => format!(
+                        "exported {saved} tiled sheets ({n} failed: {}) and preview.svg to {}",
+                        err.as_deref().unwrap_or("write error"),
+                        dir.display()
+                    ),
+                    (n, err, Err(e)) => format!(
+                        "exported {saved} tiled sheets ({n} failed: {}) to {} (preview failed: {e})",
+                        err.as_deref().unwrap_or("write error"),
+                        dir.display()
+                    ),
+                };
+                if let Some(warning) = crate::tiling_past_page_warning(past) {
+                    self.status = format!("{}. {warning}", self.status);
+                }
+            }
+            Err(e) => self.status = format!("tiling error: {e}"),
+        }
+    }
+
     /// Select › Update Selection: replace the active saved selection's shapes with the current selection.
     pub fn update_active_saved_selection(&mut self) {
         if self.selected_shapes.is_empty() {
@@ -1215,6 +1444,59 @@ mod tests {
             h.state().text_spec_of(id).expect("text").text,
             "\u{201C}Hello\u{201D} \u{2013} world\u{2026}"
         );
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn tiled_export_dialog_and_artwork_scope_write_sheets() {
+        use crate::ui_e2e::settle;
+        use egui_kittest::Harness;
+        use egui_kittest::kittest::Queryable as _;
+
+        let mut app = StencilApp::new(None);
+        app.run_command(Command::ShapeAddRect {
+            x: -20.0,
+            y: 10.0,
+            width: 400.0,
+            height: 80.0,
+        });
+        app.handle_menu_action(TopMenuAction::ExportTiledSvg);
+        assert!(app.tiled_export.open);
+        assert!(app.modal_open());
+
+        let mut h = Harness::builder()
+            .with_step_dt(0.05)
+            .with_max_steps(crate::ui_e2e::MAX_SETTLE_STEPS)
+            .with_context_setup(|ctx| {
+                crate::framework::install_headless(ctx).expect("install runtime");
+            })
+            .build_ui_state(|ui, app: &mut StencilApp| app.tiled_export_dialog(ui), app);
+        settle(&mut h);
+        let dialog =
+            h.get_by_role_and_label(egui::accesskit::Role::Dialog, "Export Tiled SVG Sheets");
+        assert!(dialog.rect().width() > 0.0);
+        let cancel = dialog
+            .get_all_by_label("Cancel")
+            .last()
+            .expect("Cancel button");
+        cancel.click();
+        settle(&mut h);
+        assert!(!h.state().tiled_export.open);
+
+        let dir = std::env::temp_dir().join(format!("sc-tiled-dialog-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let app = h.state_mut();
+        app.tiled_export.sheet_w_mm = 210.0;
+        app.tiled_export.sheet_h_mm = 297.0;
+        app.tiled_export.overlap_mm = 10.0;
+        app.tiled_export.scope = stencilcraft_tiling::TileScope::Artwork;
+        app.export_tiled_svg_to_dir(&dir);
+        assert!(dir.join("sheet_01.svg").exists());
+        assert!(dir.join("sheet_02.svg").exists());
+        assert!(dir.join("preview.svg").exists());
+        assert!(!app.status.contains("extend past"), "{}", app.status);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

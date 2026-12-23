@@ -342,6 +342,11 @@ impl Session {
                     .get("marks")
                     .and_then(serde_json::Value::as_bool)
                     .unwrap_or(false);
+                let scope = match params.get("bounds").and_then(serde_json::Value::as_str) {
+                    Some(raw) => stencilcraft_tiling::TileScope::parse(raw)
+                        .map_err(|e| ProtocolError::Bad(e.to_string()))?,
+                    None => stencilcraft_tiling::TileScope::Page,
+                };
                 let working =
                     stencilcraft_kerf::apply_for_export(&self.engine.doc, &Default::default())
                         .map_err(|e| ProtocolError::Bad(e.to_string()))?;
@@ -352,6 +357,7 @@ impl Session {
                         sheet_h,
                         overlap_mm: overlap,
                         marks,
+                        scope,
                     },
                 )
                 .map_err(|e| ProtocolError::Bad(e.to_string()))?;
@@ -363,9 +369,13 @@ impl Session {
                     std::fs::write(&tile_path, text)
                         .map_err(|e| ProtocolError::Bad(format!("{tile_path}: {e}")))?;
                 }
-                let warnings: Vec<String> = stencilcraft_tiling::past_board_warning(&working)
-                    .into_iter()
-                    .collect();
+                let warnings: Vec<String> = if scope == stencilcraft_tiling::TileScope::Page {
+                    stencilcraft_tiling::past_board_warning(&working)
+                        .into_iter()
+                        .collect()
+                } else {
+                    Vec::new()
+                };
                 Ok(serde_json::json!({ "tiles": count, "warnings": warnings }))
             }
             "tile.preview" => {
@@ -380,6 +390,11 @@ impl Session {
                     .get("marks")
                     .and_then(serde_json::Value::as_bool)
                     .unwrap_or(true);
+                let scope = match params.get("bounds").and_then(serde_json::Value::as_str) {
+                    Some(raw) => stencilcraft_tiling::TileScope::parse(raw)
+                        .map_err(|e| ProtocolError::Bad(e.to_string()))?,
+                    None => stencilcraft_tiling::TileScope::Page,
+                };
                 let columns = params
                     .get("columns")
                     .and_then(serde_json::Value::as_u64)
@@ -399,12 +414,17 @@ impl Session {
                         sheet_h,
                         overlap_mm: overlap,
                         marks,
+                        scope,
                     },
                 )
                 .map_err(|e| ProtocolError::Bad(e.to_string()))?;
-                let warnings: Vec<String> = stencilcraft_tiling::past_board_warning(&working)
-                    .into_iter()
-                    .collect();
+                let warnings: Vec<String> = if scope == stencilcraft_tiling::TileScope::Page {
+                    stencilcraft_tiling::past_board_warning(&working)
+                        .into_iter()
+                        .collect()
+                } else {
+                    Vec::new()
+                };
                 // A preview with no sheets fails; when shapes are off the page, that is why.
                 let text = stencilcraft_svg::export_tile_preview(
                     &pieces,
@@ -1621,14 +1641,14 @@ fn mcp_tools() -> Vec<serde_json::Value> {
         ),
         (
             "tile_run",
-            "Export tiled SVGs using a filename prefix and sheet dimensions in millimetres. Set marks to true to stamp registration marks on each sheet.",
-            json!({"path": path, "sheet_w": number, "sheet_h": number, "overlap": number, "marks": json!({"type": "boolean"})}),
+            "Export tiled SVGs using a filename prefix and sheet dimensions in millimetres. Set marks to true to stamp registration marks on each sheet, and bounds to \"artwork\" to tile visible artwork bounds instead of the page.",
+            json!({"path": path, "sheet_w": number, "sheet_h": number, "overlap": number, "marks": json!({"type": "boolean"}), "bounds": json!({"type": "string", "enum": ["page", "artwork"]})}),
             json!(["path", "sheet_w", "sheet_h"]),
         ),
         (
             "tile_preview",
             "Write one SVG page showing every sheet of the tiling, each in a framed cell, so the whole job can be inspected before cutting.",
-            json!({"path": path, "sheet_w": number, "sheet_h": number, "overlap": number, "columns": json!({"type": "integer"}), "scale": number, "marks": json!({"type": "boolean"})}),
+            json!({"path": path, "sheet_w": number, "sheet_h": number, "overlap": number, "columns": json!({"type": "integer"}), "scale": number, "marks": json!({"type": "boolean"}), "bounds": json!({"type": "string", "enum": ["page", "artwork"]})}),
             json!(["path", "sheet_w", "sheet_h"]),
         ),
         (
