@@ -102,6 +102,9 @@ Completed items should be marked here only when behavior is usable end-to-end.
 
 ## Progress log
 
+- 2026-12-25 — Pathfinder keeps holes (#376): a shape subtracted from inside another gives one ring,
+  not two solid shapes, for Minus Front, Exclude, Divide, Trim and `shape.boolean`. Measured by a
+  unit test and a CLI run of each mode.
 - 2026-12-22 — Tiled export no longer leaves geometry out silently (#334): tiling covers
   the page, so shapes that extend past it are on no sheet, and the desktop status line,
   `run --tile-sheet`, `tile-preview`, `tile.run` and `tile.preview` now warn with the number

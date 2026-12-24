@@ -1088,6 +1088,9 @@ impl Engine {
             Command::DocumentNew { .. }
                 | Command::DocumentSetBoard { .. }
                 | Command::ShapeSetPath { .. }
+                // A result with holes is one shape here, but a compound path in the session.
+                | Command::ShapeBoolean { .. }
+                | Command::ShapePathfinder { .. }
                 | Command::ShapeImportArtwork { .. }
                 | Command::ShapesSetStyle { .. }
                 | Command::LayerSetVisible { .. }
@@ -3484,6 +3487,12 @@ impl Engine {
                     .then_some(shape.id)
             })
             .collect();
+        // The contours are new ones, so the numbers of hidden contours mean nothing any more.
+        for id in &result_ids {
+            if let Some(shape) = self.doc.get_shape_mut(*id) {
+                shape.production.hidden_contours.clear();
+            }
+        }
         if let Some(kind) = backmost_kind {
             for op in self.doc.operations.iter_mut() {
                 op.members.retain(|m| !result_ids.contains(m));
@@ -4562,10 +4571,11 @@ fn collect_vector_paths(
     layer_index: usize,
     out: &mut Vec<(NodeId, BezPath, usize, CutStyle, Option<String>)>,
 ) {
-    if let Some(path) = node.path_data() {
+    // A compound path is one shape, with its holes: the path its members make together.
+    if let Some(path) = node.stroke_path() {
         out.push((
             node.id,
-            path.to_bezpath(),
+            path,
             layer_index,
             style_from_node(node),
             node.name.clone(),
@@ -5460,6 +5470,84 @@ mod tests {
             reversed.doc.get_shape(3).unwrap().bounds(),
             Some(kurbo::Rect::new(20.0, 0.0, 30.0, 20.0))
         );
+    }
+
+    #[test]
+    fn pathfinder_keeps_the_hole_of_a_ring() {
+        use kurbo::Shape as _;
+        let commands = [
+            Command::ShapePathfinder {
+                ids: vec![1, 2],
+                operation: BooleanOperation::Difference,
+            },
+            Command::ShapePathfinder {
+                ids: vec![1, 2],
+                operation: BooleanOperation::Xor,
+            },
+            Command::ShapeBoolean {
+                a: 1,
+                b: 2,
+                operation: BooleanOperation::Difference,
+            },
+        ];
+        for command in commands {
+            let mut engine = Engine::default();
+            engine
+                .run(Command::ShapeAddPaths {
+                    shapes: vec![
+                        (rect_path(10.0, 10.0, 60.0, 60.0), CutStyle::Engrave),
+                        (rect_path(30.0, 30.0, 20.0, 20.0), CutStyle::Cut),
+                    ],
+                })
+                .unwrap();
+            // Hiding the only contour of an input says nothing about the result.
+            let hide = json!({"command": "shape.contour",
+                "params": {"id": 1, "contours": [0], "hidden": true}});
+            engine.run(serde_json::from_value(hide).unwrap()).unwrap();
+            let big = engine.doc.get_shape(1).unwrap();
+            assert_eq!(big.production.hidden_contours, [0]);
+            assert_eq!(
+                engine.run(command.clone()).unwrap(),
+                Effect::ShapesAdded { ids: vec![3] },
+                "{command:?}"
+            );
+            let ring = engine.doc.get_shape(3).unwrap().clone();
+            let filled = |x: f64, y: f64| ring.path.winding(kurbo::Point::new(x, y)) % 2 != 0;
+            assert!(filled(20.0, 20.0) && !filled(40.0, 40.0), "{command:?}");
+            assert_eq!(
+                super::document::style_of_shape(&engine.doc, 3),
+                CutStyle::Engrave
+            );
+            assert!(ring.production.hidden_contours.is_empty(), "{command:?}");
+            // Generators edit the ring in place, also right after the command.
+            engine
+                .run(Command::GenerateWavy(crate::generate::WavyArgs {
+                    ids: vec![3],
+                    amplitude_mm: 1.0,
+                    wavelength_mm: 5.0,
+                }))
+                .unwrap();
+            assert_ne!(engine.doc.get_shape(3).unwrap().path, ring.path);
+            assert!(engine.undo());
+            assert_eq!(engine.doc.get_shape(3), Some(&ring));
+            // The next edit keeps it one shape, and the next Pathfinder command sees the hole.
+            engine
+                .run(Command::ShapeAddRect {
+                    x: 35.0,
+                    y: 35.0,
+                    width: 10.0,
+                    height: 10.0,
+                })
+                .unwrap();
+            assert_eq!(engine.doc.shape_count(), 2);
+            engine
+                .run(Command::ShapePathfinder {
+                    ids: vec![3, 4],
+                    operation: BooleanOperation::Intersect,
+                })
+                .unwrap();
+            assert_eq!(engine.doc.shape_count(), 0, "{command:?}");
+        }
     }
 
     #[test]
