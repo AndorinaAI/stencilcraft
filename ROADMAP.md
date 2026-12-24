@@ -102,6 +102,10 @@ Completed items should be marked here only when behavior is usable end-to-end.
 
 ## Progress log
 
+- 2026-12-25 — Pieces keep the right way up on the mat (#365): the mat layout turned every
+  piece over, so Print Then Cut text printed upside down and `production.job` described it
+  that way. Pieces now only move and turn, plus Mirror. Measured by unit tests of the three
+  layouts, the print sheets and the job, and a CLI print of the issue's case.
 - 2026-12-22 — Tiled export no longer leaves geometry out silently (#334): tiling covers
   the page, so shapes that extend past it are on no sheet, and the desktop status line,
   `run --tile-sheet`, `tile-preview`, `tile.run` and `tile.preview` now warn with the number

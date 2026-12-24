@@ -825,3 +825,70 @@ fn replacing_shapes_keeps_operation_members_valid() {
     .unwrap();
     assert_operations_sound(&engine, "uncombine");
 }
+
+/// Artwork is printed and cut the way up it has on the page, flattened or not.
+#[test]
+fn artwork_is_printed_and_cut_the_right_way_up() {
+    use kurbo::Shape as _;
+
+    // An L with its arms along the top and the left edge, so the bottom right is empty.
+    let mut l = BezPath::new();
+    l.move_to((20.0, 20.0));
+    for point in [
+        (50.0, 20.0),
+        (50.0, 25.0),
+        (25.0, 25.0),
+        (25.0, 50.0),
+        (20.0, 50.0),
+    ] {
+        l.line_to(point);
+    }
+    l.close_path();
+    let upright = |path: &BezPath, what: &str| {
+        let b = path.bounding_box();
+        let near = |x: f64, y: f64| path.contains(kurbo::Point::new(x, y));
+        assert!(near(b.x1 - 1.0, b.y0 + 1.0), "{what}: arm at the top");
+        assert!(near(b.x0 + 1.0, b.y1 - 1.0), "{what}: arm at the left");
+        assert!(
+            !near(b.x1 - 1.0, b.y1 - 1.0),
+            "{what}: gap at the bottom right"
+        );
+    };
+
+    let mut engine = Engine::default();
+    add(&mut engine, l.clone());
+    let job = stencilcraft_layout::build_job(&engine.doc, &Default::default()).unwrap();
+    upright(&job.mats[0].ops[0].path, "cut");
+
+    for flatten in [false, true] {
+        let mut engine = Engine::default();
+        let label = add(&mut engine, rect_path(10.0, 10.0, 60.0, 60.0));
+        let letter = add(&mut engine, l.clone());
+        for (id, color) in [(label, "#ffffff"), (letter, "#000000")] {
+            run(
+                &mut engine,
+                serde_json::json!({"command": "shapes.set-production", "params": {"ids": [id], "operation": "print-then-cut", "fill_color": color}}),
+            )
+            .unwrap();
+        }
+        if flatten {
+            run(
+                &mut engine,
+                serde_json::json!({"command": "shapes.flatten", "params": {"ids": [label, letter]}}),
+            )
+            .unwrap();
+        }
+        let options = stencilcraft_layout::PrintOptions {
+            bleed: false,
+            ..Default::default()
+        };
+        let sheets = stencilcraft_layout::print_sheets(&engine.doc, &options).unwrap();
+        let printed: Vec<_> = sheets
+            .iter()
+            .flat_map(|sheet| &sheet.items)
+            .filter(|item| item.color == "#000000")
+            .collect();
+        assert_eq!(printed.len(), 1);
+        upright(&printed[0].path, &format!("print, flattened: {flatten}"));
+    }
+}
