@@ -252,6 +252,13 @@ mod tests {
         assert!(app.workspace_dirty);
 
         std::fs::remove_dir(&path).unwrap();
+
+        let before = std::sync::Arc::clone(&app.workspace);
+        let dock_ws = app.begin_dock_pass();
+        app.finish_dock_pass(&before, dock_ws, Vec::new(), false);
+        assert!(!path.exists());
+        assert!(app.workspace_dirty);
+
         app.save_workspace();
         assert!(!app.workspace_dirty);
 
@@ -290,6 +297,13 @@ mod tests {
         ));
     }
 
+    fn root_split_size(ws: &craft_behavior::dock::Workspace<WorkspacePanel>) -> Option<SplitSize> {
+        match &ws.layout().root {
+            Some(craft_behavior::dock::Node::Split { size, .. }) => Some(*size),
+            _ => None,
+        }
+    }
+
     #[test]
     fn dock_pass_reconciles_body_panel_changes_with_dock_edits() {
         let dir = TempDir::new("dock-reconcile");
@@ -297,6 +311,11 @@ mod tests {
 
         let mut app = crate::StencilApp::new(None);
         app.workspace_path = Some(path.clone());
+        assert!(!app.workspace.layout().contains(&WorkspacePanel::Trace));
+        assert_ne!(
+            root_split_size(&app.workspace),
+            Some(SplitSize::Ratio(0.65))
+        );
 
         let before = std::sync::Arc::clone(&app.workspace);
         let mut dock_ws = app.begin_dock_pass();
@@ -308,19 +327,24 @@ mod tests {
             )
             .unwrap();
 
-        app.show_panel(WorkspacePanel::Offset);
+        app.show_panel(WorkspacePanel::Trace);
         assert!(!path.exists());
         assert!(app.workspace_dirty);
 
         app.finish_dock_pass(&before, dock_ws, Vec::new(), false);
         assert!(!app.workspace_dirty);
-        assert!(app.workspace.layout().contains(&WorkspacePanel::Offset));
+        assert!(app.workspace.layout().contains(&WorkspacePanel::Trace));
+        assert_eq!(
+            root_split_size(&app.workspace),
+            Some(SplitSize::Ratio(0.65))
+        );
 
         let default = crate::default_workspace();
         match load(&path, &default, crate::panel_permissions) {
             LoadOutcome::Loaded(loaded) => {
                 assert_eq!(loaded, *app.workspace);
-                assert!(loaded.layout().contains(&WorkspacePanel::Offset));
+                assert!(loaded.layout().contains(&WorkspacePanel::Trace));
+                assert_eq!(root_split_size(&loaded), Some(SplitSize::Ratio(0.65)));
             }
             LoadOutcome::Missing => panic!("expected saved workspace"),
             LoadOutcome::Preserved(reason) => panic!("expected valid workspace: {reason}"),

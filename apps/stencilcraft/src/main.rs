@@ -2222,6 +2222,8 @@ pub struct StencilApp {
     pub workspace_file_preserved: bool,
     #[cfg(not(target_arch = "wasm32"))]
     pub workspace_dirty: bool,
+    #[cfg(not(target_arch = "wasm32"))]
+    workspace_flush_on_release: bool,
     in_dock_pass: bool,
     dock_pass_ops: Vec<DockPassWorkspaceOp>,
     /// Port requested with `--control`; the socket starts once eframe hands us the
@@ -2743,6 +2745,8 @@ impl StencilApp {
             workspace_file_preserved: false,
             #[cfg(not(target_arch = "wasm32"))]
             workspace_dirty: false,
+            #[cfg(not(target_arch = "wasm32"))]
+            workspace_flush_on_release: false,
             in_dock_pass: false,
             dock_pass_ops: Vec::new(),
             control_port: None,
@@ -3071,6 +3075,7 @@ impl StencilApp {
     pub fn save_workspace(&mut self) {
         #[cfg(not(target_arch = "wasm32"))]
         {
+            self.workspace_flush_on_release = false;
             if self.workspace_file_preserved {
                 self.workspace_dirty = false;
                 return;
@@ -3180,6 +3185,7 @@ impl StencilApp {
             #[cfg(not(target_arch = "wasm32"))]
             {
                 self.workspace_dirty = true;
+                self.workspace_flush_on_release = true;
             }
         } else {
             self.save_workspace();
@@ -3200,6 +3206,7 @@ impl StencilApp {
             #[cfg(not(target_arch = "wasm32"))]
             {
                 self.workspace_dirty = true;
+                self.workspace_flush_on_release = true;
             }
         } else {
             self.save_workspace();
@@ -3232,6 +3239,7 @@ impl StencilApp {
                 self.dock_pass_ops
                     .push(DockPassWorkspaceOp::ActivateInspector);
                 self.workspace_dirty = true;
+                self.workspace_flush_on_release = true;
             } else {
                 self.save_workspace();
             }
@@ -3289,6 +3297,7 @@ impl StencilApp {
             #[cfg(not(target_arch = "wasm32"))]
             {
                 self.workspace_dirty = true;
+                self.workspace_flush_on_release = true;
             }
         } else {
             self.save_workspace();
@@ -9725,8 +9734,10 @@ impl StencilApp {
         {
             if changed {
                 self.workspace_dirty = true;
+                self.workspace_flush_on_release = true;
             }
-            if self.workspace_dirty && !pointer_down {
+            if self.workspace_flush_on_release && !pointer_down {
+                self.workspace_flush_on_release = false;
                 self.save_workspace();
             }
         }
