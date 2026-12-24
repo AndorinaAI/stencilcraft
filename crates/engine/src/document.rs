@@ -1642,17 +1642,26 @@ fn group_create(
 /// `ids` from the back of the artwork to the front: layer by layer, each in its member order.
 /// Arrange changes that order, but not the order of `Document::shapes`.
 pub fn back_to_front(doc: &Document, ids: impl IntoIterator<Item = u64>) -> Vec<u64> {
-    let mut left: BTreeSet<u64> = ids.into_iter().collect();
-    // From the front, so a shape in several layers counts where it shows: in the topmost one.
+    // A shape in several layers counts where it shows: in the topmost visible one. Later
+    // entries win, so the hidden layers come first.
+    let mut place = std::collections::BTreeMap::new();
+    for visible in [false, true] {
+        for (at, layer) in doc.layers.iter().enumerate() {
+            if layer.visible == visible {
+                for (member, id) in layer.members.iter().enumerate() {
+                    place.insert(*id, (at, member));
+                }
+            }
+        }
+    }
+    let wanted: BTreeSet<u64> = ids.into_iter().collect();
     let mut order: Vec<u64> = doc
-        .layers
-        .iter()
-        .rev()
-        .flat_map(|layer| layer.members.iter().rev().copied())
-        .filter(|id| left.remove(id))
+        .shapes()
+        .map(|s| s.id)
+        .filter(|id| wanted.contains(id))
         .collect();
-    order.reverse();
-    order.extend(doc.shapes().map(|s| s.id).filter(|id| left.remove(id)));
+    // A shape in no layer goes to the front, in document order.
+    order.sort_by_key(|id| place.get(id).copied().unwrap_or((usize::MAX, 0)));
     order
 }
 
@@ -2824,6 +2833,24 @@ mod tests {
         let back = Document::load_json(&e.doc.save_json().unwrap()).unwrap();
         assert_eq!(back.groups.len(), 1);
         assert_eq!(back.groups[0].children, vec![GroupChild::Shape(3)]);
+    }
+
+    #[test]
+    fn back_to_front_counts_a_shape_where_it_shows() {
+        let mut e = three();
+        e.doc.layers = vec![
+            stencilcraft_doc::Layer::new("below"),
+            stencilcraft_doc::Layer::new("above"),
+        ];
+        e.doc.layers[0].members = vec![1, 2, 3];
+        e.doc.layers[1].members = vec![1];
+        assert_eq!(back_to_front(&e.doc, [1, 2, 3]), [2, 3, 1]);
+        // Hidden, the upper layer does not lift shape 1 any more.
+        e.doc.layers[1].visible = false;
+        assert_eq!(back_to_front(&e.doc, [1, 2, 3]), [1, 2, 3]);
+        // A shape that is only in hidden layers still has its place there.
+        e.doc.layers[0].members = vec![2, 3];
+        assert_eq!(back_to_front(&e.doc, [1, 2, 3]), [2, 3, 1]);
     }
 
     #[test]
