@@ -106,7 +106,7 @@ Completed items should be marked here only when behavior is usable end-to-end.
   deleted (#375). Before, every edit in the drawing engine added all shapes to a plain cut or
   engrave operation as well, so score lines were cut through. Pieces from Knife, Eraser, Release
   Compound, Detach Lines and text ungroup, and pasted copies, take the operations of their
-  original. Measured by unit tests and a CLI run.
+  original; a paste never adds to a locked operation. Measured by unit tests and a CLI run.
 - 2026-12-22 — Tiled export no longer leaves geometry out silently (#334): tiling covers
   the page, so shapes that extend past it are on no sheet, and the desktop status line,
   `run --tile-sheet`, `tile-preview`, `tile.run` and `tile.preview` now warn with the number
