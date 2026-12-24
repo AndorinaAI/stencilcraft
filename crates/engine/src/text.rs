@@ -1488,6 +1488,7 @@ fn ungroup(engine: &mut Engine, id: u64, to: UngroupTo) -> Result<Effect, Engine
         layer.members.splice(index..=index, member_ids);
     }
     engine.doc.next_shape_id = next_id;
+    crate::document::share_operations(&mut engine.doc, id, ids.get(1..).unwrap_or_default());
     Ok(Effect::ShapesAdded { ids })
 }
 

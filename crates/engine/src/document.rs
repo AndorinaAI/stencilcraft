@@ -563,6 +563,8 @@ pub struct Clip {
     shapes: Vec<(Option<usize>, stencilcraft_doc::Shape)>,
     /// Groups wholly inside the copied shapes.
     groups: Vec<Group>,
+    /// The operations of the copied shapes; `None` for artwork from another app.
+    operations: Option<Vec<Operation>>,
     images: Vec<stencilcraft_doc::RasterImage>,
 }
 
@@ -594,6 +596,7 @@ impl Clip {
             source_engine: None,
             shapes: doc.shapes.into_iter().map(|s| (None, s)).collect(),
             groups: doc.groups,
+            operations: (!doc.operations.is_empty()).then_some(doc.operations),
             images: doc.images,
         })
     }
@@ -695,6 +698,15 @@ pub(crate) fn op_add_members(doc: &mut Document, op_id: u64, ids: &[u64]) {
             if !op.members.contains(id) {
                 op.members.push(*id);
             }
+        }
+    }
+}
+
+/// Puts `pieces`, cut out of shape `source`, in every operation `source` is in, right after it.
+pub(crate) fn share_operations(doc: &mut Document, source: u64, pieces: &[u64]) {
+    for op in &mut doc.operations {
+        if let Some(at) = op.members.iter().position(|m| *m == source) {
+            op.members.splice(at + 1..at + 1, pieces.iter().copied());
         }
     }
 }
@@ -1867,6 +1879,14 @@ fn guide_release(engine: &mut Engine) -> Result<Effect, EngineError> {
             .map_err(|e| invalid(format!("guide.release: {e}")))?;
         ids.push(shape.id);
     }
+    if !ids.is_empty() {
+        let cut = ensure_operation(
+            &mut engine.doc,
+            OperationKind::Cut,
+            OperationSettings::default(),
+        );
+        op_add_members(&mut engine.doc, cut, &ids);
+    }
     engine.doc.guides.retain(|g| g.locked);
     Ok(Effect::ShapesAdded { ids })
 }
@@ -1972,10 +1992,17 @@ fn snapshot_objects(
         .filter(|img| seen_images.contains(&img.id))
         .cloned()
         .collect();
+    let mut operations = doc.operations.clone();
+    for op in &mut operations {
+        op.members
+            .retain(|m| shapes.iter().any(|(_, s)| s.id == *m));
+    }
+    operations.retain(|op| !op.members.is_empty());
     Ok(Clip {
         source_engine: Some(engine.instance_id()),
         shapes,
         groups,
+        operations: Some(operations),
         images,
     })
 }
@@ -2052,6 +2079,29 @@ fn paste(engine: &mut Engine, mode: PasteMode, offset_mm: f64) -> Result<Effect,
         }
         remap.insert(shape.id, id);
         new_ids.push(id);
+    }
+    if let Some(operations) = clip.operations {
+        for op in operations {
+            let ids: Vec<u64> = op
+                .members
+                .iter()
+                .filter_map(|m| remap.get(m).copied())
+                .collect();
+            let known = same_document
+                && doc
+                    .operations
+                    .iter()
+                    .any(|o| o.id == op.id && o.kind == op.kind);
+            let target = if known {
+                op.id
+            } else {
+                ensure_operation(doc, op.kind, op.settings)
+            };
+            op_add_members(doc, target, &ids);
+        }
+    } else if !new_ids.is_empty() {
+        let cut = ensure_operation(doc, OperationKind::Cut, OperationSettings::default());
+        op_add_members(doc, cut, &new_ids);
     }
     let mut group_ids = std::collections::BTreeMap::new();
     // Even a destination using u64::MAX can accept a nested group. Allocate from
@@ -2810,6 +2860,155 @@ mod tests {
     }
 
     #[test]
+    fn editing_one_shape_leaves_the_others_in_their_operations() {
+        let mut e = Engine::new(Document::default());
+        let square = |x: f64| Command::ShapeAddRect {
+            x,
+            y: 10.0,
+            width: 10.0,
+            height: 10.0,
+        };
+        for x in [10.0, 30.0, 50.0] {
+            e.run(square(x)).unwrap();
+        }
+        let cut = e.doc.operations[0].id;
+        // 2 is a fold line, 3 has a cut of its own, and neither is in the plain cut.
+        for (name, kind, id) in [
+            ("Fold", stencilcraft_doc::OperationKind::Score, 2),
+            ("Deep cut", stencilcraft_doc::OperationKind::Cut, 3),
+        ] {
+            run(
+                &mut e,
+                DocumentCommand::OperationCreate {
+                    name: name.to_string(),
+                    kind,
+                    settings: Default::default(),
+                    color: None,
+                    icon: None,
+                    members: vec![id],
+                },
+            );
+        }
+        run(
+            &mut e,
+            DocumentCommand::OperationRemoveMembers {
+                id: cut,
+                ids: vec![2, 3],
+            },
+        );
+        // 4 is in no operation.
+        e.run(square(90.0)).unwrap();
+        run(
+            &mut e,
+            DocumentCommand::OperationRemoveMembers {
+                id: cut,
+                ids: vec![4],
+            },
+        );
+        let members = |e: &Engine| -> Vec<Vec<u64>> {
+            e.doc
+                .operations
+                .iter()
+                .map(|op| op.members.clone())
+                .collect()
+        };
+        assert_eq!(members(&e), [vec![1], vec![2], vec![3]]);
+
+        e.run(square(70.0)).unwrap();
+        assert_eq!(members(&e), [vec![1, 5], vec![2], vec![3]], "drawing");
+        for id in [1, 2] {
+            e.run(Command::ShapeMove {
+                id,
+                dx_mm: 1.0,
+                dy_mm: 0.0,
+            })
+            .unwrap();
+            assert_eq!(members(&e), [vec![1, 5], vec![2], vec![3]], "moving {id}");
+        }
+        e.run(Command::ShapesRemove { ids: vec![5] }).unwrap();
+        assert_eq!(members(&e), [vec![1], vec![2], vec![3]], "deleting");
+        e.doc.validate().unwrap();
+    }
+
+    /// What each operation holds, by kind.
+    fn by_kind(e: &Engine) -> Vec<(OperationKind, Vec<u64>)> {
+        let ops = e.doc.operations.iter();
+        ops.map(|op| (op.kind, op.members.clone())).collect()
+    }
+
+    /// A document with one 10 mm square, which is only scored.
+    fn scored_square() -> Engine {
+        let mut e = Engine::new(Document::default());
+        e.run(Command::ShapeAddRect {
+            x: 10.0,
+            y: 10.0,
+            width: 10.0,
+            height: 10.0,
+        })
+        .unwrap();
+        let id = e.doc.operations[0].id;
+        let kind = OperationKind::Score;
+        run(&mut e, DocumentCommand::OperationSetKind { id, kind });
+        assert_eq!(by_kind(&e), [(OperationKind::Score, vec![1])]);
+        e
+    }
+
+    fn nudge(e: &mut Engine, id: u64) {
+        e.run(Command::ShapeMove {
+            id,
+            dx_mm: 1.0,
+            dy_mm: 0.0,
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn the_pieces_of_a_shape_stay_in_its_operations() {
+        let mut e = scored_square();
+        e.run(Command::ShapesKnife {
+            ids: vec![1],
+            from: [15.0, 0.0],
+            to: [15.0, 30.0],
+            mode: crate::cut_tools::CutMode::Solid,
+            gap_mm: 0.0,
+        })
+        .unwrap();
+        assert_eq!(by_kind(&e), [(OperationKind::Score, vec![1, 2])]);
+        nudge(&mut e, 1);
+        assert_eq!(by_kind(&e), [(OperationKind::Score, vec![1, 2])]);
+    }
+
+    #[test]
+    fn a_pasted_shape_joins_the_operations_of_the_original() {
+        let mut e = scored_square();
+        let clip = e.clipboard_snapshot(&[1]).unwrap();
+        let paste = DocumentCommand::ClipboardPaste {
+            mode: PasteMode::InPlace,
+            offset_mm: 0.0,
+        };
+        e.use_clipboard(clip.clone());
+        run(&mut e, paste.clone());
+        nudge(&mut e, 2);
+        assert_eq!(by_kind(&e), [(OperationKind::Score, vec![1, 2])]);
+
+        // Another document gets the operation with the shape.
+        let mut other = Engine::new(Document::default());
+        other.use_clipboard(clip);
+        run(&mut other, paste.clone());
+        nudge(&mut other, 1);
+        assert_eq!(by_kind(&other), [(OperationKind::Score, vec![1])]);
+
+        // Artwork from another app has none, so it is cut, like a drawn shape.
+        let mut artwork = Document::default();
+        artwork.push_shape(0, rect(0.0, 0.0, 5.0, 5.0)).unwrap();
+        let mut foreign = Engine::new(Document::default());
+        foreign.use_clipboard(Clip::artwork(artwork).unwrap());
+        run(&mut foreign, paste);
+        nudge(&mut foreign, 1);
+        assert_eq!(by_kind(&foreign), [(OperationKind::Cut, vec![1])]);
+    }
+
+    #[test]
     fn deleting_shapes_prunes_their_operation_memberships() {
         let mut e = three();
         run(
@@ -2820,7 +3019,7 @@ mod tests {
                 settings: Default::default(),
                 color: None,
                 icon: None,
-                members: vec![1, 2],
+                members: vec![1, 2, 3],
             },
         );
         let op = e.doc.operations[0].id;
@@ -2833,7 +3032,7 @@ mod tests {
         // Undo brings the shapes back with their membership.
         e.run(Command::Undo).unwrap();
         assert_eq!(e.doc.shape_count(), 3);
-        assert_eq!(e.doc.operations[0].members, vec![1, 2]);
+        assert_eq!(e.doc.operations[0].members, vec![1, 2, 3]);
         e.run(Command::Redo).unwrap();
         assert_eq!(e.doc.operations[0].members, vec![3]);
         // The document stays valid, so the operation itself can still be deleted.
@@ -3350,6 +3549,9 @@ mod tests {
         let Effect::ShapesAdded { ids } = run(&mut e, DocumentCommand::GuideRelease {}) else {
             panic!("release adds shapes");
         };
+        // The released lines are cut, like any drawn line.
+        let cut = e.doc.operations.iter().find(|op| op.members == ids);
+        assert_eq!(cut.map(|op| op.kind), Some(OperationKind::Cut));
         assert_eq!(ids.len(), 6);
         assert!(e.doc.guides.is_empty());
         let first = e.doc.get_shape(ids[0]).unwrap().bounds().unwrap();
