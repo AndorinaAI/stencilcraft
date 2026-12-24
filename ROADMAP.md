@@ -102,6 +102,9 @@ Completed items should be marked here only when behavior is usable end-to-end.
 
 ## Progress log
 
+- 2026-12-25 — The tiling preview shows the sheets upright and in page order (#373), with the
+  first sheet at the top left. The marks on tiled sheets are at the top left, top right and bottom
+  left, like the print and cut sheet. Measured by unit tests and a CLI preview of a lettered page.
 - 2026-12-22 — Tiled export no longer leaves geometry out silently (#334): tiling covers
   the page, so shapes that extend past it are on no sheet, and the desktop status line,
   `run --tile-sheet`, `tile-preview`, `tile.run` and `tile.preview` now warn with the number
