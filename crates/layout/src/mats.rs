@@ -1908,19 +1908,24 @@ mod tests {
                     assert!(off < 1e-6, "{corner:?} at {on_mat:?} in {p:?}");
                 }
             }
-            // Turned pieces are turned, not flipped over.
-            let turned = MatOptions {
-                copies: 6,
+        }
+        // Turned pieces are turned, not flipped over. This strip is too long for the mat unless
+        // it lies on the diagonal.
+        let mut doc = Document::default();
+        let strip = kurbo::Rect::new(0.0, 0.0, 330.0, 10.0).to_path(0.1);
+        doc.push_shape(0, strip).unwrap();
+        for base in [MatOptions::default(), voxel_options()] {
+            let options = MatOptions {
+                nest: true,
                 rotation_step_deg: 45.0,
                 ..base
             };
-            for mat in &layout_mats(&doc, &turned).unwrap().mats {
-                for p in &mat.placements {
-                    let turn = Affine::rotate(p.rotation_deg.to_radians()).as_coeffs();
-                    for (got, want) in p.transform.iter().zip(turn).take(4) {
-                        assert!((got - want).abs() < 1e-9, "{p:?}");
-                    }
-                }
+            let layout = layout_mats(&doc, &options).unwrap();
+            let p = &layout.mats[0].placements[0];
+            assert_ne!(p.rotation_deg % 180.0, 0.0, "{p:?}");
+            let turn = Affine::rotate(p.rotation_deg.to_radians()).as_coeffs();
+            for (got, want) in p.transform.iter().zip(turn).take(4) {
+                assert!((got - want).abs() < 1e-9, "{p:?}");
             }
         }
     }
