@@ -152,7 +152,18 @@ pub fn install(
 /// Installs the runtime with no window system: for every test harness that runs the app's UI.
 #[cfg(any(test, target_arch = "wasm32"))]
 pub fn install_headless(ctx: &egui::Context) -> Result<(), String> {
+    #[cfg(not(test))]
     let mut shell = ShellInfo::default();
+    // Tests run as Linux on every machine. The harness tells egui so after this setup, and a
+    // shell that took macOS from the build would read Cmd+Z in another way than egui.
+    #[cfg(test)]
+    let mut shell = {
+        use craft_host::target::Os;
+        ctx.set_os(egui::os::OperatingSystem::Nix);
+        ShellInfo::default()
+            .os(Os::Linux)
+            .caps(Caps::native(Os::Linux))
+    };
     // The harness reads the accessibility tree of the window, which has no native menu bar:
     // macOS would otherwise hand the menu to the screen's bar and draw none in the window.
     shell.caps.remove(Caps::NATIVE_MENU_BAR);
