@@ -1083,7 +1083,7 @@ const ENGINE_TOOLS: &[(&str, &str, &str)] = &[
     (
         "shape_pathfinder",
         "shape.pathfinder",
-        "Pathfinder on shapes in document order. Args: ids, operation (union, difference, subtract-all, intersect, xor, divide, trim, merge, crop, outline, minus-back).",
+        "Pathfinder on shapes from back to front. Args: ids, operation (union, difference, subtract-all, intersect, xor, divide, trim, merge, crop, outline, minus-back).",
     ),
     (
         "shapes_set_locked",

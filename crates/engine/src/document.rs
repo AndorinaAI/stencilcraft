@@ -1639,6 +1639,23 @@ fn group_create(
     Ok(Effect::Document(DocumentEffect::GroupCreated { id }))
 }
 
+/// `ids` from the back of the artwork to the front: layer by layer, each in its member order.
+/// Arrange changes that order, but not the order of `Document::shapes`.
+pub fn back_to_front(doc: &Document, ids: impl IntoIterator<Item = u64>) -> Vec<u64> {
+    let mut left: BTreeSet<u64> = ids.into_iter().collect();
+    // From the front, so a shape in several layers counts where it shows: in the topmost one.
+    let mut order: Vec<u64> = doc
+        .layers
+        .iter()
+        .rev()
+        .flat_map(|layer| layer.members.iter().rev().copied())
+        .filter(|id| left.remove(id))
+        .collect();
+    order.reverse();
+    order.extend(doc.shapes().map(|s| s.id).filter(|id| left.remove(id)));
+    order
+}
+
 /// Reorders one layer's shapes; `selected` may name shapes of other layers.
 /// Same stacking logic as [`arrange`], on a layer's member ids.
 fn arrange_members(members: &mut Vec<u64>, selected: &BTreeSet<u64>, order: ArrangeOrder) {
@@ -1926,9 +1943,9 @@ fn snapshot_objects(
             return Err(invalid(format!("{command}: no shape has id {id}")));
         }
         let selected: BTreeSet<u64> = ids.iter().copied().collect();
-        let shapes: Vec<_> = doc
-            .shapes()
-            .filter(|s| selected.contains(&s.id))
+        let shapes: Vec<_> = back_to_front(doc, selected.iter().copied())
+            .into_iter()
+            .filter_map(|id| doc.get_shape(id))
             .map(|s| (doc.layer_of_shape(s.id), s.clone()))
             .collect();
         let whole: BTreeSet<u64> = doc

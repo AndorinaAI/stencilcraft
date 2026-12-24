@@ -377,7 +377,7 @@ key. `shapes.set-production` assigns the selected IDs to a matching operation wh
 | Command / tool | Params | Effect |
 | --- | --- | --- |
 | `shapes.slice` | `{a, b}` | Two overlapping closed shapes become every piece (a − b, b − a, a ∩ b; each separate region its own shape). The overlap takes the top shape's settings. `ShapesAdded`. |
-| `shapes.weld` | `{ids}` (≥ 2) | One outline for good; the first shape in document order keeps its id. |
+| `shapes.weld` | `{ids}` (≥ 2) | One outline for good; the back-most shape keeps its id. |
 | `shapes.attach` / `shapes.detach` | `{ids}` | Attached shapes stay in their arrangement on one mat and cut together (draw/score layers ride with their cut layer). Detach releases the whole group. |
 | `shapes.flatten` / `shapes.unflatten` | `{ids}` / `{id}` | Flatten: one Print Then Cut image (members kept as artwork) cut along the members' outline. Unflatten restores them where the image is now. |
 | `shape.contour` | `{id, contours, hidden}` | Hide or show contours (subpath indices). Hidden contours stay in the path but every export (SVG, DXF, G-code, tiling, cut, cut jobs) leaves them out. |
