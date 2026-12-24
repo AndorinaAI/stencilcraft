@@ -125,6 +125,8 @@ mod tool_rail;
 mod trace_panel;
 #[cfg(target_arch = "wasm32")]
 mod web;
+#[cfg(not(target_arch = "wasm32"))]
+mod workspace_store;
 
 #[cfg(target_arch = "wasm32")]
 fn main() {
@@ -1684,7 +1686,8 @@ fn main() -> Result<(), String> {
     result
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum WorkspacePanel {
     Canvas,
     Tools,
@@ -2166,6 +2169,12 @@ pub struct StencilApp {
     pub installed_lang: Option<craft_i18n::Lang>,
     #[cfg(not(target_arch = "wasm32"))]
     pub settings_store: Option<SettingsStore<UserPrefs>>,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub workspace_path: Option<std::path::PathBuf>,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub workspace_file_preserved: bool,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub workspace_dirty: bool,
     /// Port requested with `--control`; the socket starts once eframe hands us the
     /// paint context, so requests can wake the window.
     pub control_port: Option<u16>,
@@ -2679,6 +2688,12 @@ impl StencilApp {
             installed_lang: None,
             #[cfg(not(target_arch = "wasm32"))]
             settings_store: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            workspace_path: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            workspace_file_preserved: false,
+            #[cfg(not(target_arch = "wasm32"))]
+            workspace_dirty: false,
             control_port: None,
             control_jobs: None,
             control_hardware: None,
@@ -2929,6 +2944,21 @@ impl StencilApp {
             if self.prefs.starter_mode {
                 self.workspace = starter_workspace();
             }
+            let default_ws = Arc::clone(&self.workspace);
+            self.workspace_path =
+                profile::config_dir().map(|dir| dir.join(workspace_store::FILE_NAME));
+            if let Some(path) = &self.workspace_path {
+                match workspace_store::load(path, &default_ws, panel_permissions) {
+                    workspace_store::LoadOutcome::Loaded(ws) => {
+                        self.workspace = Arc::new(ws);
+                    }
+                    workspace_store::LoadOutcome::Missing => {}
+                    workspace_store::LoadOutcome::Preserved(reason) => {
+                        log::warn!("saved workspace kept untouched: {reason}");
+                        self.workspace_file_preserved = true;
+                    }
+                }
+            }
             // The Library panel opens on its own with them: no status line to outstay it.
             if !self.stores.recovered.is_empty() {
                 self.pending_panel = Some(WorkspacePanel::Library);
@@ -2984,6 +3014,22 @@ impl StencilApp {
                     settings_error_category(&error)
                 );
             }
+        }
+    }
+
+    pub fn save_workspace(&mut self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            if self.workspace_file_preserved {
+                self.workspace_dirty = false;
+                return;
+            }
+            if let Some(path) = &self.workspace_path
+                && let Err(error) = workspace_store::save(path, &self.workspace)
+            {
+                log::warn!("save workspace failed: {error}");
+            }
+            self.workspace_dirty = false;
         }
     }
 
@@ -3095,6 +3141,7 @@ impl StencilApp {
             }
         }
         self.last_shown_panel = Some(panel);
+        self.save_workspace();
     }
 
     /// Switch to Make and bring Properties forward: the Send controls live in that panel,
@@ -3119,6 +3166,7 @@ impl StencilApp {
                 self.status = format!("could not show panel: {error}");
                 return false;
             }
+            self.save_workspace();
         } else {
             self.show_panel(WorkspacePanel::Inspector);
         }
@@ -3163,6 +3211,11 @@ impl StencilApp {
         } else {
             default_workspace()
         };
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.workspace_file_preserved = false;
+        }
+        self.save_workspace();
         self.status = "panel layout restored".to_string();
     }
 
@@ -5876,6 +5929,8 @@ impl StencilApp {
                         Arc::make_mut(&mut self.workspace).apply(action, false, panel_permissions)
                     {
                         self.status = format!("could not close panel: {error}");
+                    } else {
+                        self.save_workspace();
                     }
                 } else {
                     self.show_panel(panel);
@@ -9512,6 +9567,8 @@ impl StencilApp {
     }
 
     fn docked_workspace(&mut self, ui: &mut egui::Ui) {
+        #[cfg(not(target_arch = "wasm32"))]
+        let before = Arc::clone(&self.workspace);
         let mut workspace = Arc::clone(&self.workspace);
         let specs = std::mem::take(&mut self.panel_specs);
         let mut content = WorkspaceContent { app: self };
@@ -9529,8 +9586,19 @@ impl StencilApp {
         {
             content.app.status = format!("workspace layout rejected: {error}");
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        let changed = !Arc::ptr_eq(&before, &workspace) && *before != *workspace;
         content.app.workspace = workspace;
         content.app.panel_specs = specs;
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            if changed {
+                self.workspace_dirty = true;
+            }
+            if self.workspace_dirty && !ui.input(|i| i.pointer.any_down()) {
+                self.save_workspace();
+            }
+        }
     }
 }
 
@@ -9542,12 +9610,21 @@ impl eframe::App for StencilApp {
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         #[cfg(not(target_arch = "wasm32"))]
-        eframe::set_value(storage, "recent_files", &self.recent_files);
+        {
+            eframe::set_value(storage, "recent_files", &self.recent_files);
+            if self.workspace_dirty {
+                self.save_workspace();
+            }
+        }
         #[cfg(target_arch = "wasm32")]
         eframe::set_value(storage, "web_prefs", &self.prefs);
     }
 
     fn on_exit(&mut self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.workspace_dirty {
+            self.save_workspace();
+        }
         #[cfg(not(target_arch = "wasm32"))]
         if !self.quit_confirmed {
             self.flush_all_recovery_snapshots();
