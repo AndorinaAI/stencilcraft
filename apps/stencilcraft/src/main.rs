@@ -1758,6 +1758,53 @@ fn panel_permissions(panel: &WorkspacePanel) -> Permissions {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+enum DockPassWorkspaceOp {
+    ShowPanel {
+        panel: WorkspacePanel,
+        panel_mode: PanelMode,
+        previous: Option<WorkspacePanel>,
+    },
+    ActivateInspector,
+    ClosePanel(WorkspacePanel),
+    ResetLayout,
+}
+
+fn apply_show_panel(
+    workspace: &mut Arc<Workspace<WorkspacePanel>>,
+    panel: WorkspacePanel,
+    panel_mode: PanelMode,
+    previous: Option<WorkspacePanel>,
+) -> Result<(), craft_behavior::dock::DockError> {
+    use craft_behavior::dock::{Action, DockPlacement};
+    let present = workspace.layout().contains(&panel);
+    let previous = previous.filter(|p| *p != panel && workspace.layout().contains(p));
+    let mut actions = vec![match (present, panel_mode, previous) {
+        // Multiple: even a panel that is already a tab moves into its own group below.
+        (true, PanelMode::Multiple, Some(anchor)) => {
+            Action::move_beside(panel, anchor, DockPlacement::group(true, None))
+        }
+        (true, _, _) => Action::activate(panel),
+        (false, PanelMode::Multiple, Some(anchor)) => {
+            Action::open_at(panel, anchor, DockPlacement::group(true, None))
+        }
+        // A panel off the dock joins the everyday panels' group as a tab, where every panel
+        // used to be docked, instead of crowding Properties' group.
+        (false, _, _) if workspace.layout().contains(&WorkspacePanel::Transform) => {
+            Action::open_at(panel, WorkspacePanel::Transform, DockPlacement::tab(None))
+        }
+        (false, _, _) => Action::open(panel, None),
+    }];
+    if panel_mode == PanelMode::Single {
+        actions.push(Action::close_others(panel));
+    }
+    let ws = Arc::make_mut(workspace);
+    for action in actions {
+        ws.apply(action, false, panel_permissions)?;
+    }
+    Ok(())
+}
+
 impl DockPanels<WorkspacePanel> for WorkspaceContent<'_> {
     /// The canvas group is the app's canvas, drawn in the group's room with no tab strip.
     fn group_view(
@@ -2175,6 +2222,8 @@ pub struct StencilApp {
     pub workspace_file_preserved: bool,
     #[cfg(not(target_arch = "wasm32"))]
     pub workspace_dirty: bool,
+    in_dock_pass: bool,
+    dock_pass_ops: Vec<DockPassWorkspaceOp>,
     /// Port requested with `--control`; the socket starts once eframe hands us the
     /// paint context, so requests can wake the window.
     pub control_port: Option<u16>,
@@ -2694,6 +2743,8 @@ impl StencilApp {
             workspace_file_preserved: false,
             #[cfg(not(target_arch = "wasm32"))]
             workspace_dirty: false,
+            in_dock_pass: false,
+            dock_pass_ops: Vec::new(),
             control_port: None,
             control_jobs: None,
             control_hardware: None,
@@ -3024,12 +3075,17 @@ impl StencilApp {
                 self.workspace_dirty = false;
                 return;
             }
-            if let Some(path) = &self.workspace_path
-                && let Err(error) = workspace_store::save(path, &self.workspace)
-            {
-                log::warn!("save workspace failed: {error}");
+            let Some(path) = &self.workspace_path else {
+                self.workspace_dirty = false;
+                return;
+            };
+            match workspace_store::save(path, &self.workspace) {
+                Ok(()) => self.workspace_dirty = false,
+                Err(error) => {
+                    self.workspace_dirty = true;
+                    log::warn!("save workspace failed: {error}");
+                }
             }
-            self.workspace_dirty = false;
         }
     }
 
@@ -3108,40 +3164,46 @@ impl StencilApp {
     /// Show `panel` as Preferences › Panel Mode says: as a tab (Flexible), alone in its group
     /// (Single), or stacked under the panel shown before it (Multiple).
     pub fn show_panel(&mut self, panel: WorkspacePanel) {
-        use craft_behavior::dock::{Action, DockPlacement};
-        let present = self.workspace.layout().contains(&panel);
-        let previous = self
-            .last_shown_panel
-            .filter(|p| *p != panel && self.workspace.layout().contains(p));
-        let mut actions = vec![match (present, self.prefs.panel_mode, previous) {
-            // Multiple: even a panel that is already a tab moves into its own group below.
-            (true, PanelMode::Multiple, Some(anchor)) => {
-                Action::move_beside(panel, anchor, DockPlacement::group(true, None))
-            }
-            (true, _, _) => Action::activate(panel),
-            (false, PanelMode::Multiple, Some(anchor)) => {
-                Action::open_at(panel, anchor, DockPlacement::group(true, None))
-            }
-            // A panel off the dock joins the everyday panels' group as a tab, where every panel
-            // used to be docked, instead of crowding Properties' group.
-            (false, _, _) if self.workspace.layout().contains(&WorkspacePanel::Transform) => {
-                Action::open_at(panel, WorkspacePanel::Transform, DockPlacement::tab(None))
-            }
-            (false, _, _) => Action::open(panel, None),
-        }];
-        if self.prefs.panel_mode == PanelMode::Single {
-            actions.push(Action::close_others(panel));
-        }
-        for action in actions {
-            if let Err(error) =
-                Arc::make_mut(&mut self.workspace).apply(action, false, panel_permissions)
-            {
-                self.status = format!("could not show panel: {error}");
-                return;
-            }
+        let previous = self.last_shown_panel;
+        let panel_mode = self.prefs.panel_mode;
+        if let Err(error) = apply_show_panel(&mut self.workspace, panel, panel_mode, previous) {
+            self.status = format!("could not show panel: {error}");
+            return;
         }
         self.last_shown_panel = Some(panel);
-        self.save_workspace();
+        if self.in_dock_pass {
+            self.dock_pass_ops.push(DockPassWorkspaceOp::ShowPanel {
+                panel,
+                panel_mode,
+                previous,
+            });
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                self.workspace_dirty = true;
+            }
+        } else {
+            self.save_workspace();
+        }
+    }
+
+    pub fn close_panel(&mut self, panel: WorkspacePanel) {
+        let action = craft_behavior::dock::Action::close(panel);
+        if let Err(error) =
+            Arc::make_mut(&mut self.workspace).apply(action, false, panel_permissions)
+        {
+            self.status = format!("could not close panel: {error}");
+            return;
+        }
+        if self.in_dock_pass {
+            self.dock_pass_ops
+                .push(DockPassWorkspaceOp::ClosePanel(panel));
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                self.workspace_dirty = true;
+            }
+        } else {
+            self.save_workspace();
+        }
     }
 
     /// Switch to Make and bring Properties forward: the Send controls live in that panel,
@@ -3166,7 +3228,13 @@ impl StencilApp {
                 self.status = format!("could not show panel: {error}");
                 return false;
             }
-            self.save_workspace();
+            if self.in_dock_pass {
+                self.dock_pass_ops
+                    .push(DockPassWorkspaceOp::ActivateInspector);
+                self.workspace_dirty = true;
+            } else {
+                self.save_workspace();
+            }
         } else {
             self.show_panel(WorkspacePanel::Inspector);
         }
@@ -3205,18 +3273,31 @@ impl StencilApp {
         self.status = "preferences restored to their defaults".to_string();
     }
 
-    pub fn reset_workspace(&mut self) {
+    pub(crate) fn apply_default_workspace(&mut self, clear_preserved: bool) {
         self.workspace = if self.prefs.starter_mode {
             starter_workspace()
         } else {
             default_workspace()
         };
         #[cfg(not(target_arch = "wasm32"))]
-        {
+        if clear_preserved {
             self.workspace_file_preserved = false;
         }
-        self.save_workspace();
+        if self.in_dock_pass {
+            self.dock_pass_ops.clear();
+            self.dock_pass_ops.push(DockPassWorkspaceOp::ResetLayout);
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                self.workspace_dirty = true;
+            }
+        } else {
+            self.save_workspace();
+        }
         self.status = "panel layout restored".to_string();
+    }
+
+    pub fn reset_workspace(&mut self) {
+        self.apply_default_workspace(true);
     }
 
     /// Whether every guide is locked (and there is at least one): View › Guides › Lock Guides.
@@ -5924,14 +6005,7 @@ impl StencilApp {
             TopMenuAction::ToggleGcodePreview => {
                 let panel = WorkspacePanel::GcodePreview;
                 if self.workspace.layout().contains(&panel) {
-                    let action = craft_behavior::dock::Action::close(panel);
-                    if let Err(error) =
-                        Arc::make_mut(&mut self.workspace).apply(action, false, panel_permissions)
-                    {
-                        self.status = format!("could not close panel: {error}");
-                    } else {
-                        self.save_workspace();
-                    }
+                    self.close_panel(panel);
                 } else {
                     self.show_panel(panel);
                 }
@@ -5965,7 +6039,7 @@ impl StencilApp {
             TopMenuAction::ToggleStarterMode => {
                 self.prefs.starter_mode = !self.prefs.starter_mode;
                 self.save_prefs();
-                self.reset_workspace();
+                self.apply_default_workspace(false);
             }
             TopMenuAction::LoadOnMat(on) => {
                 if on {
@@ -9566,10 +9640,101 @@ impl StencilApp {
         }
     }
 
-    fn docked_workspace(&mut self, ui: &mut egui::Ui) {
+    pub(crate) fn begin_dock_pass(&mut self) -> Arc<Workspace<WorkspacePanel>> {
+        self.in_dock_pass = true;
+        self.dock_pass_ops.clear();
+        Arc::clone(&self.workspace)
+    }
+
+    pub(crate) fn finish_dock_pass(
+        &mut self,
+        before: &Arc<Workspace<WorkspacePanel>>,
+        mut workspace: Arc<Workspace<WorkspacePanel>>,
+        requested: Vec<craft_behavior::dock::Action<WorkspacePanel>>,
+        pointer_down: bool,
+    ) {
+        #[cfg(target_arch = "wasm32")]
+        let _ = (before, pointer_down);
+        self.in_dock_pass = false;
+        let body_ops = std::mem::take(&mut self.dock_pass_ops);
+        for op in body_ops {
+            match op {
+                DockPassWorkspaceOp::ShowPanel {
+                    panel,
+                    panel_mode,
+                    previous,
+                } => {
+                    if let Err(error) =
+                        apply_show_panel(&mut workspace, panel, panel_mode, previous)
+                    {
+                        self.status = format!("could not show panel: {error}");
+                    }
+                }
+                DockPassWorkspaceOp::ActivateInspector => {
+                    if workspace.layout().contains(&WorkspacePanel::Inspector) {
+                        if let Err(error) = Arc::make_mut(&mut workspace).apply(
+                            craft_behavior::dock::Action::activate(WorkspacePanel::Inspector),
+                            false,
+                            panel_permissions,
+                        ) {
+                            self.status = format!("could not show panel: {error}");
+                        }
+                    } else if let Err(error) = apply_show_panel(
+                        &mut workspace,
+                        WorkspacePanel::Inspector,
+                        self.prefs.panel_mode,
+                        self.last_shown_panel,
+                    ) {
+                        self.status = format!("could not show panel: {error}");
+                    }
+                }
+                DockPassWorkspaceOp::ClosePanel(panel) => {
+                    if workspace.layout().contains(&panel)
+                        && let Err(error) = Arc::make_mut(&mut workspace).apply(
+                            craft_behavior::dock::Action::close(panel),
+                            false,
+                            panel_permissions,
+                        )
+                    {
+                        self.status = format!("could not close panel: {error}");
+                    }
+                }
+                DockPassWorkspaceOp::ResetLayout => {
+                    let floor = workspace.layout().window_floor();
+                    workspace = if self.prefs.starter_mode {
+                        starter_workspace()
+                    } else {
+                        default_workspace()
+                    };
+                    if floor > workspace.layout().window_floor() {
+                        Arc::make_mut(&mut workspace).raise_window_floor(floor);
+                    }
+                }
+            }
+        }
+        if !requested.is_empty()
+            && let Err(error) =
+                Arc::make_mut(&mut workspace).apply_all(requested, false, panel_permissions)
+        {
+            self.status = format!("workspace layout rejected: {error}");
+        }
         #[cfg(not(target_arch = "wasm32"))]
+        let changed = !Arc::ptr_eq(before, &workspace) && **before != *workspace;
+        self.workspace = workspace;
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            if changed {
+                self.workspace_dirty = true;
+            }
+            if self.workspace_dirty && !pointer_down {
+                self.save_workspace();
+            }
+        }
+    }
+
+    fn docked_workspace(&mut self, ui: &mut egui::Ui) {
         let before = Arc::clone(&self.workspace);
-        let mut workspace = Arc::clone(&self.workspace);
+        let mut workspace = self.begin_dock_pass();
         let specs = std::mem::take(&mut self.panel_specs);
         let mut content = WorkspaceContent { app: self };
         let output = DockArea::new(
@@ -9580,25 +9745,11 @@ impl StencilApp {
             DockConfig::default(),
         )
         .show(ui);
-        if !output.requested.is_empty()
-            && let Err(error) =
-                Arc::make_mut(&mut workspace).apply_all(output.requested, false, panel_permissions)
-        {
-            content.app.status = format!("workspace layout rejected: {error}");
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        let changed = !Arc::ptr_eq(&before, &workspace) && *before != *workspace;
-        content.app.workspace = workspace;
         content.app.panel_specs = specs;
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            if changed {
-                self.workspace_dirty = true;
-            }
-            if self.workspace_dirty && !ui.input(|i| i.pointer.any_down()) {
-                self.save_workspace();
-            }
-        }
+        let pointer_down = ui.input(|i| i.pointer.any_down());
+        content
+            .app
+            .finish_dock_pass(&before, workspace, output.requested, pointer_down);
     }
 }
 

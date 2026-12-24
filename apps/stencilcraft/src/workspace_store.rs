@@ -238,6 +238,96 @@ mod tests {
     }
 
     #[test]
+    fn failed_save_keeps_workspace_dirty_until_retry_succeeds() {
+        let dir = TempDir::new("failed-save");
+        let path = dir.file();
+        // A directory at the target path makes rename fail reliably.
+        std::fs::create_dir(&path).unwrap();
+
+        let mut app = crate::StencilApp::new(None);
+        app.workspace_path = Some(path.clone());
+        assert!(!app.workspace_dirty);
+
+        app.show_panel(WorkspacePanel::Trace);
+        assert!(app.workspace_dirty);
+
+        std::fs::remove_dir(&path).unwrap();
+        app.save_workspace();
+        assert!(!app.workspace_dirty);
+
+        let default = crate::default_workspace();
+        match load(&path, &default, crate::panel_permissions) {
+            LoadOutcome::Loaded(loaded) => {
+                assert!(loaded.layout().contains(&WorkspacePanel::Trace));
+            }
+            LoadOutcome::Missing => panic!("expected saved workspace after retry"),
+            LoadOutcome::Preserved(reason) => panic!("expected valid workspace: {reason}"),
+        }
+    }
+
+    #[test]
+    fn starter_mode_toggle_preserves_unreadable_workspace_file() {
+        let dir = TempDir::new("starter-preserved");
+        let path = dir.file();
+        std::fs::write(&path, b"corrupt").unwrap();
+
+        let mut app = crate::StencilApp::new(None);
+        app.workspace_path = Some(path.clone());
+        app.workspace_file_preserved = true;
+
+        app.prefs.starter_mode = true;
+        app.apply_default_workspace(false);
+        assert_eq!(app.workspace, crate::starter_workspace());
+        assert!(app.workspace_file_preserved);
+        assert_eq!(std::fs::read(&path).unwrap(), b"corrupt");
+
+        app.reset_workspace();
+        assert!(!app.workspace_file_preserved);
+        let default = crate::default_workspace();
+        assert!(matches!(
+            load(&path, &default, crate::panel_permissions),
+            LoadOutcome::Loaded(_)
+        ));
+    }
+
+    #[test]
+    fn dock_pass_reconciles_body_panel_changes_with_dock_edits() {
+        let dir = TempDir::new("dock-reconcile");
+        let path = dir.file();
+
+        let mut app = crate::StencilApp::new(None);
+        app.workspace_path = Some(path.clone());
+
+        let before = std::sync::Arc::clone(&app.workspace);
+        let mut dock_ws = app.begin_dock_pass();
+        std::sync::Arc::make_mut(&mut dock_ws)
+            .apply(
+                Action::resize_split(Vec::new(), SplitSize::Ratio(0.65)),
+                false,
+                crate::panel_permissions,
+            )
+            .unwrap();
+
+        app.show_panel(WorkspacePanel::Offset);
+        assert!(!path.exists());
+        assert!(app.workspace_dirty);
+
+        app.finish_dock_pass(&before, dock_ws, Vec::new(), false);
+        assert!(!app.workspace_dirty);
+        assert!(app.workspace.layout().contains(&WorkspacePanel::Offset));
+
+        let default = crate::default_workspace();
+        match load(&path, &default, crate::panel_permissions) {
+            LoadOutcome::Loaded(loaded) => {
+                assert_eq!(loaded, *app.workspace);
+                assert!(loaded.layout().contains(&WorkspacePanel::Offset));
+            }
+            LoadOutcome::Missing => panic!("expected saved workspace"),
+            LoadOutcome::Preserved(reason) => panic!("expected valid workspace: {reason}"),
+        }
+    }
+
+    #[test]
     fn roundtrip_preserves_repositioned_floated_resized_and_closed_panels() {
         let dir = TempDir::new("reposition");
         let path = dir.file();
