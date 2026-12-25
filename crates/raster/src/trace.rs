@@ -175,10 +175,13 @@ pub fn trace(pixels: &RgbaImage, options: &TraceOptions) -> Result<TraceOutput, 
         .filter_map(|points| {
             let area = stencilcraft_geom::signed_area(&points);
             let mut simplified = simplify(points.clone(), options.smoothing);
-            // A contour only a few pixels across can collapse under the tolerance;
-            // keep its exact pixel outline rather than lose or flip it.
+            // A contour only a few pixels across can collapse or self-cross under the tolerance;
+            // keep its exact pixel outline rather than lose, flip, or twist it.
             let kept = stencilcraft_geom::signed_area(&simplified);
-            if kept * area <= 0.0 || kept.abs() < area.abs() * 0.5 {
+            if kept * area <= 0.0
+                || kept.abs() < area.abs() * 0.5
+                || (options.smoothing > 0.0 && has_strict_self_intersection(&simplified))
+            {
                 simplified = simplify(points, 0.0);
             }
             (simplified.len() >= 3).then_some(Contour {
@@ -582,6 +585,62 @@ fn segment_distance(p: Point, a: Point, b: Point) -> f64 {
     }
     let t = ((p - a).dot(ab) / len2).clamp(0.0, 1.0);
     p.distance(a + ab * t)
+}
+
+const CROSS_EPS: f64 = 1e-9;
+
+fn opposite_signs(a: f64, b: f64) -> bool {
+    (a > CROSS_EPS && b < -CROSS_EPS) || (a < -CROSS_EPS && b > CROSS_EPS)
+}
+
+fn segments_strictly_cross(a: Point, b: Point, c: Point, d: Point) -> bool {
+    let ab = b - a;
+    let o1 = ab.cross(c - a);
+    let o2 = ab.cross(d - a);
+    if !opposite_signs(o1, o2) {
+        return false;
+    }
+    let cd = d - c;
+    let o3 = cd.cross(a - c);
+    let o4 = cd.cross(b - c);
+    opposite_signs(o3, o4)
+}
+
+/// Return `true` if any two non-adjacent edges of the closed polygon strictly cross.
+fn has_strict_self_intersection(points: &[Point]) -> bool {
+    let n = points.len();
+    if n < 4 {
+        return false;
+    }
+    let mut edges: Vec<(f64, f64, f64, f64, usize)> = (0..n)
+        .map(|i| {
+            let a = points[i];
+            let b = points[(i + 1) % n];
+            (a.x.min(b.x), a.x.max(b.x), a.y.min(b.y), a.y.max(b.y), i)
+        })
+        .collect();
+    edges.sort_by(|a, b| a.0.total_cmp(&b.0));
+    for (idx, &(_x0_a, x1_a, y0_a, y1_a, i)) in edges.iter().enumerate() {
+        let a = points[i];
+        let b = points[(i + 1) % n];
+        for &(x0_b, _x1_b, y0_b, y1_b, j) in &edges[idx + 1..] {
+            if x0_b > x1_a {
+                break;
+            }
+            if y1_b < y0_a || y1_a < y0_b {
+                continue;
+            }
+            if (i + 1) % n == j || (j + 1) % n == i {
+                continue;
+            }
+            let c = points[j];
+            let d = points[(j + 1) % n];
+            if segments_strictly_cross(a, b, c, d) {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// Maximum distance (in pixels) that a rounded non-corner vertex may pull away from the
@@ -1177,5 +1236,28 @@ mod tests {
             kurbo::PathEl::QuadTo(c, p) => c.distance(*p) > 1e-12,
             _ => true,
         }));
+    }
+
+    #[test]
+    fn self_crossing_simplified_contour_falls_back_to_noncrossing_outline() {
+        let rows = ["#####.", ".##.##", "##..##", "#.#.#.", "###..#", "##.###"];
+        let img = image(6, 6, |x, y| rows[y as usize].as_bytes()[x as usize] == b'#');
+        let out = trace(
+            &img,
+            &TraceOptions {
+                smoothing: 2.0,
+                despeckle: 0,
+                ..TraceOptions::default()
+            },
+        )
+        .unwrap();
+        assert!(!out.contours.is_empty());
+        for contour in &out.contours {
+            assert!(
+                !has_strict_self_intersection(&contour.points),
+                "traced contour self-intersects: {:?}",
+                contour.points
+            );
+        }
     }
 }
