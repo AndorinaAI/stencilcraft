@@ -1,4 +1,4 @@
-//! File-menu actions beyond open/save: import of the other vector formats (DXF, PDF, AI/EPS),
+//! File-menu actions beyond open/save: import of the other vector formats (DXF, HP-GL, PDF, AI/EPS),
 //! export to PDF/PNG/JPEG, Save Selection As and Close Tab.
 
 use crate::StencilApp;
@@ -7,6 +7,7 @@ use crate::StencilApp;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ImportKind {
     Dxf,
+    HpGl,
     Pdf,
     AiEps,
 }
@@ -15,6 +16,7 @@ impl ImportKind {
     fn filter(self) -> (&'static str, &'static [&'static str]) {
         match self {
             Self::Dxf => ("DXF", &["dxf"]),
+            Self::HpGl => ("PLT / HP-GL", &["plt", "hpgl"]),
             Self::Pdf => ("PDF", &["pdf"]),
             Self::AiEps => ("Illustrator or EPS", &["ai", "eps", "ps"]),
         }

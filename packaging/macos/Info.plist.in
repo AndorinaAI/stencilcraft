@@ -71,6 +71,12 @@
       <key>CFBundleTypeRole</key><string>Editor</string>
       <key>LSHandlerRank</key><string>Alternate</string>
     </dict>
+    <dict>
+      <key>CFBundleTypeName</key><string>HP-GL Plot</string>
+      <key>CFBundleTypeExtensions</key><array><string>plt</string><string>hpgl</string></array>
+      <key>CFBundleTypeRole</key><string>Editor</string>
+      <key>LSHandlerRank</key><string>Alternate</string>
+    </dict>
   </array>
 
   <key>UTExportedTypeDeclarations</key>

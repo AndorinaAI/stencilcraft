@@ -1,6 +1,7 @@
-//! File import into a StencilCraft document: SVG/SVGZ, DXF, PDF, EPS/PS, Illustrator `.ai`,
-//! and raster images placed as an image object to trace. Detection, reader selection, codecs, and
-//! vector parsing come from craft-libs; this crate maps their neutral results into Stencil data.
+//! File import into a StencilCraft document: SVG/SVGZ, DXF, HP-GL plot files (`.plt`), PDF,
+//! EPS/PS, Illustrator `.ai`, and raster images placed as an image object to trace. Detection,
+//! reader selection, codecs, and vector parsing come from craft-libs; this crate maps their
+//! neutral results into Stencil data.
 //!
 //! Vector art comes in "as is" (1:1, the source page as the board) or fitted to a
 //! page, and open paths whose endpoints meet within a tolerance can be joined into
@@ -9,6 +10,7 @@
 //! colors are retained when they affect Stencil's layer/style mapping.
 
 mod handlers;
+mod plt;
 mod render;
 
 use std::collections::HashMap;
@@ -100,12 +102,21 @@ fn bad(name: &str, message: impl std::fmt::Display) -> ImportError {
 
 /// Read a file (bounded) and import it.
 pub fn import_file(path: &str, options: &ImportOptions) -> Result<Document, ImportError> {
+    import_file_with_warnings(path, options).map(|(doc, _)| doc)
+}
+
+/// [`import_file`], with the HP-GL reader's notes on what it left out or changed, for callers
+/// that can show them. The other readers only print theirs to stderr.
+pub fn import_file_with_warnings(
+    path: &str,
+    options: &ImportOptions,
+) -> Result<(Document, Vec<String>), ImportError> {
     let size = std::fs::metadata(path).map_err(|e| bad(path, e))?.len();
     if size > craft_file_import::MAX_INPUT_BYTES as u64 {
         return Err(bad(path, "the file exceeds the 64 MiB input limit"));
     }
     let bytes = std::fs::read(path).map_err(|e| bad(path, e))?;
-    import_bytes(&bytes, path, options)
+    import_bytes_with_warnings(&bytes, path, options)
 }
 
 /// Import file contents; `name` picks the format when the bytes don't, and labels errors.
@@ -114,12 +125,23 @@ pub fn import_bytes(
     name: &str,
     options: &ImportOptions,
 ) -> Result<Document, ImportError> {
+    import_bytes_with_warnings(bytes, name, options).map(|(doc, _)| doc)
+}
+
+fn import_bytes_with_warnings(
+    bytes: &[u8],
+    name: &str,
+    options: &ImportOptions,
+) -> Result<(Document, Vec<String>), ImportError> {
     if bytes.len() > craft_file_import::MAX_INPUT_BYTES {
         return Err(bad(name, "the file exceeds the 64 MiB input limit"));
     }
+    if let Some(plot) = plt::import(bytes, name, options) {
+        return plot;
+    }
     let format = craft_file_import::format_for(name, bytes)
         .ok_or_else(|| bad(name, "unrecognised or unsupported import format"))?;
-    read_format(format, bytes, name, options)
+    read_format(format, bytes, name, options).map(|doc| (doc, Vec::new()))
 }
 
 pub(crate) fn read_format(

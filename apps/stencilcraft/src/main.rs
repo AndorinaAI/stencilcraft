@@ -1191,7 +1191,7 @@ pub enum TopMenuAction {
     ToggleKerfPreview,
     /// Window › G-code Preview: open or close the live preview panel and its overlay.
     ToggleGcodePreview,
-    /// File › Import › DXF/PDF/AI-EPS.
+    /// File › Import › DXF/PLT/PDF/AI-EPS.
     ImportVector(file_menu::ImportKind),
     /// File › Export › PDF/PNG/JPEG.
     Export(file_menu::ExportKind),
@@ -1660,6 +1660,14 @@ fn main() -> Result<(), String> {
     };
     if nightly {
         options.persistence_path = profile::config_dir().map(|dir| dir.join("eframe.ron"));
+    }
+    // Windows: DirectX 12 alone when a graphics card supports it, so no Vulkan driver is loaded
+    // (some Intel ones crash on load, #364). Without such a card craft-gpu keeps OpenGL in play,
+    // and `WGPU_BACKEND` still wins.
+    if cfg!(windows)
+        && let eframe::egui_wgpu::WgpuSetup::CreateNew(setup) = &mut options.wgpu_options.wgpu_setup
+    {
+        craft_gpu::configure(setup);
     }
     let exit_session = session;
     let app_id = if nightly {
@@ -2386,6 +2394,17 @@ struct OpenedDocument {
     doc: stencilcraft_doc::Document,
     writable: bool,
     source_kind: Option<&'static str>,
+    /// What the reader left out or changed, for the status line.
+    warnings: Vec<String>,
+}
+
+/// `status` followed by what an import left out or changed.
+fn with_warnings(status: String, warnings: &[String]) -> String {
+    if warnings.is_empty() {
+        status
+    } else {
+        format!("{status}. Note: {}", warnings.join("; "))
+    }
 }
 
 fn file_stem_title(path: &str) -> Option<String> {
@@ -2410,6 +2429,7 @@ fn load_document_from_path(
                 doc: imported.doc,
                 writable: false,
                 source_kind: Some("Silhouette Studio"),
+                warnings: Vec::new(),
             });
         }
         Ok(None) => {}
@@ -2424,11 +2444,12 @@ fn load_document_from_path(
                 doc,
                 writable: true,
                 source_kind: None,
+                warnings: Vec::new(),
             })
             .map_err(|e| e.to_string());
     }
-    match stencilcraft_import::import_file(path, options) {
-        Ok(doc) => {
+    match stencilcraft_import::import_file_with_warnings(path, options) {
+        Ok((doc, warnings)) => {
             let label = match ext.map(str::to_ascii_lowercase).as_deref() {
                 Some("svg" | "svgz") => "SVG",
                 Some("dxf") => "DXF",
@@ -2440,6 +2461,7 @@ fn load_document_from_path(
                 doc,
                 writable: false,
                 source_kind: Some(label),
+                warnings,
             })
         }
         Err(import_error) => {
@@ -2458,6 +2480,7 @@ fn load_document_from_path(
                     doc,
                     writable: true,
                     source_kind: None,
+                    warnings: Vec::new(),
                 })
                 .map_err(|_| import_error.to_string())
         }
@@ -2494,6 +2517,7 @@ impl StencilApp {
                         }
                         None => format!("opened {path}"),
                     };
+                    status = with_warnings(std::mem::take(&mut status), &opened.warnings);
                     opened.writable.then(|| path.to_string())
                 }
                 Err(e) => {
@@ -3307,6 +3331,7 @@ impl StencilApp {
                     }
                     None => format!("opened {path}"),
                 };
+                self.status = with_warnings(std::mem::take(&mut self.status), &opened.warnings);
             }
             Err(error) => self.status = format!("open: {error}"),
         }
@@ -5033,10 +5058,13 @@ impl StencilApp {
     pub fn import_svg(&mut self, path: std::path::PathBuf) {
         let options = self.import_options_for(&path);
         let name = path.to_string_lossy();
-        let result =
-            stencilcraft_import::import_file(&name, &options).map_err(|error| error.to_string());
+        let result = stencilcraft_import::import_file_with_warnings(&name, &options)
+            .map_err(|error| error.to_string());
         match result {
-            Ok(document) => self.add_imported_shapes(document, &name),
+            Ok((document, warnings)) => {
+                self.add_imported_shapes(document, &name);
+                self.status = with_warnings(std::mem::take(&mut self.status), &warnings);
+            }
             Err(error) => self.status = error,
         }
     }
@@ -5416,6 +5444,8 @@ impl StencilApp {
                             "svg",
                             "svgz",
                             "dxf",
+                            "plt",
+                            "hpgl",
                             "pdf",
                             "ai",
                             "eps",
@@ -5434,6 +5464,7 @@ impl StencilApp {
                     ("Silhouette Studio", &["studio3", "studio"]),
                     ("SVG", &["svg", "svgz"]),
                     ("DXF / PDF / AI / EPS", &["dxf", "pdf", "ai", "eps", "ps"]),
+                    ("PLT / HP-GL", &["plt", "hpgl"]),
                 ]) {
                     self.open_document(&path.to_string_lossy());
                 }
