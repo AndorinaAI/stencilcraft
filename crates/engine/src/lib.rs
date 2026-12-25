@@ -175,7 +175,7 @@ pub enum Command {
         b: u64,
         operation: BooleanOperation,
     },
-    /// Apply a VectorCraft Pathfinder operation to selected shapes in document order.
+    /// Apply a VectorCraft Pathfinder operation to selected shapes, from back to front.
     #[serde(rename = "shape.pathfinder")]
     ShapePathfinder {
         ids: Vec<u64>,
@@ -1578,11 +1578,7 @@ impl Engine {
                         "shape.pathfinder: shape ids must be unique".to_string(),
                     ));
                 }
-                let ordered_ids: Vec<u64> = self
-                    .doc
-                    .shapes()
-                    .filter_map(|shape| requested.contains(&shape.id).then_some(shape.id))
-                    .collect();
+                let ordered_ids = document::back_to_front(&self.doc, requested);
                 if ordered_ids.len() != ids.len() {
                     let missing = ids
                         .iter()
@@ -2862,12 +2858,11 @@ impl Engine {
                 "{NAME}: no shape has id {id}"
             )));
         }
-        let ordered: Vec<(u64, BezPath)> = self
-            .doc
-            .shapes()
-            .filter(|shape| requested.contains(&shape.id))
-            .map(|shape| (shape.id, shape.path.clone()))
-            .collect();
+        let ordered: Vec<(u64, BezPath)> =
+            document::back_to_front(&self.doc, requested.iter().copied())
+                .into_iter()
+                .filter_map(|id| Some((id, self.doc.get_shape(id)?.path.clone())))
+                .collect();
         let Some(&(base, _)) = ordered.first() else {
             return Err(EngineError::Invalid(format!("{NAME}: nothing selected")));
         };
@@ -3392,7 +3387,7 @@ impl Engine {
                 "{command}: shape ids must be unique"
             )));
         }
-        // `ids` is a back-to-front stack. `shape.pathfinder` normalizes to document
+        // `ids` is a back-to-front stack. `shape.pathfinder` normalizes to
         // paint order; the two-object `shape.boolean` API preserves explicit a/b order.
         let inputs: Vec<_> = ids
             .iter()
@@ -3425,19 +3420,8 @@ impl Engine {
         let command_id = match operation {
             BooleanOperation::Union => "object.pathfinder.unite",
             BooleanOperation::Difference if command == "shape.boolean" => {
-                let paint_order: BTreeMap<u64, usize> = self
-                    .doc
-                    .shapes()
-                    .enumerate()
-                    .map(|(index, shape)| (shape.id, index))
-                    .collect();
-                let a_is_front = ids.first().zip(ids.get(1)).is_some_and(|(a, b)| {
-                    paint_order
-                        .get(a)
-                        .zip(paint_order.get(b))
-                        .is_some_and(|(a, b)| a > b)
-                });
-                if a_is_front {
+                let front = document::back_to_front(&self.doc, ids.iter().copied()).pop();
+                if front == ids.first().copied() {
                     "object.pathfinder.minusBack"
                 } else {
                     "object.pathfinder.minusFront"
@@ -3579,7 +3563,7 @@ impl Engine {
         Ok(Effect::ShapesAdded { ids })
     }
 
-    /// Unique, existing shapes in document order.
+    /// Unique, existing shapes from back to front.
     fn selected_shapes(
         &self,
         ids: &[u64],
@@ -3592,11 +3576,9 @@ impl Engine {
                 "{command}: expected one or more unique shape ids"
             )));
         }
-        let requested: std::collections::BTreeSet<u64> = ids.iter().copied().collect();
-        let shapes = self
-            .doc
-            .shapes()
-            .filter(|shape| requested.contains(&shape.id))
+        let shapes = document::back_to_front(&self.doc, ids.iter().copied())
+            .into_iter()
+            .filter_map(|id| self.doc.get_shape(id))
             .map(|shape| {
                 (
                     shape.path.clone(),
