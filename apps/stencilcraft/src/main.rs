@@ -6880,7 +6880,7 @@ impl StencilApp {
                 label,
                 value,
                 -10000.0..=10000.0,
-                "mm",
+                "{n} mm",
                 &self.locale_numbers,
             );
         }
@@ -6890,7 +6890,7 @@ impl StencilApp {
             if qr { "Side" } else { "Width" },
             &mut draft.width,
             0.1..=10000.0,
-            "mm",
+            "{n} mm",
             &self.locale_numbers,
         );
         if !qr {
@@ -6900,7 +6900,7 @@ impl StencilApp {
                 "Height",
                 &mut draft.height,
                 0.1..=10000.0,
-                "mm",
+                "{n} mm",
                 &self.locale_numbers,
             );
         }
@@ -16077,6 +16077,108 @@ profiles = [
         assert_eq!(app.kerf_draft, None);
         assert_eq!(app.kerf_draft_source, None);
         assert!((app.engine.doc.kerf.width_mm - 0.4).abs() < 1e-9);
+    }
+
+    #[test]
+    fn barcode_controls_respects_display_length_unit() {
+        use eframe::egui::accesskit::Role;
+        use egui_kittest::{
+            Harness,
+            kittest::{NodeT as _, Queryable as _},
+        };
+        use stencilcraft_engine::barcode::Symbology;
+        use stencilcraft_ui_egui::LengthUnit;
+
+        struct ResetUnit(LengthUnit);
+        impl Drop for ResetUnit {
+            fn drop(&mut self) {
+                stencilcraft_ui_egui::set_length_unit(self.0);
+            }
+        }
+        let _reset = ResetUnit(stencilcraft_ui_egui::length_unit());
+        stencilcraft_ui_egui::set_length_unit(LengthUnit::Inches);
+
+        let mut app = StencilApp::new(None);
+        app.barcode.symbology = Symbology::Qr;
+        app.barcode.x = 25.4;
+        app.barcode.y = 50.8;
+        app.barcode.width = 25.4;
+        app.barcode.height = 12.7;
+
+        let mut h = Harness::builder()
+            .with_size([400.0, 600.0])
+            .with_context_setup(|ctx| {
+                crate::framework::install_headless(ctx).expect("install runtime");
+            })
+            .build_ui_state(
+                |ui, app: &mut StencilApp| {
+                    app.barcode_controls(ui);
+                },
+                app,
+            );
+        h.run();
+
+        let x = h.get_by_role_and_label(Role::SpinButton, "X");
+        let y = h.get_by_role_and_label(Role::SpinButton, "Y");
+        let side = h.get_by_role_and_label(Role::SpinButton, "Side");
+        assert!(
+            x.accesskit_node()
+                .numeric_value()
+                .is_some_and(|v| (v - 1.0).abs() < 1e-6),
+            "X should show 1.0 in for 25.4 mm, got {:?}",
+            x.accesskit_node().numeric_value()
+        );
+        assert!(
+            y.accesskit_node()
+                .numeric_value()
+                .is_some_and(|v| (v - 2.0).abs() < 1e-6),
+            "Y should show 2.0 in for 50.8 mm, got {:?}",
+            y.accesskit_node().numeric_value()
+        );
+        assert!(
+            side.accesskit_node()
+                .numeric_value()
+                .is_some_and(|v| (v - 1.0).abs() < 1e-6),
+            "Side should show 1.0 in for 25.4 mm, got {:?}",
+            side.accesskit_node().numeric_value()
+        );
+
+        side.set_value_accesskit(2.0);
+        h.run_steps(5);
+        assert!(
+            (h.state().barcode.width - 50.8).abs() < 1e-6,
+            "Setting Side to 2.0 in should store 50.8 mm, got {}",
+            h.state().barcode.width
+        );
+
+        h.state_mut().barcode.symbology = Symbology::Code128;
+        h.run();
+        let width = h.get_by_role_and_label(Role::SpinButton, "Width");
+        let height = h.get_by_role_and_label(Role::SpinButton, "Height");
+        assert!(
+            width
+                .accesskit_node()
+                .numeric_value()
+                .is_some_and(|v| (v - 2.0).abs() < 1e-6),
+            "Width should show 2.0 in for 50.8 mm, got {:?}",
+            width.accesskit_node().numeric_value()
+        );
+        assert!(
+            height
+                .accesskit_node()
+                .numeric_value()
+                .is_some_and(|v| (v - 0.5).abs() < 1e-6),
+            "Height should show 0.5 in for 12.7 mm, got {:?}",
+            height.accesskit_node().numeric_value()
+        );
+
+        height.set_value_accesskit(1.5);
+        h.run_steps(5);
+        assert!(
+            (h.state().barcode.height - 38.1).abs() < 1e-6,
+            "Setting Height to 1.5 in should store 38.1 mm, got {}",
+            h.state().barcode.height
+        );
     }
 }
 
