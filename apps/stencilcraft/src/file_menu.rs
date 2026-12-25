@@ -269,8 +269,7 @@ impl StencilApp {
                 self.reset_geo_state();
                 self.view_initialized = false;
                 self.last_board = None;
-                self.status = format!("reverted {path}");
-                self.status.push_str(&opened.left_out);
+                self.status = crate::with_warnings(format!("reverted {path}"), &opened.warnings);
             }
             Err(error) => self.status = format!("revert: {error}"),
         }
