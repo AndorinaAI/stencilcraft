@@ -404,7 +404,9 @@ kept from the real outline; needs `nest`), `rotation_step_deg` (0 or 1–180, de
 most 36 angles), `mirror_on` / `mirror_off`
 (mat indices; iron-on, HTV and Infusible Ink materials mirror automatically), `page`
 (`width_mm`, `height_mm` default US Letter; `marks` `silhouette`/`cricut`/`four-corner`;
-`mark_length_mm` 20, `mark_thickness_mm` 0.5, `mark_inset_mm` 15.9). Pieces are grouped onto
+`mark_length_mm` 20, `mark_thickness_mm` 0.5, `mark_inset_mm` 15.9; `compact` moves the right
+and bottom marks in to the pieces, not for Cricut machines and only with `bleed_mm` up to
+2, see [`print-cut.md`](print-cut.md)). Pieces are grouped onto
 mats by print-then-cut / material / colour. A piece too big for the mat (or for the machine's
 Print Then Cut maximum) is an error naming the shape and the limit. Mat coordinates are mm
 from the top-left of the cut area, y down the mat; each placement carries its

@@ -993,6 +993,7 @@ fn mats_schema() -> serde_json::Value {
             "width_mm": number, "height_mm": number,
             "marks": {"type": "string", "enum": ["silhouette", "cricut", "four-corner"]},
             "mark_length_mm": number, "mark_thickness_mm": number, "mark_inset_mm": number,
+            "compact": {"type": "boolean", "description": "Move the right and bottom marks in to the artwork (default false; not for Cricut machines; bleed_mm at most 2)"},
         }},
     })
 }
