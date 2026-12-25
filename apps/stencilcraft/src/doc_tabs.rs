@@ -97,6 +97,8 @@ impl StencilApp {
             && self.engine.doc == self.saved_document
             && self.engine.doc.shapes().next().is_none()
             && self.engine.doc.images.is_empty()
+            && self.pen_resumed.is_none()
+            && self.pen_draft.as_ref().is_none_or(|d| d.knots.len() < 2)
     }
 
     /// Whether the live document has unsaved changes.
@@ -271,12 +273,25 @@ impl StencilApp {
             return true;
         }
         let _ = self.finish_pen_draft(false, false);
-        self.pen_draft.is_none()
+        if self.pen_draft.is_none() {
+            self.reset_pen_tool();
+            true
+        } else {
+            false
+        }
     }
 
     /// Show tab `id`'s document.
     pub fn switch_tab(&mut self, id: u64) {
         if id == self.tabs.active {
+            return;
+        }
+        if !self
+            .tabs
+            .entries
+            .iter()
+            .any(|e| e.id == id && e.slot.is_some())
+        {
             return;
         }
         if !self.commit_live_pen_before_tab_change() {
@@ -333,6 +348,13 @@ impl StencilApp {
     /// New and Open land in the live tab when it is blank, else in a new one. `false` when
     /// no tab could be opened.
     pub fn tab_for_new_document(&mut self) -> bool {
+        if !self.tab_is_blank() && self.tabs.entries.len() >= MAX_TABS {
+            self.status = format!("at most {MAX_TABS} documents can be open; close one first");
+            return false;
+        }
+        if !self.commit_live_pen_before_tab_change() {
+            return false;
+        }
         self.tab_is_blank() || self.open_blank_tab()
     }
 
@@ -405,10 +427,10 @@ impl StencilApp {
         let Some(at) = self.tabs.entries.iter().position(|e| e.id == id) else {
             return;
         };
-        if let Some(recovery) = &self.stores.recovery {
-            let _ = recovery.discard(&self.recovery_key(id));
-        }
         if self.tabs.entries.len() == 1 {
+            if let Some(recovery) = &self.stores.recovery {
+                let _ = recovery.discard(&self.recovery_key(id));
+            }
             self.end_live_drafts();
             self.engine = stencilcraft_engine::Engine::default();
             #[cfg(target_arch = "wasm32")]
@@ -424,6 +446,8 @@ impl StencilApp {
             return;
         }
         if id == self.tabs.active {
+            // The closing tab's draft is discarded, not committed.
+            self.reset_pen_tool();
             // Show the neighbour: the next tab, else the one before.
             let neighbour = self
                 .tabs
@@ -433,7 +457,14 @@ impl StencilApp {
                 .map(|e| e.id);
             if let Some(next) = neighbour {
                 self.switch_tab(next);
+                // A switch that did not happen keeps the closing tab in place.
+                if self.tabs.active == id {
+                    return;
+                }
             }
+        }
+        if let Some(recovery) = &self.stores.recovery {
+            let _ = recovery.discard(&self.recovery_key(id));
         }
         self.tabs.entries.retain(|e| e.id != id);
     }

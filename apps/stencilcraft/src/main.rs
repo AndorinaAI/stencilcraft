@@ -3726,7 +3726,9 @@ impl StencilApp {
     pub fn open_document(&mut self, path: &str) {
         if let Some(id) = self.tab_with_path(path) {
             self.switch_tab(id);
-            self.status = format!("{path} is open");
+            if self.tabs.active == id {
+                self.status = format!("{path} is open");
+            }
             return;
         }
         let options = self.import_options_for(std::path::Path::new(path));
@@ -18684,6 +18686,124 @@ profiles = [
         );
         assert!(app.engine.undo());
         assert_eq!(app.engine.doc.get_shape(1).expect("shape").path, initial);
+    }
+
+    #[test]
+    fn pen_tab_for_new_document_commits_draft_on_blank_tab_and_opens_new_tab() {
+        let (ctx, mut app) = pen_harness();
+        app.doc_title = "Untitled-1".to_string();
+        let tab1 = app.tabs.active;
+        let p0 = app
+            .view
+            .world_to_screen(stencilcraft_geom::Point::new(100.0, 120.0));
+        let p1 = app
+            .view
+            .world_to_screen(stencilcraft_geom::Point::new(180.0, 120.0));
+
+        assert_eq!(app.next_untitled(), "Untitled-1");
+
+        // 2-anchor draft on an otherwise blank Untitled-1 tab.
+        pen_click(&ctx, &mut app, p0);
+        pen_click(&ctx, &mut app, p1);
+        assert_eq!(app.pen_draft.as_ref().map(|d| d.knots.len()), Some(2));
+        assert_eq!(app.next_untitled(), "Untitled-2");
+
+        // Switching to a nonexistent tab must leave the draft intact.
+        app.switch_tab(999);
+        assert_eq!(app.tabs.active, tab1);
+        assert_eq!(app.pen_draft.as_ref().map(|d| d.knots.len()), Some(2));
+
+        // New/Open commits the draft into tab 1 and opens a fresh tab 2.
+        assert!(app.tab_for_new_document());
+        let tab2 = app.tabs.active;
+        assert_ne!(tab1, tab2);
+        assert_eq!(app.tabs.entries.len(), 2);
+        assert!(app.pen_draft.is_none());
+        assert_eq!(app.engine.doc.shape_count(), 0);
+
+        // A 1-anchor stub on a blank tab is discarded and the blank tab is reused.
+        frame(&ctx, &mut app, vec![], StencilApp::canvas_body);
+        pen_click(&ctx, &mut app, p0);
+        assert_eq!(app.pen_draft.as_ref().map(|d| d.knots.len()), Some(1));
+        assert!(app.tab_for_new_document());
+        assert_eq!(app.tabs.active, tab2);
+        assert_eq!(app.tabs.entries.len(), 2);
+        assert!(app.pen_draft.is_none());
+
+        app.switch_tab(tab1);
+        assert_eq!(app.engine.doc.shape_count(), 1);
+        assert_eq!(
+            app.engine
+                .doc
+                .get_shape(1)
+                .expect("shape")
+                .path
+                .elements()
+                .len(),
+            2
+        );
+    }
+
+    #[test]
+    fn pen_close_active_tab_discards_draft_and_open_document_preserves_refusal_status() {
+        let (ctx, mut app) = pen_harness();
+        let tab1 = app.tabs.active;
+        let mut initial = stencilcraft_geom::BezPath::new();
+        initial.move_to((100.0, 120.0));
+        initial.line_to((180.0, 120.0));
+        app.run_command(Command::ShapeAddPath {
+            path: initial.clone(),
+            style: CutStyle::Cut,
+        });
+
+        let already_open = "/tmp/sc-already-open.stencilcraft";
+        assert!(app.open_blank_tab());
+        let tab2 = app.tabs.active;
+        app.open_path = Some(already_open.to_string());
+        app.switch_tab(tab1);
+        frame(&ctx, &mut app, vec![], StencilApp::canvas_body);
+
+        let p_end = app
+            .view
+            .world_to_screen(stencilcraft_geom::Point::new(180.0, 120.0));
+        let p_new = app
+            .view
+            .world_to_screen(stencilcraft_geom::Point::new(220.0, 160.0));
+        pen_click(&ctx, &mut app, p_end);
+        pen_click(&ctx, &mut app, p_new);
+        assert_eq!(app.pen_draft.as_ref().map(|d| d.knots.len()), Some(3));
+        assert!(app.pen_resumed.is_some());
+
+        // Locking the resumed shape makes open_document keep tab 1 and its refusal status.
+        app.engine.doc.get_shape_mut(1).expect("shape").locked = true;
+        app.open_document(already_open);
+        assert_eq!(app.tabs.active, tab1);
+        assert!(app.pen_draft.is_some());
+        assert!(
+            app.status.contains("locked"),
+            "expected refusal status, got {}",
+            app.status
+        );
+        assert!(!app.status.contains("is open"), "status={}", app.status);
+
+        // Closing the active tab discards the blocked draft and leaves tab 2 active.
+        app.close_tab(tab1);
+        assert_eq!(app.tabs.entries.len(), 1);
+        assert_eq!(app.tabs.active, tab2);
+        assert_eq!(app.tabs.entries[0].id, tab2);
+        assert!(app.pen_draft.is_none());
+        assert!(app.pen_resumed.is_none());
+
+        // Also verify closing an unlocked active tab discards its uncommitted Pen draft.
+        app.active_tool = ActiveTool::Pen;
+        frame(&ctx, &mut app, vec![], StencilApp::canvas_body);
+        pen_click(&ctx, &mut app, p_end);
+        pen_click(&ctx, &mut app, p_new);
+        assert_eq!(app.pen_draft.as_ref().map(|d| d.knots.len()), Some(2));
+        app.close_tab(tab2);
+        assert_eq!(app.tabs.entries.len(), 1);
+        assert!(app.pen_draft.is_none());
+        assert_eq!(app.engine.doc.shape_count(), 0);
     }
 }
 
