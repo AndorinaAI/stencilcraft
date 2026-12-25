@@ -80,6 +80,10 @@ struct Mapper {
     desktop: bool,
     clipped: bool,
     unsized_page: bool,
+    /// Shapes with neither fill nor outline.
+    unpainted: usize,
+    /// Fills or records could not be read, so a shape without paint may have had some.
+    keep_unpainted: bool,
 }
 
 impl Mapper {
@@ -96,6 +100,8 @@ impl Mapper {
             desktop: false,
             clipped: false,
             unsized_page: false,
+            unpainted: 0,
+            keep_unpainted: false,
         }
     }
 
@@ -104,11 +110,23 @@ impl Mapper {
         // with y down. This is the one place that converts.
         let scale = Unit::Pt.mm_per_unit();
         let to_mm = Affine::new([scale, 0.0, 0.0, -scale, 0.0, 0.0]);
+        self.keep_unpainted = drawing
+            .warnings
+            .iter()
+            .any(|w| matches!(w, Warning::UnsupportedFills | Warning::Damaged));
         let mut left = 0.0;
         for (index, page) in drawing.pages.iter().enumerate() {
             let first = self.doc.shapes.len();
             // Both lists run front to back. Master layers show on every page, under its own art.
-            for layer in page.layers.iter().chain(&drawing.master).rev() {
+            let counted = (self.texts, self.bitmaps, self.unpainted);
+            for layer in drawing.master.iter().rev() {
+                self.layer(layer, to_mm)?;
+            }
+            // The warnings count what the file holds: master art once, not once a page.
+            if index > 0 {
+                (self.texts, self.bitmaps, self.unpainted) = counted;
+            }
+            for layer in page.layers.iter().rev() {
                 self.layer(layer, to_mm)?;
             }
             let size = page
@@ -268,6 +286,13 @@ impl Mapper {
         if path.elements().is_empty() || !path.is_finite() {
             return Ok(());
         }
+        // Frames and spacers that show nothing must not be cut, as with other vector imports.
+        if shape.fill.is_none() && shape.outline.is_none() {
+            self.unpainted += 1;
+            if !self.keep_unpainted {
+                return Ok(());
+            }
+        }
         if self.doc.shapes.len() >= MAX_SHAPES {
             return Err(format!("more than {MAX_SHAPES} paths"));
         }
@@ -318,6 +343,14 @@ impl Mapper {
                 "text object(s) left out: convert text to curves in the source file",
             ),
             (left_out.bitmaps + self.bitmaps, "bitmap(s) left out"),
+            (
+                self.unpainted,
+                if self.keep_unpainted {
+                    "shape(s) without fill or outline kept: parts of the file could not be read"
+                } else {
+                    "shape(s) without fill or outline left out"
+                },
+            ),
             (
                 left_out.linked_groups,
                 "blend, contour or brush group(s) left out",
@@ -460,8 +493,9 @@ mod tests {
 
     #[test]
     fn a_written_drawing_comes_in_at_physical_size_and_says_what_it_leaves_out() {
-        // A 720 × 360 pt page with a 72 pt square up and right of its centre, and a hidden one.
-        let square = |hidden| {
+        // A 720 × 360 pt page with a 72 pt square up and right of its centre, a hidden one and
+        // one that shows nothing.
+        let square = |fill, hidden| {
             let mut shape = model::Shape::new(
                 model::Geometry::Rect {
                     w: 72.0,
@@ -469,12 +503,13 @@ mod tests {
                     radii: [0.0; 4],
                 },
                 model::Matrix([1.0, 0.0, 0.0, 1.0, 72.0, 36.0]),
-                Some(model::Color::Rgb([1.0, 0.0, 0.0])),
+                fill,
                 None,
             );
             shape.flags.hidden = hidden;
             model::Object::Shape(Box::new(shape))
         };
+        let red = Some(model::Color::Rgb([1.0, 0.0, 0.0]));
         let drawing = model::Drawing {
             version: 0,
             page_size: Some((720.0, 360.0)),
@@ -484,7 +519,11 @@ mod tests {
                     name: "Art".into(),
                     kind: model::LayerKind::Drawing,
                     flags: model::Flags::default(),
-                    objects: vec![square(false), square(true)],
+                    objects: vec![
+                        square(red.clone(), false),
+                        square(red, true),
+                        square(None, false),
+                    ],
                     guides: Vec::new(),
                 }],
             }],
@@ -506,5 +545,10 @@ mod tests {
         assert!(bounds.x0 > doc.board.width_mm / 2.0 && bounds.y1 < doc.board.height_mm / 2.0);
         assert_eq!(doc.operations[0].color.as_deref(), Some("#ff0000"));
         assert!(warnings.iter().any(|w| w.contains("hidden")));
+        assert!(
+            warnings
+                .iter()
+                .any(|w| w.contains("without fill or outline"))
+        );
     }
 }

@@ -490,13 +490,17 @@ imports without those parts; what was skipped is printed to the server's stderr 
 `.cdr` drawings (versions 1 to 27, and `.cdt` templates) and `.cmx` files come in at their
 physical size, with the pages side by side. Opened as a new document (desktop Open, CLI
 `import`), the first page is the board, layers split by outline colour (fill colour for a
-shape without an outline) with one operation each, and groups and both colours are kept.
+shape without an outline) with one operation each, and groups and both colours are kept. One
+exception: with `join` on (the default), an open single-contour path outside a group is
+rebuilt, takes its operation's colour as line colour and loses its fill colour.
 Importing into an open document (`import_file`, desktop Import) adds the shapes with their
 groups and colours, without those layers, operations or page frames; CLI `import --into`
 adds the paths only. Outline widths, text, bitmaps, blend, contour and brush groups, hidden
 objects, objects beside the pages and guidelines are not imported, and clipping is not
-applied. `import_file` lists what was left out in `warnings`; the desktop shows it in the
-status line and the CLI prints it to stderr.
+applied. Shapes with neither fill nor outline are left out too; if some fills or records
+could not be read they are kept, as they may have had paint. `import_file` lists what was
+left out in `warnings`; the desktop shows it in the status line and the CLI prints it to
+stderr.
 
 `image_trace` turns a placed image into closed paths. `options` (all optional):
 
