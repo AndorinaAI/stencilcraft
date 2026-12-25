@@ -10,6 +10,7 @@
 
 pub mod hardware;
 pub use hardware::HardwareCommand;
+pub mod barcode;
 pub mod cut_tools;
 pub mod document;
 pub mod generate;
@@ -625,6 +626,9 @@ pub enum Command {
         ids: Vec<u64>,
     },
     // Generators and effects: params and behaviour in `generate.rs` and `docs/mcp.md`.
+    /// Add one filled compound path, preserving the quiet margin inside the requested box.
+    #[serde(rename = "generate.barcode")]
+    GenerateBarcode(barcode::Barcode),
     #[serde(rename = "generate.shape")]
     GenerateShape(generate::ShapeArgs),
     #[serde(rename = "generate.score-line")]
@@ -2297,6 +2301,7 @@ impl Engine {
             | Command::SelectSameFill { .. }
             | Command::SelectSameStroke { .. }
             | Command::SelectInverse { .. } => self.query(&command),
+            Command::GenerateBarcode(args) => self.add_barcode(args),
             Command::GenerateShape(_)
             | Command::GenerateScoreLine(_)
             | Command::GenerateFill(_)

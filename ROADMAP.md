@@ -102,6 +102,9 @@ Completed items should be marked here only when behavior is usable end-to-end.
 
 ## Progress log
 
+- 2026-12-24 — Tools › Barcode and QR code places Code 128 or QR artwork in one undo step
+  (#338). The `generate_barcode` MCP tool and `generate.barcode` command use the same
+  geometry. Adjacent dark modules share a contour so the cutter skips internal edges.
 - 2026-12-25 — A shape stays in the operations it was put in when another one is drawn, moved or
   deleted (#375). Before, every edit in the drawing engine added all shapes to a plain cut or
   engrave operation as well, so score lines were cut through. Pieces from Knife, Eraser, Release
