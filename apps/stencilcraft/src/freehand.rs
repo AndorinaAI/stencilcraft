@@ -35,6 +35,75 @@ pub enum CloseState {
     Ready,
 }
 
+/// Result of previewing a freehand stroke before release.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Preview {
+    pub path: BezPath,
+    pub close_state: CloseState,
+}
+
+fn max_distance_from_first(points: &[Point], extra: Option<Point>) -> f64 {
+    let Some(first) = points.first() else {
+        return 0.0;
+    };
+    points
+        .iter()
+        .copied()
+        .chain(extra)
+        .map(|p| (p - *first).hypot())
+        .filter(|d| d.is_finite())
+        .fold(0.0_f64, f64::max)
+}
+
+fn finalize_points(
+    points: &[Point],
+    smooth: bool,
+    base_tolerance: f64,
+    close_radius: f64,
+    max_dist: f64,
+) -> Option<(Vec<Point>, bool)> {
+    let (first, last) = (points.first()?, points.last()?);
+    let closed_candidate = close_radius > 0.0
+        && points.len() >= 4
+        && max_dist > close_radius * 0.25
+        && (*last - *first).hypot() <= close_radius.min(max_dist * 0.5);
+    let mut pts = points.to_vec();
+    if closed_candidate {
+        // Only trim tiny trailing hooks right on top of the start so a larger close radius
+        // does not chew off the final closing arc.
+        let hook_radius = close_radius
+            .min(max_dist * 0.25)
+            .min((base_tolerance * 4.0).max(close_radius * 0.25));
+        while pts.len() > 3
+            && pts
+                .last()
+                .is_some_and(|p| (*p - *first).hypot() <= hook_radius)
+        {
+            pts.pop();
+        }
+    }
+    let tolerance = if smooth {
+        base_tolerance * 8.0
+    } else {
+        base_tolerance
+    };
+    let mut kept = simplify(&pts, tolerance);
+    // Simplifying always keeps the first sample; on a closed loop that start is just a
+    // seam, so drop it when the loop passes close enough without it.
+    if closed_candidate
+        && kept.len() > 4
+        && let (Some(start), Some(before), Some(after)) = (kept.first(), kept.last(), kept.get(1))
+        && distance_to_segment(*start, *before, *after) <= tolerance
+    {
+        kept.remove(0);
+    }
+    if kept.len() < 2 {
+        return None;
+    }
+    let closed = closed_candidate && kept.len() >= 3;
+    Some((kept, closed))
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Stroke {
     pub points: Vec<Point>,
@@ -57,124 +126,98 @@ impl Stroke {
         self.points.push(at);
     }
 
-    /// The farthest Euclidean distance (mm) reached from the first sample.
-    pub fn max_distance_from_start(&self) -> f64 {
-        let Some(first) = self.points.first() else {
-            return 0.0;
-        };
-        self.points
-            .iter()
-            .map(|p| (*p - *first).hypot())
-            .fold(0.0_f64, f64::max)
-    }
-
-    /// Auto-close state given an optional live pointer position `end`.
-    /// When the stroke has already reached [`MAX_SAMPLES`], `end` is ignored because new samples
-    /// will be dropped by [`Self::push`].
-    pub fn close_state(&self, end: Option<Point>, close_radius: f64) -> CloseState {
-        let max_dist = self.max_distance_from_start();
-        self.close_state_with_max(end, close_radius, max_dist)
-    }
-
-    fn close_state_with_max(
+    /// Preview the stroke geometry and auto-close state for an optional live pointer `end`.
+    /// Shares the same finalization rules and [`MAX_SAMPLES`] cap as [`Self::push`] and
+    /// [`Self::finish`], so the indicator only reports `Ready` when releasing produces a closed
+    /// path.
+    pub fn preview(
         &self,
         end: Option<Point>,
+        smooth: bool,
+        tolerance: f64,
         close_radius: f64,
-        max_dist: f64,
-    ) -> CloseState {
+    ) -> Preview {
+        let base_tolerance = sanitize_non_negative(tolerance);
         let close_radius = sanitize_non_negative(close_radius);
-        if close_radius <= 0.0 {
-            return CloseState::Inactive;
-        }
-        let Some(first) = self.points.first() else {
-            return CloseState::Inactive;
+        let Some(first) = self.points.first().copied() else {
+            return Preview {
+                path: BezPath::new(),
+                close_state: CloseState::Inactive,
+            };
         };
-        if max_dist <= close_radius * 0.25 {
-            return CloseState::Inactive;
-        }
-        if self.points.len() < 4 {
-            return CloseState::Armed;
-        }
-        let end = if self.points.len() >= MAX_SAMPLES {
-            self.points.last().copied()
+        let live_end = (self.points.len() < MAX_SAMPLES)
+            .then_some(end)
+            .flatten()
+            .filter(|p| p.x.is_finite() && p.y.is_finite());
+        let max_dist = max_distance_from_first(&self.points, live_end);
+        let close_state = if close_radius <= 0.0 || max_dist <= close_radius * 0.25 {
+            CloseState::Inactive
         } else {
-            end.filter(|p| p.x.is_finite() && p.y.is_finite())
-                .or_else(|| self.points.last().copied())
+            let prospective_len = self.points.len() + usize::from(live_end.is_some());
+            let check_end = live_end.or_else(|| self.points.last().copied());
+            let in_range = prospective_len >= 4
+                && check_end
+                    .is_some_and(|e| (e - first).hypot() <= close_radius.min(max_dist * 0.5));
+            if !in_range {
+                CloseState::Armed
+            } else {
+                let mut prospective = self.points.clone();
+                if let Some(end) = live_end {
+                    prospective.push(end);
+                }
+                if finalize_points(&prospective, smooth, base_tolerance, close_radius, max_dist)
+                    .is_some_and(|(_, closed)| closed)
+                {
+                    CloseState::Ready
+                } else {
+                    CloseState::Armed
+                }
+            }
         };
-        if let Some(end) = end
-            && (end - *first).hypot() <= close_radius.min(max_dist * 0.5)
-        {
-            CloseState::Ready
+        let path = if close_state == CloseState::Ready {
+            let mut preview_pts = self.points.clone();
+            if let Some(end) = live_end
+                && preview_pts
+                    .last()
+                    .is_none_or(|last| (end - *last).hypot() > 1e-6)
+            {
+                preview_pts.push(end);
+            }
+            polyline(&preview_pts, true)
         } else {
-            CloseState::Armed
-        }
+            polyline(&self.points, false)
+        };
+        Preview { path, close_state }
     }
 
     /// Whether the stroke has moved meaningfully away from its start point relative to `close_radius`.
     #[cfg(test)]
     pub fn has_left_start(&self, close_radius: f64) -> bool {
-        !matches!(self.close_state(None, close_radius), CloseState::Inactive)
-    }
-
-    /// Whether ending the stroke at `end` (or its last sample when `None`) should close the path.
-    #[cfg(test)]
-    pub fn can_close_at(&self, end: Option<Point>, close_radius: f64) -> bool {
-        self.close_state(end, close_radius) == CloseState::Ready
+        !matches!(
+            self.preview(None, false, 0.1, close_radius).close_state,
+            CloseState::Inactive
+        )
     }
 
     /// Whether the stroke's current end is in range to close on its start.
     #[cfg(test)]
     pub fn can_close(&self, close_radius: f64) -> bool {
-        self.can_close_at(None, close_radius)
+        self.preview(None, false, 0.1, close_radius).close_state == CloseState::Ready
     }
 
     /// The finished path: `tolerance` (mm) is how far the result may stray from the samples;
     /// the stroke closes when its end is within `close_radius` (mm) of its start after leaving it.
     /// `None` when the stroke is too short to be a line.
     pub fn finish(&self, smooth: bool, tolerance: f64, close_radius: f64) -> Option<BezPath> {
-        let first = self.points.first()?;
         let base_tolerance = sanitize_non_negative(tolerance);
         let close_radius = sanitize_non_negative(close_radius);
-        let max_dist = self.max_distance_from_start();
-        let closed = self.close_state_with_max(None, close_radius, max_dist) == CloseState::Ready;
-        let mut points = self.points.clone();
-        if closed {
-            // Only trim tiny trailing hooks right on top of the start so a larger close radius
-            // does not chew off the final closing arc.
-            let hook_radius = close_radius
-                .min(max_dist * 0.25)
-                .min((base_tolerance * 4.0).max(close_radius * 0.25));
-            while points.len() > 3
-                && points
-                    .last()
-                    .is_some_and(|p| (*p - *first).hypot() <= hook_radius)
-            {
-                points.pop();
-            }
-        }
-        let tolerance = if smooth {
-            base_tolerance * 8.0
-        } else {
-            base_tolerance
-        };
-        let mut kept = simplify(&points, tolerance);
-        // Simplifying always keeps the first sample; on a closed loop that start is just a
-        // seam, so drop it when the loop passes close enough without it.
-        if closed
-            && kept.len() > 4
-            && let (Some(start), Some(before), Some(after)) =
-                (kept.first(), kept.last(), kept.get(1))
-            && distance_to_segment(*start, *before, *after) <= tolerance
-        {
-            kept.remove(0);
-        }
-        if kept.len() < 2 {
-            return None;
-        }
+        let max_dist = max_distance_from_first(&self.points, None);
+        let (kept, closed) =
+            finalize_points(&self.points, smooth, base_tolerance, close_radius, max_dist)?;
         Some(if smooth {
-            curve_through(&kept, closed && kept.len() >= 3)
+            curve_through(&kept, closed)
         } else {
-            polyline(&kept, closed && kept.len() >= 3)
+            polyline(&kept, closed)
         })
     }
 }
@@ -389,35 +432,158 @@ mod tests {
         );
     }
 
+    fn is_closed(path: &BezPath) -> bool {
+        path.elements()
+            .last()
+            .is_some_and(|e| e.end_point().is_none())
+    }
+
     #[test]
-    fn close_state_transitions_and_respects_sample_cap() {
+    fn preview_readiness_matches_release_closure_across_cases() {
         let mut s = Stroke::default();
-        assert_eq!(s.close_state(None, 16.0), CloseState::Inactive);
+        assert_eq!(
+            s.preview(None, false, SIMPLIFY_PX, AUTO_CLOSE_RADIUS_PX)
+                .close_state,
+            CloseState::Inactive
+        );
         s.push(Point::new(0.0, 0.0), 0.0);
         s.push(Point::new(2.0, 0.0), 0.0);
-        assert_eq!(s.close_state(None, 16.0), CloseState::Inactive);
-        s.push(Point::new(20.0, 0.0), 0.0);
-        assert_eq!(s.close_state(None, 16.0), CloseState::Armed);
-        s.push(Point::new(20.0, 20.0), 0.0);
-        assert_eq!(s.close_state(None, 16.0), CloseState::Armed);
         assert_eq!(
-            s.close_state(Some(Point::new(1.0, 1.0)), 16.0),
+            s.preview(None, false, SIMPLIFY_PX, AUTO_CLOSE_RADIUS_PX)
+                .close_state,
+            CloseState::Inactive
+        );
+        s.push(Point::new(20.0, 0.0), 0.0);
+        assert_eq!(
+            s.preview(None, false, SIMPLIFY_PX, AUTO_CLOSE_RADIUS_PX)
+                .close_state,
+            CloseState::Armed
+        );
+        s.push(Point::new(20.0, 20.0), 0.0);
+        assert_eq!(
+            s.preview(None, false, SIMPLIFY_PX, AUTO_CLOSE_RADIUS_PX)
+                .close_state,
+            CloseState::Armed
+        );
+        assert_eq!(
+            s.preview(
+                Some(Point::new(1.0, 1.0)),
+                false,
+                SIMPLIFY_PX,
+                AUTO_CLOSE_RADIUS_PX
+            )
+            .close_state,
             CloseState::Ready
         );
         assert_eq!(
-            s.close_state(Some(Point::new(1.0, 1.0)), 0.0),
+            s.preview(Some(Point::new(1.0, 1.0)), false, SIMPLIFY_PX, 0.0)
+                .close_state,
             CloseState::Inactive
         );
 
-        let mut capped = Stroke::default();
-        for i in 0..MAX_SAMPLES {
-            capped.push(Point::new(i as f64, 0.0), 0.0);
-        }
-        assert_eq!(capped.points.len(), MAX_SAMPLES);
-        assert_eq!(
-            capped.close_state(Some(Point::new(0.0, 0.0)), 16.0),
-            CloseState::Armed,
-            "at MAX_SAMPLES a live end near start must not preview Ready when tail is far"
+        let check = |pts: &[(f64, f64)], end: Option<(f64, f64)>, smooth: bool, radius: f64| {
+            let s = stroke(pts.iter().copied());
+            let end_pt = end.map(|(x, y)| Point::new(x, y));
+            let preview = s.preview(end_pt, smooth, SIMPLIFY_PX, radius);
+            let mut released = s.clone();
+            if let Some(p) = end_pt {
+                released.push(p, 0.0);
+            }
+            let finished_closed = released
+                .finish(smooth, SIMPLIFY_PX, radius)
+                .is_some_and(|p| is_closed(&p));
+            assert_eq!(
+                preview.close_state == CloseState::Ready,
+                finished_closed,
+                "preview vs release mismatch for smooth={smooth}, radius={radius}, pts={pts:?}, end={end:?}"
+            );
+            assert_eq!(
+                is_closed(&preview.path),
+                finished_closed,
+                "preview path topology mismatch for smooth={smooth}, radius={radius}"
+            );
+        };
+
+        // Open dash inside close radius.
+        check(
+            &[(0.0, 0.0), (1.0, 0.2), (2.0, 0.1), (3.0, 0.0)],
+            Some((3.5, 0.0)),
+            false,
+            AUTO_CLOSE_RADIUS_PX,
         );
+        // Three samples + release sample forming a closed triangle.
+        check(
+            &[(0.0, 0.0), (20.0, 0.0), (0.0, 8.0)],
+            Some((0.0, 8.0)),
+            false,
+            AUTO_CLOSE_RADIUS_PX,
+        );
+        // Narrow Smooth Freehand loop simplified to two points (open).
+        check(
+            &[(0.0, 0.0), (4.0, 0.0), (4.0, 8.0), (0.0, 8.0)],
+            Some((0.0, 0.0)),
+            true,
+            AUTO_CLOSE_RADIUS_PX,
+        );
+        // Auto-close disabled.
+        check(
+            &[(0.0, 0.0), (20.0, 0.0), (20.0, 20.0), (0.0, 20.0)],
+            Some((0.0, 1.0)),
+            false,
+            0.0,
+        );
+    }
+
+    #[test]
+    fn capped_stroke_ignores_live_end_in_both_state_and_preview_geometry() {
+        // Capped stroke ending far from start with live end near start -> Armed, open path.
+        let mut far_tail = Stroke::default();
+        for i in 0..MAX_SAMPLES {
+            far_tail.push(Point::new(i as f64, 0.0), 0.0);
+        }
+        assert_eq!(far_tail.points.len(), MAX_SAMPLES);
+        let far_preview = far_tail.preview(
+            Some(Point::new(0.0, 0.0)),
+            false,
+            SIMPLIFY_PX,
+            AUTO_CLOSE_RADIUS_PX,
+        );
+        assert_eq!(far_preview.close_state, CloseState::Armed);
+        assert!(!is_closed(&far_preview.path));
+
+        // Capped stroke ending near start with live end moved far away -> Ready, closed path,
+        // and preview geometry must not include the rejected live endpoint.
+        let mut near_tail = Stroke::default();
+        for i in 0..MAX_SAMPLES {
+            let a = std::f64::consts::TAU * (i as f64) / (MAX_SAMPLES as f64);
+            near_tail.push(Point::new(30.0 * a.cos(), 30.0 * a.sin()), 0.0);
+        }
+        assert_eq!(near_tail.points.len(), MAX_SAMPLES);
+        let rejected = Point::new(500.0, 500.0);
+        let near_preview =
+            near_tail.preview(Some(rejected), false, SIMPLIFY_PX, AUTO_CLOSE_RADIUS_PX);
+        assert_eq!(near_preview.close_state, CloseState::Ready);
+        assert!(is_closed(&near_preview.path));
+        assert!(
+            near_preview
+                .path
+                .elements()
+                .iter()
+                .filter_map(|e| e.end_point())
+                .all(|p| p.x < 100.0 && p.y < 100.0),
+            "capped preview path must not include the live endpoint"
+        );
+    }
+
+    #[test]
+    fn narrow_smooth_loop_does_not_promise_closure_when_finish_stays_open() {
+        let s = stroke([(0.0, 0.0), (4.0, 0.0), (4.0, 8.0), (0.0, 8.0), (0.0, 0.0)]);
+        let preview = s.preview(None, true, SIMPLIFY_PX, AUTO_CLOSE_RADIUS_PX);
+        assert_eq!(preview.close_state, CloseState::Armed);
+        assert!(!is_closed(&preview.path));
+        let finished = s
+            .finish(true, SIMPLIFY_PX, AUTO_CLOSE_RADIUS_PX)
+            .expect("path");
+        assert!(!is_closed(&finished));
     }
 }

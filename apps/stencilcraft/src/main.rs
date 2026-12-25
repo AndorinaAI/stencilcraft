@@ -8915,6 +8915,7 @@ impl StencilApp {
         ) {
             let px_mm = 1.0 / f64::from(view.zoom.max(f32::EPSILON));
             let close_radius = self.freehand_close_radius_mm(px_mm);
+            let smooth = self.active_tool == ActiveTool::SmoothFreehand;
             if !tool_blocked && gesture.started {
                 // Start at the press, not where the drag threshold was crossed.
                 let mut stroke = freehand::Stroke::default();
@@ -8934,29 +8935,21 @@ impl StencilApp {
                     .then_some(gesture.at)
                     .flatten()
                     .map(|p| self.view.screen_to_world(p.to_vec2()));
-                let close_state = stroke.close_state(live_world, close_radius);
-                let will_close = close_state == freehand::CloseState::Ready;
+                let preview = stroke.preview(
+                    live_world,
+                    smooth,
+                    freehand::SIMPLIFY_PX * px_mm,
+                    close_radius,
+                );
+                let will_close = preview.close_state == freehand::CloseState::Ready;
                 let palette = stencilcraft_ui_egui::Palette::for_theme(self.theme);
-                let preview_path = if will_close {
-                    let mut pts = stroke.points.clone();
-                    if let Some(end) = live_world
-                        && end.x.is_finite()
-                        && end.y.is_finite()
-                        && pts.last().is_none_or(|last| (end - *last).hypot() > 1e-6)
-                    {
-                        pts.push(end);
-                    }
-                    click_draw::polyline(&pts, true)
-                } else {
-                    click_draw::polyline(&stroke.points, false)
-                };
                 stencilcraft_ui_egui::paint_preview_paths(
                     &painter,
                     &view,
-                    &[preview_path],
+                    &[preview.path],
                     palette.kerf_line,
                 );
-                if close_state != freehand::CloseState::Inactive
+                if preview.close_state != freehand::CloseState::Inactive
                     && let Some(start) = stroke.points.first().copied()
                 {
                     let start_screen = view.world_to_screen(start);
@@ -8985,11 +8978,12 @@ impl StencilApp {
             if gesture.stopped
                 && let Some(mut stroke) = self.freehand_stroke.take()
             {
-                // End where the button came up, so a loop can meet its start.
-                if let Some(pointer) = craft_ui::runtime::pointer::frame(ui.ctx()).pos {
+                // End where the button came up, so a loop can meet its start (unless panning).
+                if !self.canvas_panning
+                    && let Some(pointer) = craft_ui::runtime::pointer::frame(ui.ctx()).pos
+                {
                     stroke.push(self.view.screen_to_world(pointer.to_vec2()), 0.0);
                 }
-                let smooth = self.active_tool == ActiveTool::SmoothFreehand;
                 self.commit_freehand(&stroke, smooth, px_mm);
                 if self.prefs.select_after_freehand {
                     self.active_tool = ActiveTool::Select;
