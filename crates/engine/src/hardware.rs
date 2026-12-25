@@ -25,6 +25,8 @@ pub enum HardwareCommand {
     #[serde(rename = "hardware.cut")]
     Cut {
         model: String,
+        /// A `location` from discovery, or `tcp://HOST:PORT` (also `tcp:HOST:PORT`) for a
+        /// plotter on the network.
         location: String,
         mat: machine::Mat,
         force: u32,
@@ -263,9 +265,11 @@ fn execute(
             },
             tool,
             paths,
+            // A machine with no documented range takes force or speed from its own
+            // panel: the command's value is not sent (the encoder would refuse it).
             settings: machine::OpSettings {
-                force: Some(*force),
-                speed: Some(*speed),
+                force: caps.force.is_some().then_some(*force),
+                speed: caps.speed.is_some().then_some(*speed),
                 depth: *depth,
                 passes: *passes,
                 ..Default::default()
@@ -280,12 +284,21 @@ fn execute(
         ..Default::default()
     };
     let program = machine::dry_run(caps, &job)?;
+    // The address is checked in a dry run too; only a send connects.
+    let network = machine::network_address(location)?;
     if !send {
         return Ok(
             serde_json::json!({"model":model,"bytes":program.to_stream().len(),"sent":false}),
         );
     }
-    if let Some(target) = bluetooth {
+    if let Some(address) = network {
+        if bluetooth.is_some() {
+            return Err(machine::MachineError::Config(
+                "Give a network address or a Bluetooth target, not both".into(),
+            ));
+        }
+        send_network(caps, address, &job, cancel)
+    } else if let Some(target) = bluetooth {
         send_bluetooth(caps, target, &job, cancel)
     } else {
         send_usb(
@@ -296,6 +309,33 @@ fn execute(
             cancel,
         )
     }
+}
+
+/// Send `job` to the plotter at `address` (`HOST:PORT`). The driver gives up after five
+/// seconds without an answer, both while connecting and on each write.
+fn send_network(
+    caps: &machine::Capabilities,
+    address: &str,
+    job: &machine::CutJob,
+    cancel: &AtomicBool,
+) -> Result<serde_json::Value, machine::MachineError> {
+    let transport = machine::TransportSpec::Tcp(address.to_string())
+        .open()
+        .map_err(|e| {
+            // The inner text, so the message does not say "transport" twice.
+            let reason = match e {
+                machine::MachineError::Transport(reason) => reason,
+                other => other.to_string(),
+            };
+            machine::MachineError::Transport(format!(
+                "No connection to the plotter at {address}. Check the address, and that the \
+                 plotter is on and on the same network. ({reason})"
+            ))
+        })?;
+    let mut driver = machine::MachineDriver::new(caps.clone(), transport);
+    check_cancellation(cancel)?;
+    let report = driver.send(job, &mut machine::NoHooks)?;
+    Ok(serde_json::json!({"sent":true,"bytes":report.bytes,"firmware":report.version}))
 }
 
 /// Whether this build can offer Bluetooth LE in the Send tab.
@@ -1089,6 +1129,39 @@ mod tests {
             r#"{"command":"hardware.cut","params":{"model":"cameo-4-pro","location":"1-2","mat":"none","force":10,"speed":5}}"#,
         )?;
         assert!(matches!(command, HardwareCommand::Cut { send: false, .. }));
+        Ok(())
+    }
+
+    #[test]
+    fn a_network_location_sends_the_job_to_that_address() -> Result<(), Box<dyn std::error::Error>>
+    {
+        use std::io::Read as _;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+        let mut engine = crate::Engine::new(stencilcraft_doc::Document::default());
+        engine.run(crate::Command::ShapeAddRect {
+            x: 10.0,
+            y: 10.0,
+            width: 10.0,
+            height: 10.0,
+        })?;
+        // A panel-only plotter: the force and speed in the command must not stop the send.
+        let command: HardwareCommand = serde_json::from_value(serde_json::json!({
+            "command": "hardware.cut",
+            "params": {
+                "model": "generic-hpgl",
+                "location": format!("tcp://{}", listener.local_addr()?),
+                "mat": "none",
+                "force": 10,
+                "speed": 5,
+                "send": true
+            }
+        }))?;
+        let sent = execute(&engine.doc, &command, &AtomicBool::new(false))?;
+        // The connection closed with the driver, so this reads the whole job.
+        let mut received = Vec::new();
+        listener.accept()?.0.read_to_end(&mut received)?;
+        assert!(!received.is_empty());
+        assert_eq!(sent["bytes"].as_u64(), Some(received.len() as u64));
         Ok(())
     }
 }
