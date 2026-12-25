@@ -6998,6 +6998,7 @@ version = "0.1.1"
 dependencies = [
  "craft-dxf",
  "craft-file-import",
+ "craft-plotter",
  "craft-raster-codecs",
  "kurbo",
  "stencilcraft-doc",

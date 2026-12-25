@@ -204,7 +204,8 @@ pub struct UserPrefs {
     /// `None` is the theme's grid colour.
     pub grid_primary: Option<String>,
     pub grid_secondary: Option<String>,
-    /// Preferences › Import › DXF Open: Fit to Page (Silhouette's default) or As-is.
+    /// Preferences › Import › DXF Open (PLT / HP-GL too): Fit to Page (Silhouette's default)
+    /// or As-is.
     pub dxf_fit_to_page: bool,
     /// Preferences › Import › Join lines into polylines (endpoints within 0.05 mm).
     pub import_join_lines: bool,
@@ -1190,7 +1191,7 @@ pub enum TopMenuAction {
     ToggleKerfPreview,
     /// Window › G-code Preview: open or close the live preview panel and its overlay.
     ToggleGcodePreview,
-    /// File › Import › DXF/PDF/AI-EPS.
+    /// File › Import › DXF/PLT/PDF/AI-EPS.
     ImportVector(file_menu::ImportKind),
     /// File › Export › PDF/PNG/JPEG.
     Export(file_menu::ExportKind),
@@ -2382,6 +2383,17 @@ struct OpenedDocument {
     doc: stencilcraft_doc::Document,
     writable: bool,
     source_kind: Option<&'static str>,
+    /// What the reader left out or changed, for the status line.
+    warnings: Vec<String>,
+}
+
+/// `status` followed by what an import left out or changed.
+fn with_warnings(status: String, warnings: &[String]) -> String {
+    if warnings.is_empty() {
+        status
+    } else {
+        format!("{status}. Note: {}", warnings.join("; "))
+    }
 }
 
 fn file_stem_title(path: &str) -> Option<String> {
@@ -2406,6 +2418,7 @@ fn load_document_from_path(
                 doc: imported.doc,
                 writable: false,
                 source_kind: Some("Silhouette Studio"),
+                warnings: Vec::new(),
             });
         }
         Ok(None) => {}
@@ -2420,14 +2433,16 @@ fn load_document_from_path(
                 doc,
                 writable: true,
                 source_kind: None,
+                warnings: Vec::new(),
             })
             .map_err(|e| e.to_string());
     }
-    match stencilcraft_import::import_file(path, options) {
-        Ok(doc) => {
+    match stencilcraft_import::import_file_with_warnings(path, options) {
+        Ok((doc, warnings)) => {
             let label = match ext.map(str::to_ascii_lowercase).as_deref() {
                 Some("svg" | "svgz") => "SVG",
                 Some("dxf") => "DXF",
+                Some("plt" | "hpgl") => "HP-GL",
                 Some("pdf") => "PDF",
                 Some("eps" | "ps" | "ai") => "Vector",
                 _ => "Imported",
@@ -2436,6 +2451,7 @@ fn load_document_from_path(
                 doc,
                 writable: false,
                 source_kind: Some(label),
+                warnings,
             })
         }
         Err(import_error) => {
@@ -2454,6 +2470,7 @@ fn load_document_from_path(
                     doc,
                     writable: true,
                     source_kind: None,
+                    warnings: Vec::new(),
                 })
                 .map_err(|_| import_error.to_string())
         }
@@ -2490,6 +2507,7 @@ impl StencilApp {
                         }
                         None => format!("opened {path}"),
                     };
+                    status = with_warnings(std::mem::take(&mut status), &opened.warnings);
                     opened.writable.then(|| path.to_string())
                 }
                 Err(e) => {
@@ -3302,6 +3320,7 @@ impl StencilApp {
                     }
                     None => format!("opened {path}"),
                 };
+                self.status = with_warnings(std::mem::take(&mut self.status), &opened.warnings);
             }
             Err(error) => self.status = format!("open: {error}"),
         }
@@ -5009,16 +5028,17 @@ impl StencilApp {
         self.native_menu = Some(menu);
     }
 
-    /// The import options Preferences › Import set for the file at `path`: DXF fits the
-    /// page or comes in as is, lines join into polylines or stay apart.
+    /// The import options Preferences › Import set for the file at `path`: DXF and HP-GL fit
+    /// the page or come in as is, lines join into polylines or stay apart.
     pub fn import_options_for(&self, path: &std::path::Path) -> stencilcraft_import::ImportOptions {
-        let dxf = path
-            .extension()
-            .and_then(|e| e.to_str())
-            .is_some_and(|e| e.eq_ignore_ascii_case("dxf"));
+        let drawing = path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
+            ["dxf", "plt", "hpgl"]
+                .iter()
+                .any(|known| e.eq_ignore_ascii_case(known))
+        });
         let board = &self.engine.doc.board;
         stencilcraft_import::ImportOptions {
-            fit_to_page: dxf && self.prefs.dxf_fit_to_page,
+            fit_to_page: drawing && self.prefs.dxf_fit_to_page,
             page_mm: (board.width_mm, board.height_mm),
             join: self.prefs.import_join_lines,
             ..stencilcraft_import::ImportOptions::default()
@@ -5028,10 +5048,13 @@ impl StencilApp {
     pub fn import_svg(&mut self, path: std::path::PathBuf) {
         let options = self.import_options_for(&path);
         let name = path.to_string_lossy();
-        let result =
-            stencilcraft_import::import_file(&name, &options).map_err(|error| error.to_string());
+        let result = stencilcraft_import::import_file_with_warnings(&name, &options)
+            .map_err(|error| error.to_string());
         match result {
-            Ok(document) => self.add_imported_shapes(document, &name),
+            Ok((document, warnings)) => {
+                self.add_imported_shapes(document, &name);
+                self.status = with_warnings(std::mem::take(&mut self.status), &warnings);
+            }
             Err(error) => self.status = error,
         }
     }
@@ -5411,6 +5434,8 @@ impl StencilApp {
                             "svg",
                             "svgz",
                             "dxf",
+                            "plt",
+                            "hpgl",
                             "pdf",
                             "ai",
                             "eps",
@@ -5429,6 +5454,7 @@ impl StencilApp {
                     ("Silhouette Studio", &["studio3", "studio"]),
                     ("SVG", &["svg", "svgz"]),
                     ("DXF / PDF / AI / EPS", &["dxf", "pdf", "ai", "eps", "ps"]),
+                    ("PLT / HP-GL", &["plt", "hpgl"]),
                 ]) {
                     self.open_document(&path.to_string_lossy());
                 }

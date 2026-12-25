@@ -1,0 +1,134 @@
+//! HP-GL and HP-GL/2 plot files (`.plt`, `.hpgl`), read by `craft-plotter`. Each pen and its
+//! colour becomes a layer with its own cut operation. Plotter units (y up) become millimetres
+//! (y down) here and nowhere else.
+
+use std::collections::HashMap;
+
+use craft_plotter::hpgl::{self, UNITS_PER_MM};
+use kurbo::{Affine, Shape as _};
+use stencilcraft_doc::{Board, CutStyle, Document, Layer};
+
+use crate::{ImportError, ImportOptions, MAX_SHAPES, apply_vector_options, bad, ensure_operation};
+
+/// A plot file's document and what was left out of it or changed.
+type Plot = Result<(Document, Vec<String>), ImportError>;
+
+/// Reads `bytes` when they are a plot file: a `.plt` or `.hpgl` name, or HP-GL under a name and
+/// content no other reader claims. `None` leaves the file to the other readers.
+pub(crate) fn import(bytes: &[u8], name: &str, options: &ImportOptions) -> Option<Plot> {
+    let named = std::path::Path::new(name)
+        .extension()
+        .and_then(std::ffi::OsStr::to_str)
+        .is_some_and(|e| e.eq_ignore_ascii_case("plt") || e.eq_ignore_ascii_case("hpgl"));
+    if !named && (craft_file_import::format_for(name, bytes).is_some() || !hpgl::is_hpgl(bytes)) {
+        return None;
+    }
+    Some(match hpgl::read::read(bytes) {
+        Ok(drawing) => document(drawing, name, options),
+        Err(_) => Err(bad(
+            name,
+            "not an HP-GL or HP-GL/2 plot file; other kinds of .plt file are not supported",
+        )),
+    })
+}
+
+fn document(drawing: hpgl::Drawing, name: &str, options: &ImportOptions) -> Plot {
+    if drawing.shapes.len() > MAX_SHAPES {
+        return Err(bad(name, format!("more than {MAX_SHAPES} paths")));
+    }
+    let mut warnings = drawing.warnings;
+    let Some(bounds) = drawing
+        .shapes
+        .iter()
+        .map(|shape| shape.path.bounding_box())
+        .reduce(|a, b| a.union(b))
+    else {
+        let mut message = "the plot file draws no paths".to_string();
+        if !warnings.is_empty() {
+            message = format!("{message} ({})", warnings.join("; "));
+        }
+        return Err(bad(name, message));
+    };
+    if drawing.shapes.iter().any(|shape| shape.fill.is_some()) {
+        warnings.push("filled areas are imported as their outlines".to_string());
+    }
+    if drawing
+        .shapes
+        .iter()
+        .any(|shape| shape.stroke.as_ref().is_some_and(|s| s.dash.is_some()))
+    {
+        warnings.push("dashed lines are imported as solid lines".to_string());
+    }
+
+    // Plotter units, y up, to millimetres from the drawing's top left, y down.
+    let mm = UNITS_PER_MM.recip();
+    let to_page = Affine::new([mm, 0.0, 0.0, -mm, -bounds.x0 * mm, bounds.y1 * mm]);
+    let mut doc = Document {
+        board: Board {
+            width_mm: (bounds.width() * mm).max(1.0),
+            height_mm: (bounds.height() * mm).max(1.0),
+        },
+        layers: Vec::new(),
+        ..Document::default()
+    };
+    let mut pens = HashMap::<(i64, Option<String>), (usize, u64)>::new();
+    for source in drawing.shapes {
+        let color = source
+            .stroke
+            .as_ref()
+            .map(|stroke| stroke.color)
+            .or(source.fill.map(|(rgb, _)| rgb))
+            .map(|[red, green, blue]| format!("#{red:02x}{green:02x}{blue:02x}"));
+        let key = (source.pen, color.clone());
+        let (layer, operation) = if let Some(entry) = pens.get(&key) {
+            *entry
+        } else {
+            let label = format!("Pen {}", source.pen);
+            doc.layers.push(Layer::new(label.clone()));
+            let entry = (
+                doc.layers.len() - 1,
+                ensure_operation(&mut doc, &label, CutStyle::Cut, color.clone()),
+            );
+            pens.insert(key, entry);
+            entry
+        };
+        let id = doc
+            .push_shape(layer, to_page * source.path)
+            .map_err(|e| bad(name, e))?
+            .id;
+        if let Some(shape) = doc.get_shape_mut(id) {
+            shape.production.line_color = color;
+        }
+        if let Some(op) = doc.operations.iter_mut().find(|o| o.id == operation) {
+            op.members.push(id);
+        }
+    }
+    for warning in &warnings {
+        eprintln!("{name}: {warning}");
+    }
+    Ok((apply_vector_options(doc, name, options)?, warnings))
+}
+
+#[cfg(test)]
+mod tests {
+    use kurbo::Shape as _;
+
+    #[test]
+    fn hpgl_pens_import_as_operations_the_right_way_up() {
+        // Pen 1 draws along the bottom and pen 2 above it (y up, 40 plotter units per mm).
+        let plot = b"IN;SP1;PU0,0;PD400,0;SP2;PU0,800;PD400,800;PU;";
+        let doc = crate::import_bytes(plot, "two-pens.plt", &Default::default()).unwrap();
+        assert_eq!(doc.operations.len(), 2);
+        assert_ne!(doc.operations[0].color, doc.operations[1].color);
+        let top = |op: usize| {
+            let id = doc.operations[op].members[0];
+            doc.get_shape(id).unwrap().path.bounding_box().y0
+        };
+        // Higher on the plot is nearer the top of the page, 20 mm apart.
+        assert!((top(0) - top(1) - 20.0).abs() < 1e-6);
+
+        let gnuplot = b"set title 'x'\nplot sin(x)\n";
+        let error = crate::import_bytes(gnuplot, "graph.plt", &Default::default()).unwrap_err();
+        assert!(error.to_string().contains("HP-GL"), "{error}");
+    }
+}

@@ -217,7 +217,8 @@ clean-room posture for studying Silhouette Studio and Cricut Design Space.
     Panels › Print & Cut sets the marks' length, thickness and inset, bleed, and warns
     about shapes over the marks. Missing: other mark styles, gradients, reading the marks
     with the cutter's sensor, and calibration. Scan-to-cut (PixScan) is low priority.
-26. **Formats**: DXF, PDF and EPS/AI vector import (File › Import), PDF/PNG/JPEG export
+26. **Formats**: DXF, HP-GL (`.plt`), PDF and EPS/AI vector import (File › Import; HP-GL
+    labels, symbols, tick marks and raster data are left out and reported), PDF/PNG/JPEG export
     (File › Export) and placed raster images are available with the fidelity limits in
     items 5, 11 and 12. The `.studio`/`.studio3` reader imports a limited, lossy subset;
     writing, GSD and CDR remain unsupported. The desktop snapshots unsaved work every
