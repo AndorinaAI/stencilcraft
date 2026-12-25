@@ -460,8 +460,9 @@ impl Session {
                     options.dpi = dpi;
                     options.use_embedded_dpi = false;
                 }
-                let mut imported = stencilcraft_import::import_file(&path, &options)
-                    .map_err(|e| ProtocolError::Bad(e.to_string()))?;
+                let (mut imported, warnings) =
+                    stencilcraft_import::import_file_with_warnings(&path, &options)
+                        .map_err(|e| ProtocolError::Bad(e.to_string()))?;
                 let images = std::mem::take(&mut imported.images);
                 let mut shape_ids = Vec::new();
                 if !imported.shapes.is_empty() {
@@ -483,7 +484,9 @@ impl Session {
                         image_ids.push(id);
                     }
                 }
-                Ok(serde_json::json!({ "shapes": shape_ids, "images": image_ids }))
+                Ok(serde_json::json!({
+                    "shapes": shape_ids, "images": image_ids, "warnings": warnings
+                }))
             }
             "export.pdf" => {
                 let path = str_param(params, "path")?;
@@ -988,6 +991,7 @@ fn mats_schema() -> serde_json::Value {
             "width_mm": number, "height_mm": number,
             "marks": {"type": "string", "enum": ["silhouette", "cricut", "four-corner"]},
             "mark_length_mm": number, "mark_thickness_mm": number, "mark_inset_mm": number,
+            "compact": {"type": "boolean", "description": "Move the right and bottom marks in to the artwork (default false; not for Cricut machines; bleed_mm at most 2)"},
         }},
     })
 }
@@ -1694,7 +1698,7 @@ fn mcp_tools() -> Vec<serde_json::Value> {
         ),
         (
             "import_file",
-            "Import a file into the current document: SVG, DXF, PDF, EPS/PS/AI vector paths (added as cut shapes), or a PNG/JPEG/BMP/GIF/TIFF/WebP image (placed as an image object to trace). fit_to_page scales vectors to the board (else 1:1); join (default true) joins open paths whose ends meet within join_tolerance mm (default 0.05); dpi sizes images (default 96).",
+            "Import a file into the current document: SVG, DXF, CDR/CDT/CMX, HP-GL (.plt, .hpgl), PDF, EPS/PS/AI vector paths (added as cut shapes; what a CDR, CMX or HP-GL import leaves out is listed in warnings), or a PNG/JPEG/BMP/GIF/TIFF/WebP image (placed as an image object to trace). fit_to_page scales vectors to the board (else 1:1); join (default true) joins open paths whose ends meet within join_tolerance mm (default 0.05); dpi sizes images (default 96).",
             json!({"path": path, "fit_to_page": json!({"type": "boolean"}), "join": json!({"type": "boolean"}), "join_tolerance": number, "dpi": number}),
             json!(["path"]),
         ),
@@ -1849,8 +1853,8 @@ fn machine_capabilities(params: &serde_json::Value) -> Result<serde_json::Value,
 /// Longest transcript a dry run returns inline.
 const DRY_RUN_LINES: usize = 5000;
 
-/// `machine.dry_run`: validate and encode the document for a model. Never
-/// sends: real sends are only `stencilcraft-cli cut --device`.
+/// `machine.dry_run`: validate and encode the document for a model. Like every
+/// `machine.*` method it never sends; `hardware.cut` and `stencilcraft-cli cut --device` do.
 fn machine_dry_run(
     doc: &stencilcraft_doc::Document,
     params: &serde_json::Value,

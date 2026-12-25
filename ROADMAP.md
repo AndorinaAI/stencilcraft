@@ -106,6 +106,21 @@ Completed items should be marked here only when behavior is usable end-to-end.
   piece over, so Print Then Cut text printed upside down and `production.job` described it
   that way. Pieces now only move and turn, plus Mirror. Measured by unit tests of the three
   layouts, the print sheets and the job, and a CLI print of the issue's case.
+- 2026-12-25 — The app's UI tests run as Linux on every machine (#371), so `cargo xtask ci`
+  can pass on macOS. Measured by the app test suite on macOS.
+- 2026-12-25 — `.cdr` and `.cdt` drawings and `.cmx` files open and import (#349): File › Open,
+  File › Import › CDR / CMX…, `import` and `import.file` bring curves, shapes, groups and
+  colours in at physical size and report what they leave out. Text and bitmaps are not
+  imported. Hosted validation pending.
+- 2026-12-25 — Send to a plotter over the network (#351): the Send tab has a Network plotter
+  section for GP-GL, HP-GL and DMPL models, and `hardware.cut` and `cut --device` take
+  `tcp://HOST:PORT`. Measured by a unit test against a local listener; not tried on a
+  plotter.
+- 2026-12-25 — HP-GL and HP-GL/2 plot files (`.plt`, `.hpgl`) open and import at their real
+  size (#190) through the shared `craft-plotter` reader, in the desktop, `stencilcraft-cli
+  import` and `import.file`. A filled and edged area is cut once, and what the reader leaves
+  out is reported. Not confirmed with the requester's own plot files. Unit test added;
+  hosted validation pending.
 - 2026-12-22 — Tiled export no longer leaves geometry out silently (#334): tiling covers
   the page, so shapes that extend past it are on no sheet, and the desktop status line,
   `run --tile-sheet`, `tile-preview`, `tile.run` and `tile.preview` now warn with the number
@@ -501,3 +516,5 @@ Completed items should be marked here only when behavior is usable end-to-end.
 - 2026-11-15: advanced the shared format pin to consume craft-libs #1206 bounded DXF SPLINE paths. Existing full-entity and joined-line assertions remain unchanged; hosted validation pending.
 
 - 2026-11-29 — native macOS menu bar uses the existing StencilCraft menu actions through shared `craft-menu`; state and shortcuts sync with editor focus, with the integrated window bar kept as fallback. Hosted validation pending.
+
+- 2026-12-25 — compact registration marks (#343, part): **Fit Marks to Design** in Print & Cut and `page.compact` in Print Then Cut sheets move the right and bottom marks in to the artwork; Type 2 is offered only for cutters that read four marks, and the CAMEO 4 Pro profile defaults to three. Bleed bands now print from the Print & Cut panel. Not verified on hardware; intermediate and segment marks remain open.
