@@ -230,6 +230,8 @@ pub struct PanelState {
     /// Eraser: a round brush, else square.
     pub eraser_round: bool,
     pub eraser_size_mm: f64,
+    /// Freehand: close strokes automatically when ending near their start point.
+    pub freehand_auto_close: bool,
 }
 
 impl PanelState {
@@ -301,6 +303,7 @@ impl Default for PanelState {
             eraser_solid: true,
             eraser_round: true,
             eraser_size_mm: 5.0,
+            freehand_auto_close: true,
         }
     }
 }

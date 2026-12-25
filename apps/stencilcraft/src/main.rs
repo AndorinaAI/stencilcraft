@@ -4712,10 +4712,20 @@ impl StencilApp {
         }
     }
 
+    /// The auto-close radius in millimetres for the current zoom, or `0.0` when disabled.
+    pub(crate) fn freehand_close_radius_mm(&self, px_mm: f64) -> f64 {
+        if self.panels.freehand_auto_close && px_mm.is_finite() && px_mm > 0.0 {
+            freehand::AUTO_CLOSE_RADIUS_PX * px_mm
+        } else {
+            0.0
+        }
+    }
+
     /// Finish a freehand stroke as a cut path. `px_mm` is one screen pixel in millimetres, so
     /// the simplification and the close radius feel the same at every zoom.
     pub fn commit_freehand(&mut self, stroke: &freehand::Stroke, smooth: bool, px_mm: f64) {
-        if let Some(path) = stroke.finish(smooth, 0.75 * px_mm, 8.0 * px_mm) {
+        let close_radius = self.freehand_close_radius_mm(px_mm);
+        if let Some(path) = stroke.finish(smooth, freehand::SIMPLIFY_PX * px_mm, close_radius) {
             self.run_command(Command::ShapeAddPath {
                 path,
                 style: CutStyle::Cut,
@@ -6479,6 +6489,7 @@ impl StencilApp {
         let mut eraser_solid = self.panels.eraser_solid;
         let mut eraser_round = self.panels.eraser_round;
         let mut eraser_size = self.panels.eraser_size_mm;
+        let mut freehand_auto_close = self.panels.freehand_auto_close;
         let mut shape_options = (
             self.panels.polygon_sides,
             self.panels.star_points,
@@ -6552,6 +6563,16 @@ impl StencilApp {
                         }
                         ActiveTool::RoundedRect => {
                             field(ui, "opt-corner", "Corner", corner, 0.0..=500.0, "{n} mm");
+                            true
+                        }
+                        ActiveTool::Freehand | ActiveTool::SmoothFreehand => {
+                            let _ = ToggleButton::new(
+                                crate::i18n::t("Auto Close"),
+                                Bind::bound(&mut freehand_auto_close),
+                            )
+                            .id_salt("opt-freehand-auto-close")
+                            .size(ControlSize::Sm)
+                            .show(ui);
                             true
                         }
                         ActiveTool::Knife => {
@@ -6753,6 +6774,7 @@ impl StencilApp {
         self.panels.eraser_solid = eraser_solid;
         self.panels.eraser_round = eraser_round;
         self.panels.eraser_size_mm = eraser_size;
+        self.panels.freehand_auto_close = freehand_auto_close;
         if let Some(by) = similar {
             self.select_similar(by);
         }
@@ -8974,6 +8996,8 @@ impl StencilApp {
             ActiveTool::Freehand | ActiveTool::SmoothFreehand
         ) {
             let px_mm = 1.0 / f64::from(view.zoom.max(f32::EPSILON));
+            let close_radius = self.freehand_close_radius_mm(px_mm);
+            let smooth = self.active_tool == ActiveTool::SmoothFreehand;
             if !tool_blocked && gesture.started {
                 // Start at the press, not where the drag threshold was crossed.
                 let mut stroke = freehand::Stroke::default();
@@ -8989,21 +9013,59 @@ impl StencilApp {
                 stroke.push(self.view.screen_to_world(pointer.to_vec2()), px_mm);
             }
             if let Some(stroke) = &self.freehand_stroke {
+                let live_world = (!self.canvas_panning)
+                    .then_some(gesture.at)
+                    .flatten()
+                    .map(|p| self.view.screen_to_world(p.to_vec2()));
+                let preview = stroke.preview(
+                    live_world,
+                    smooth,
+                    freehand::SIMPLIFY_PX * px_mm,
+                    close_radius,
+                );
+                let will_close = preview.close_state == freehand::CloseState::Ready;
+                let palette = stencilcraft_ui_egui::Palette::for_theme(self.theme);
                 stencilcraft_ui_egui::paint_preview_paths(
                     &painter,
                     &view,
-                    &[click_draw::polyline(&stroke.points, false)],
-                    stencilcraft_ui_egui::Palette::for_theme(self.theme).kerf_line,
+                    &[preview.path],
+                    palette.kerf_line,
                 );
+                if preview.close_state != freehand::CloseState::Inactive
+                    && let Some(start) = stroke.points.first().copied()
+                {
+                    let start_screen = view.world_to_screen(start);
+                    painter.with_draw(|draw| {
+                        use craft_ui::primitives::{DataWidth, PaintShape};
+                        use craft_ui::style::DataColor;
+                        if will_close {
+                            let ink = DataColor::from(palette.selection);
+                            draw.stroke(
+                                &PaintShape::Circle(start_screen, 7.0),
+                                DataWidth::points(2.0),
+                                ink,
+                            );
+                            draw.data_fill(&PaintShape::Circle(start_screen, 3.5), ink);
+                        } else {
+                            let ink = DataColor::from(palette.kerf_line);
+                            draw.stroke(
+                                &PaintShape::Circle(start_screen, 4.5),
+                                DataWidth::points(1.5),
+                                ink,
+                            );
+                        }
+                    });
+                }
             }
             if gesture.stopped
                 && let Some(mut stroke) = self.freehand_stroke.take()
             {
-                // End where the button came up, so a loop can meet its start.
-                if let Some(pointer) = craft_ui::runtime::pointer::frame(ui.ctx()).pos {
+                // End where the button came up, so a loop can meet its start (unless panning).
+                if !self.canvas_panning
+                    && let Some(pointer) = craft_ui::runtime::pointer::frame(ui.ctx()).pos
+                {
                     stroke.push(self.view.screen_to_world(pointer.to_vec2()), 0.0);
                 }
-                let smooth = self.active_tool == ActiveTool::SmoothFreehand;
                 self.commit_freehand(&stroke, smooth, px_mm);
                 if self.prefs.select_after_freehand {
                     self.active_tool = ActiveTool::Select;
@@ -15745,6 +15807,93 @@ profiles = [
         if machine_catalog::caps("cameo-4").is_some_and(machine_catalog::direct) {
             check_selector(true, "Loaded mat");
         }
+    }
+
+    #[test]
+    fn freehand_auto_close_respects_radius_and_toggle() {
+        use stencilcraft_geom::Point;
+
+        let mut app = StencilApp::new(None);
+        app.active_tool = ActiveTool::Freehand;
+        let radius = 20.0;
+        let px_mm = 1.0;
+        let mut stroke = freehand::Stroke::default();
+        // End about 12 mm from start: outside the old 8 px radius, inside the new 16 px radius.
+        let end_angle = std::f64::consts::TAU - 0.6;
+        for i in 0..=40 {
+            let angle = end_angle * f64::from(i) / 40.0;
+            stroke.push(
+                Point::new(50.0 + radius * angle.cos(), 50.0 + radius * angle.sin()),
+                0.0,
+            );
+        }
+        let start = stroke.points[0];
+        let last = *stroke.points.last().expect("last sample");
+        let gap = (last - start).hypot();
+        assert!(
+            gap > 8.0 && gap < freehand::AUTO_CLOSE_RADIUS_PX,
+            "gap={gap}"
+        );
+
+        app.panels.freehand_auto_close = true;
+        app.commit_freehand(&stroke, false, px_mm);
+        let closed = app.engine.doc.get_shape(1).expect("closed freehand path");
+        assert!(
+            closed
+                .path
+                .elements()
+                .last()
+                .is_some_and(|e| e.end_point().is_none()),
+            "auto-close enabled should close a stroke ending 12 px from start"
+        );
+
+        app.panels.freehand_auto_close = false;
+        app.commit_freehand(&stroke, false, px_mm);
+        let open = app.engine.doc.get_shape(2).expect("open freehand path");
+        assert!(
+            open.path
+                .elements()
+                .last()
+                .is_some_and(|e| e.end_point().is_some()),
+            "auto-close disabled should keep the stroke open"
+        );
+    }
+
+    #[test]
+    fn freehand_options_bar_shows_and_toggles_auto_close() {
+        use egui_kittest::{Harness, kittest::Queryable as _};
+
+        let mut app = StencilApp::new(None);
+        app.active_tool = ActiveTool::Freehand;
+        let mut h = Harness::builder()
+            .with_size([1200.0, 120.0])
+            .with_context_setup(|ctx| {
+                crate::framework::install_headless(ctx).expect("install runtime");
+            })
+            .build_ui_state(
+                |ui, app: &mut StencilApp| {
+                    app.options_bar(ui);
+                },
+                app,
+            );
+        h.run();
+        assert!(h.state().panels.freehand_auto_close);
+        h.get_by_label("Auto Close").click();
+        h.run();
+        assert!(!h.state().panels.freehand_auto_close);
+
+        h.state_mut().active_tool = ActiveTool::SmoothFreehand;
+        h.run();
+        h.get_by_label("Auto Close").click();
+        h.run();
+        assert!(h.state().panels.freehand_auto_close);
+
+        h.state_mut().active_tool = ActiveTool::Select;
+        h.run();
+        assert!(
+            h.query_by_label("Auto Close").is_none(),
+            "Auto Close should only show for freehand tools"
+        );
     }
 }
 
