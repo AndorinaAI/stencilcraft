@@ -2382,6 +2382,7 @@ struct OpenedDocument {
     doc: stencilcraft_doc::Document,
     writable: bool,
     source_kind: Option<&'static str>,
+    is_raster: bool,
 }
 
 fn file_stem_title(path: &str) -> Option<String> {
@@ -2406,6 +2407,7 @@ fn load_document_from_path(
                 doc: imported.doc,
                 writable: false,
                 source_kind: Some("Silhouette Studio"),
+                is_raster: false,
             });
         }
         Ok(None) => {}
@@ -2420,6 +2422,7 @@ fn load_document_from_path(
                 doc,
                 writable: true,
                 source_kind: None,
+                is_raster: false,
             })
             .map_err(|e| e.to_string());
     }
@@ -2432,10 +2435,12 @@ fn load_document_from_path(
                 Some("eps" | "ps" | "ai") => "Vector",
                 _ => "Imported",
             };
+            let is_raster = doc.shapes.is_empty() && !doc.images.is_empty();
             Ok(OpenedDocument {
                 doc,
                 writable: false,
                 source_kind: Some(label),
+                is_raster,
             })
         }
         Err(import_error) => {
@@ -2454,10 +2459,27 @@ fn load_document_from_path(
                     doc,
                     writable: true,
                     source_kind: None,
+                    is_raster: false,
                 })
                 .map_err(|_| import_error.to_string())
         }
     }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn is_raster_path(path: &std::path::Path) -> bool {
+    let Some(ext) = path.extension().and_then(std::ffi::OsStr::to_str) else {
+        return false;
+    };
+    stencilcraft_import::FORMAT_CAPABILITIES
+        .iter()
+        .filter(|capability| capability.raster)
+        .any(|capability| {
+            capability
+                .extensions
+                .iter()
+                .any(|candidate| candidate.eq_ignore_ascii_case(ext))
+        })
 }
 
 /// A stable category for a settings failure; never the path or the raw error text.
@@ -3059,6 +3081,35 @@ impl StencilApp {
         }
     }
 
+    /// Update the active cutting mat, constraining the board when `constrain_media` is
+    /// enabled, and persist the mat preference.
+    pub(crate) fn set_mat(&mut self, mat: stencilcraft_machine::Mat) {
+        let mat = machine_catalog::compatible_mat(self.send.model, mat);
+        let changed = mat != self.mat;
+        self.mat = mat;
+        if self.prefs.constrain_media {
+            let (w, h) = (
+                self.engine.doc.board.width_mm,
+                self.engine.doc.board.height_mm,
+            );
+            let (cw, ch) = page_setup::constrain_to_mat(w, h, mat);
+            if cw.is_finite()
+                && ch.is_finite()
+                && cw > 0.0
+                && ch > 0.0
+                && ((cw - w).abs() > 1e-9 || (ch - h).abs() > 1e-9)
+            {
+                self.run_command(Command::DocumentSetBoard {
+                    width_mm: cw,
+                    height_mm: ch,
+                });
+            }
+        }
+        if changed {
+            self.remember_machine_prefs();
+        }
+    }
+
     /// Show `panel` as Preferences › Panel Mode says: as a tab (Flexible), alone in its group
     /// (Single), or stacked under the panel shown before it (Multiple).
     pub fn show_panel(&mut self, panel: WorkspacePanel) {
@@ -3290,7 +3341,19 @@ impl StencilApp {
         }
         let options = self.import_options_for(std::path::Path::new(path));
         match load_document_from_path(path, &options) {
-            Ok(opened) => {
+            Ok(mut opened) => {
+                if opened.is_raster && self.prefs.constrain_media {
+                    let mat = machine_catalog::compatible_mat(self.send.model, self.mat);
+                    let (w, h) = page_setup::constrain_to_mat(
+                        opened.doc.board.width_mm,
+                        opened.doc.board.height_mm,
+                        mat,
+                    );
+                    if w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0 {
+                        opened.doc.board.width_mm = w;
+                        opened.doc.board.height_mm = h;
+                    }
+                }
                 let writable = opened.writable.then_some(path);
                 if !self.install_opened_document(opened.doc, writable, Some(path)) {
                     return;
@@ -3304,6 +3367,16 @@ impl StencilApp {
                 };
             }
             Err(error) => self.status = format!("open: {error}"),
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn open_dropped_path(&mut self, path: std::path::PathBuf) {
+        self.home.shown = false;
+        if is_raster_path(&path) {
+            self.import_image(path);
+        } else {
+            self.open_document(&path.to_string_lossy());
         }
     }
 
@@ -5917,7 +5990,7 @@ impl StencilApp {
                     if machine_catalog::has_mats(self.send.model)
                         && self.mat == stencilcraft_machine::Mat::None
                     {
-                        self.mat = self
+                        let mat = self
                             .mat_before_unload
                             .take()
                             .filter(|m| mat_supported(machine_catalog::caps(self.send.model), *m))
@@ -5928,10 +6001,11 @@ impl StencilApp {
                                     .copied()
                             })
                             .unwrap_or(stencilcraft_machine::Mat::None);
+                        self.set_mat(mat);
                     }
                 } else if self.mat != stencilcraft_machine::Mat::None {
                     self.mat_before_unload = Some(self.mat);
-                    self.mat = stencilcraft_machine::Mat::None;
+                    self.set_mat(stencilcraft_machine::Mat::None);
                 }
             }
             TopMenuAction::CurveText => self.curve_text(),
@@ -6561,11 +6635,15 @@ impl StencilApp {
         }
         if machine_catalog::has_mats(self.send.model) {
             let mat_entries = machine_catalog::mat_entries(self.send.model);
+            let mut mat = self.mat;
             panels::labelled(ui, "Cutting mat", |ui| {
-                let _ = Select::new("Cutting mat", Bind::bound(&mut self.mat), &mat_entries)
+                let _ = Select::new("Cutting mat", Bind::bound(&mut mat), &mat_entries)
                     .id_salt("design-mat")
                     .show(ui);
             });
+            if mat != self.mat {
+                self.set_mat(mat);
+            }
         } else {
             self.preparation_surface_ui(ui);
         }
@@ -7253,16 +7331,20 @@ impl StencilApp {
         }
         let caps = machine_catalog::caps(self.send.model);
         if !mat_supported(caps, self.mat) {
-            self.mat = stencilcraft_machine::Mat::None;
+            self.set_mat(stencilcraft_machine::Mat::None);
             self.send.summary = Some(vec![
                 "The previous mat is unavailable for this model. Select your loaded mat.".into(),
             ]);
         }
         if machine_catalog::has_mats(self.send.model) {
             let mats = machine_catalog::mat_entries(self.send.model);
-            let _ = Select::new("Loaded mat", Bind::bound(&mut self.mat), &mats)
+            let mut mat = self.mat;
+            let _ = Select::new("Loaded mat", Bind::bound(&mut mat), &mats)
                 .id_salt("send-mat")
                 .show(ui);
+            if mat != self.mat {
+                self.set_mat(mat);
+            }
         }
         if self.mat == stencilcraft_machine::Mat::None {
             if caps.is_some_and(|c| {
@@ -9661,7 +9743,7 @@ impl eframe::App for StencilApp {
                     .collect()
             });
             for path in dropped {
-                self.open_document(&path.to_string_lossy());
+                self.open_dropped_path(path);
             }
         }
         #[cfg(not(target_arch = "wasm32"))]
@@ -14924,6 +15006,131 @@ profiles = [
         assert!(!app.quit_requested);
         assert!(app.pending_quit);
         assert!(app.modal_open());
+    }
+
+    #[test]
+    fn set_mat_constrains_board_when_enabled_and_preserves_when_disabled() {
+        use stencilcraft_machine::Mat;
+        let mut app = StencilApp::new(None);
+        app.select_machine("cameo-4");
+        app.prefs.constrain_media = true;
+        app.run_command(Command::DocumentSetBoard {
+            width_mm: 400.0,
+            height_mm: 500.0,
+        });
+        app.set_mat(Mat::Cameo12x12);
+        assert_eq!(app.mat, Mat::Cameo12x12);
+        assert!((app.engine.doc.board.width_mm - 304.8).abs() < 1e-6);
+        assert!((app.engine.doc.board.height_mm - 304.8).abs() < 1e-6);
+        assert_eq!(app.prefs.mat_id.as_deref(), Some(Mat::Cameo12x12.id()));
+        assert!(app.engine.can_undo());
+
+        app.handle_menu_action(TopMenuAction::LoadOnMat(false));
+        assert_eq!(app.mat, Mat::None);
+        app.run_command(Command::DocumentSetBoard {
+            width_mm: 400.0,
+            height_mm: 500.0,
+        });
+        app.handle_menu_action(TopMenuAction::LoadOnMat(true));
+        assert_eq!(app.mat, Mat::Cameo12x12);
+        assert!((app.engine.doc.board.width_mm - 304.8).abs() < 1e-6);
+        assert!((app.engine.doc.board.height_mm - 304.8).abs() < 1e-6);
+
+        app.prefs.constrain_media = false;
+        app.run_command(Command::DocumentSetBoard {
+            width_mm: 400.0,
+            height_mm: 500.0,
+        });
+        app.set_mat(Mat::Cameo12x24);
+        assert_eq!(app.mat, Mat::Cameo12x24);
+        assert!((app.engine.doc.board.width_mm - 400.0).abs() < 1e-6);
+        assert!((app.engine.doc.board.height_mm - 500.0).abs() < 1e-6);
+        app.set_mat(Mat::Cameo12x12);
+        assert_eq!(app.mat, Mat::Cameo12x12);
+        assert!((app.engine.doc.board.width_mm - 400.0).abs() < 1e-6);
+        assert!((app.engine.doc.board.height_mm - 500.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn opening_large_raster_constrains_board_to_active_mat() {
+        use stencilcraft_machine::Mat;
+        let dir = std::env::temp_dir().join(format!("sc-raster-open-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("large.png");
+        let image = stencilcraft_raster::RgbaImage::from_pixel(
+            1600,
+            1200,
+            craft_raster_codecs::common::Pixel([120, 140, 160, 255]),
+        );
+        let bytes = craft_raster_codecs::common::encode_for_path("large.png", &image).unwrap();
+        std::fs::write(&path, bytes).unwrap();
+
+        let mut app = StencilApp::new(None);
+        app.select_machine("cameo-4");
+        app.mat = Mat::Cameo12x12;
+        app.prefs.constrain_media = true;
+        app.open_document(&path.to_string_lossy());
+        assert_eq!(app.engine.doc.images.len(), 1);
+        assert!((app.engine.doc.board.width_mm - 304.8).abs() < 1e-6);
+        assert!((app.engine.doc.board.height_mm - 304.8).abs() < 1e-6);
+        assert!(!app.is_modified());
+        let id = app.engine.doc.images[0].id;
+        app.run_command(Command::ImageRemove { id });
+        assert!(app.engine.doc.images.is_empty());
+        assert!((app.engine.doc.board.width_mm - 304.8).abs() < 1e-6);
+        assert!((app.engine.doc.board.height_mm - 304.8).abs() < 1e-6);
+
+        let mut unconstrained = StencilApp::new(None);
+        unconstrained.select_machine("cameo-4");
+        unconstrained.mat = Mat::Cameo12x12;
+        unconstrained.prefs.constrain_media = false;
+        unconstrained.open_document(&path.to_string_lossy());
+        assert!(unconstrained.engine.doc.board.width_mm > 304.8);
+        assert!(unconstrained.engine.doc.board.height_mm > 304.8);
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn dropping_raster_image_places_it_without_resizing_board() {
+        use stencilcraft_machine::Mat;
+        assert!(is_raster_path(std::path::Path::new("photo.png")));
+        assert!(is_raster_path(std::path::Path::new("PHOTO.JPG")));
+        assert!(is_raster_path(std::path::Path::new("art.webp")));
+        assert!(!is_raster_path(std::path::Path::new("cut.svg")));
+        assert!(!is_raster_path(std::path::Path::new("design.stencilcraft")));
+        assert!(!is_raster_path(std::path::Path::new("design.studio3")));
+        assert!(!is_raster_path(std::path::Path::new("noext")));
+
+        let dir = std::env::temp_dir().join(format!("sc-raster-drop-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("drop.png");
+        let image = stencilcraft_raster::RgbaImage::from_pixel(
+            1600,
+            1200,
+            craft_raster_codecs::common::Pixel([20, 120, 220, 255]),
+        );
+        let bytes = craft_raster_codecs::common::encode_for_path("drop.png", &image).unwrap();
+        std::fs::write(&path, bytes).unwrap();
+
+        let mut app = StencilApp::new(None);
+        app.select_machine("cameo-4");
+        app.mat = Mat::Cameo12x12;
+        app.prefs.png_autotrace = false;
+        app.home.shown = true;
+        app.run_command(Command::DocumentSetBoard {
+            width_mm: 210.0,
+            height_mm: 297.0,
+        });
+        app.open_dropped_path(path);
+        assert!(!app.home.shown);
+        assert_eq!(app.engine.doc.images.len(), 1);
+        assert!(app.selected_image.is_some());
+        assert!((app.engine.doc.board.width_mm - 210.0).abs() < 1e-6);
+        assert!((app.engine.doc.board.height_mm - 297.0).abs() < 1e-6);
+
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
 
