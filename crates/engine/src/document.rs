@@ -2033,33 +2033,40 @@ fn snapshot_objects(
     })
 }
 
-/// The operation the copies of the members of `op` go to: `op` itself in the document it was copied
-/// from, else one that is not in `taken` and does the same, else a new one. A locked operation takes
-/// no members, and one that is switched off stays off.
-fn operation_for_paste(
-    doc: &mut Document,
+/// The surviving original operation `op` in the document it was copied from, when unlocked and
+/// not already claimed.
+fn original_operation_for_paste(
+    doc: &Document,
     op: &Operation,
     same_document: bool,
     taken: &BTreeSet<u64>,
-) -> u64 {
+) -> Option<u64> {
+    if !same_document {
+        return None;
+    }
     // Deleting or undoing an operation frees its id for another one, so the id alone is not enough.
-    let itself = |o: &Operation| {
-        same_document
-            && o.id == op.id
+    doc.operations
+        .iter()
+        .find(|o| {
+            !o.locked
+                && !taken.contains(&o.id)
+                && o.id == op.id
+                && o.kind == op.kind
+                && (o.settings == op.settings || op.members.iter().any(|m| o.members.contains(m)))
+        })
+        .map(|o| o.id)
+}
+
+/// A fallback operation for pasting `op`: an unlocked, unclaimed operation with matching kind,
+/// settings and visibility, else a new unlocked copy of `op`.
+fn fallback_operation_for_paste(doc: &mut Document, op: &Operation, taken: &BTreeSet<u64>) -> u64 {
+    if let Some(o) = doc.operations.iter().find(|o| {
+        !o.locked
+            && !taken.contains(&o.id)
             && o.kind == op.kind
-            && (o.settings == op.settings || op.members.iter().any(|m| o.members.contains(m)))
-    };
-    let alike =
-        |o: &Operation| o.kind == op.kind && o.settings == op.settings && o.visible == op.visible;
-    let free = || {
-        doc.operations
-            .iter()
-            .filter(|o| !o.locked && !taken.contains(&o.id))
-    };
-    if let Some(o) = free()
-        .find(|o| itself(o))
-        .or_else(|| free().find(|o| alike(o)))
-    {
+            && o.settings == op.settings
+            && o.visible == op.visible
+    }) {
         return o.id;
     }
     let id = doc.next_operation_id();
@@ -2068,6 +2075,34 @@ fn operation_for_paste(
         locked: false,
         members: Vec::new(),
         ..op.clone()
+    });
+    id
+}
+
+/// An existing unlocked operation with `kind` and `settings`, or a new one.
+fn ensure_unlocked_operation(
+    doc: &mut Document,
+    kind: OperationKind,
+    settings: OperationSettings,
+) -> u64 {
+    if let Some(op) = doc
+        .operations
+        .iter()
+        .find(|o| !o.locked && o.kind == kind && o.settings == settings)
+    {
+        return op.id;
+    }
+    let id = doc.next_operation_id();
+    doc.operations.push(Operation {
+        id,
+        name: kind.kind_name().to_string(),
+        kind,
+        settings,
+        color: None,
+        visible: true,
+        locked: false,
+        members: Vec::new(),
+        icon: None,
     });
     id
 }
@@ -2182,10 +2217,22 @@ fn paste(engine: &mut Engine, mode: PasteMode, offset_mm: f64) -> Result<Effect,
     }
     if let Some(operations) = clip.operations {
         // Each copied operation has one of its own here: a shape in two equal cuts is cut twice.
+        // Reserve surviving original targets first so a locked operation's fallback cannot steal
+        // another copied operation's own target.
         let mut taken = BTreeSet::new();
-        for op in operations {
-            let target = operation_for_paste(doc, &op, same_document, &taken);
-            taken.insert(target);
+        let mut targets: Vec<Option<u64>> = vec![None; operations.len()];
+        for (slot, op) in targets.iter_mut().zip(&operations) {
+            if let Some(target) = original_operation_for_paste(doc, op, same_document, &taken) {
+                taken.insert(target);
+                *slot = Some(target);
+            }
+        }
+        for (slot, op) in targets.into_iter().zip(operations) {
+            let target = slot.unwrap_or_else(|| {
+                let id = fallback_operation_for_paste(doc, &op, &taken);
+                taken.insert(id);
+                id
+            });
             let ids: Vec<u64> = op
                 .members
                 .iter()
@@ -2194,7 +2241,7 @@ fn paste(engine: &mut Engine, mode: PasteMode, offset_mm: f64) -> Result<Effect,
             op_add_members(doc, target, &ids);
         }
     } else if !new_ids.is_empty() {
-        let cut = ensure_operation(doc, OperationKind::Cut, OperationSettings::default());
+        let cut = ensure_unlocked_operation(doc, OperationKind::Cut, OperationSettings::default());
         op_add_members(doc, cut, &new_ids);
     }
     if new_ids.is_empty()
@@ -3168,6 +3215,96 @@ mod tests {
                 (OperationKind::Score, vec![2])
             ]
         );
+    }
+
+    #[test]
+    fn locked_source_fallback_does_not_steal_another_copied_operation_or_foreign_paste() {
+        let paste = DocumentCommand::ClipboardPaste {
+            mode: PasteMode::InPlace,
+            offset_mm: 0.0,
+        };
+        let mut e = Engine::new(Document::default());
+        e.run(Command::ShapeAddRect {
+            x: 0.0,
+            y: 0.0,
+            width: 10.0,
+            height: 10.0,
+        })
+        .unwrap();
+        e.run(Command::ShapeAddRect {
+            x: 20.0,
+            y: 0.0,
+            width: 10.0,
+            height: 10.0,
+        })
+        .unwrap();
+        let op_a = e.doc.operations[0].id;
+        run(
+            &mut e,
+            DocumentCommand::OperationRemoveMembers {
+                id: op_a,
+                ids: vec![2],
+            },
+        );
+        run(
+            &mut e,
+            DocumentCommand::OperationCreate {
+                name: "Cut B".to_string(),
+                kind: OperationKind::Cut,
+                settings: Default::default(),
+                color: None,
+                icon: None,
+                members: vec![2],
+            },
+        );
+        let clip = e.clipboard_snapshot(&[1, 2]).unwrap();
+        run(
+            &mut e,
+            DocumentCommand::OperationSetLocked {
+                id: op_a,
+                locked: true,
+            },
+        );
+        e.use_clipboard(clip);
+        run(&mut e, paste.clone());
+        // Shape 1's copy gets a new operation; shape 2's copy still rejoins Cut B (op 1).
+        assert_eq!(
+            by_kind(&e),
+            [
+                (OperationKind::Cut, vec![1]),
+                (OperationKind::Cut, vec![2, 4]),
+                (OperationKind::Cut, vec![3]),
+            ]
+        );
+
+        // Foreign artwork also skips a locked default Cut operation.
+        let mut foreign = Engine::new(Document::default());
+        foreign
+            .run(Command::ShapeAddRect {
+                x: 0.0,
+                y: 0.0,
+                width: 10.0,
+                height: 10.0,
+            })
+            .unwrap();
+        let locked_cut = foreign.doc.operations[0].id;
+        run(
+            &mut foreign,
+            DocumentCommand::OperationSetLocked {
+                id: locked_cut,
+                locked: true,
+            },
+        );
+        let mut artwork = Document::default();
+        artwork.push_shape(0, rect(0.0, 0.0, 5.0, 5.0)).unwrap();
+        foreign.use_clipboard(Clip::artwork(artwork).unwrap());
+        run(&mut foreign, paste);
+        assert_eq!(
+            by_kind(&foreign),
+            [(OperationKind::Cut, vec![1]), (OperationKind::Cut, vec![2])]
+        );
+        assert!(foreign.doc.operations[0].locked);
+        assert!(!foreign.doc.operations[1].locked);
     }
 
     #[test]
