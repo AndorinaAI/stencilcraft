@@ -7805,7 +7805,12 @@ impl StencilApp {
                     show_grid: self.prefs.show_grid,
                     print_cut_marks: self.prefs.print_cut_marks,
                     mark_geometry: self.prefs.marks.geometry(),
-                    four_marks: self.prefs.marks.four_marks,
+                    four_marks: self.shown_marks().four_marks,
+                    compact_art: self
+                        .prefs
+                        .print_cut_marks
+                        .then(|| self.compact_art())
+                        .flatten(),
                     page_colour: self
                         .prefs
                         .page_colour

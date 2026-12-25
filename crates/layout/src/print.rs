@@ -7,7 +7,7 @@ use stencilcraft_doc::{Document, GroupKind, Shape};
 use stencilcraft_kerf::{JoinStyle, OffsetOptions};
 
 use crate::machines::{MachineProfile, MarkStyle, machine};
-use crate::mats::{MatOptions, PageOptions, layout_mats};
+use crate::mats::{MatOptions, PageOptions, Placement, layout_mats};
 use crate::{Result, check_range, invalid};
 
 /// Clearance between the mark lines and the artwork.
@@ -60,15 +60,30 @@ pub struct PrintSheet {
     pub items: Vec<PrintItem>,
 }
 
-fn marks_box(page: &PageOptions) -> Rect {
+/// The box the marks sit on: the page inset by `mark_inset_mm`. A compact page moves its
+/// right and bottom edges in to `art` (the bounds of what prints), but no closer to the other
+/// edges than three mark lengths, so the brackets at the two ends of an edge stay one mark
+/// length apart. The top and left edges stay where the cutter starts its search.
+pub fn marks_box(page: &PageOptions, art: Option<Rect>) -> Rect {
     let i = page.mark_inset_mm;
-    Rect::new(i, i, page.width_mm - i, page.height_mm - i)
+    let full = Rect::new(i, i, page.width_mm - i, page.height_mm - i);
+    let Some(art) = art.filter(|_| page.compact) else {
+        return full;
+    };
+    let clear = page.mark_thickness_mm + ART_GAP_MM;
+    let shortest = 3.0 * page.mark_length_mm;
+    Rect::new(
+        full.x0,
+        full.y0,
+        (art.x1 + clear).max(full.x0 + shortest).min(full.x1),
+        (art.y1 + clear).max(full.y0 + shortest).min(full.y1),
+    )
 }
 
 /// The printable artwork area: inside the marks, clamped to the machine's Print Then Cut limit.
 pub fn art_area(page: &PageOptions, profile: &MachineProfile) -> Rect {
     let g = page.mark_thickness_mm + ART_GAP_MM;
-    let m = marks_box(page);
+    let m = marks_box(page, None);
     let b = Rect::new(m.x0 + g, m.y0 + g, m.x1 - g, m.y1 - g);
     match profile.print_max_mm {
         Some((w, h)) => Rect::new(b.x0, b.y0, b.x1.min(b.x0 + w), b.y1.min(b.y0 + h)),
@@ -78,8 +93,13 @@ pub fn art_area(page: &PageOptions, profile: &MachineProfile) -> Rect {
 
 /// Mark rectangles `[x, y, width, height]` for a page: a solid square outside the top-left
 /// corner of the marks box (Silhouette and Cricut styles) and L brackets on its corners.
-pub fn registration_marks(page: &PageOptions, style: MarkStyle) -> Vec<[f64; 4]> {
-    let b = marks_box(page);
+/// `art` is the bounds of what prints, for a compact page ([`marks_box`]).
+pub fn registration_marks(
+    page: &PageOptions,
+    style: MarkStyle,
+    art: Option<Rect>,
+) -> Vec<[f64; 4]> {
+    let b = marks_box(page, art);
     let (len, t) = (page.mark_length_mm, page.mark_thickness_mm);
     let q = len / 2.0;
     let mut out = Vec::new();
@@ -102,6 +122,25 @@ pub fn registration_marks(page: &PageOptions, style: MarkStyle) -> Vec<[f64; 4]>
         bracket(&mut out, b.x1, b.y1, -1.0, -1.0);
     }
     out
+}
+
+/// The marks of one Print Then Cut mat; compact ones are fitted to its pieces.
+pub(crate) fn mat_marks(
+    page: &PageOptions,
+    profile: &MachineProfile,
+    style: MarkStyle,
+    placements: &[Placement],
+) -> Result<Vec<[f64; 4]>> {
+    if page.compact && (profile.marks == MarkStyle::Cricut || style == MarkStyle::Cricut) {
+        return invalid(
+            "compact marks are not available for Cricut, whose sensor marks have a fixed layout",
+        );
+    }
+    let art = placements
+        .iter()
+        .map(|p| Rect::new(p.bounds[0], p.bounds[1], p.bounds[2], p.bounds[3]))
+        .reduce(|a, b| a.union(b));
+    Ok(registration_marks(page, style, art))
 }
 
 fn print_color(shape: &Shape) -> String {
@@ -129,6 +168,12 @@ pub fn print_sheets(doc: &Document, options: &PrintOptions) -> Result<Vec<PrintS
         return invalid(format!("unknown machine {}", layout.machine));
     };
     let page = &options.mats.page;
+    // Compact marks sit next to the art, so the bleed has to fit in the gap before them.
+    if page.compact && options.bleed && options.bleed_mm > ART_GAP_MM {
+        return invalid(format!(
+            "compact marks leave {ART_GAP_MM} mm for bleed; lower bleed_mm or turn compact off"
+        ));
+    }
     let style = page.marks.unwrap_or(profile.marks);
     let area = art_area(page, profile);
     let offset = OffsetOptions {
@@ -172,7 +217,7 @@ pub fn print_sheets(doc: &Document, options: &PrintOptions) -> Result<Vec<PrintS
             width_mm: page.width_mm,
             height_mm: page.height_mm,
             style,
-            marks: registration_marks(page, style),
+            marks: mat_marks(page, profile, style, &mat.placements)?,
             art_area: [area.x0, area.y0, area.x1, area.y1],
             items,
         });
@@ -368,10 +413,16 @@ mod tests {
     #[test]
     fn marks_styles_and_limits() {
         let page = PageOptions::default();
-        assert_eq!(registration_marks(&page, MarkStyle::Silhouette).len(), 5);
-        assert_eq!(registration_marks(&page, MarkStyle::Cricut).len(), 7);
-        assert_eq!(registration_marks(&page, MarkStyle::FourCorner).len(), 8);
-        for m in registration_marks(&page, MarkStyle::Cricut) {
+        assert_eq!(
+            registration_marks(&page, MarkStyle::Silhouette, None).len(),
+            5
+        );
+        assert_eq!(registration_marks(&page, MarkStyle::Cricut, None).len(), 7);
+        assert_eq!(
+            registration_marks(&page, MarkStyle::FourCorner, None).len(),
+            8
+        );
+        for m in registration_marks(&page, MarkStyle::Cricut, None) {
             assert!(
                 m[0] >= 0.0
                     && m[1] >= 0.0
@@ -395,6 +446,38 @@ mod tests {
         assert!(print_sheets(&doc, &joy).is_err());
         assert!(print_sheets(&ptc_doc(), &joy).is_ok());
         assert!(print_sheets(&Document::default(), &PrintOptions::default()).is_err());
+    }
+
+    #[test]
+    fn compact_marks_close_in_on_the_art() {
+        let mut options = PrintOptions::default();
+        options.mats.machine = "silhouette-cameo".to_string();
+        let full = print_sheets(&ptc_doc(), &options).unwrap().remove(0);
+        options.mats.page.compact = true;
+        let compact = print_sheets(&ptc_doc(), &options).unwrap().remove(0);
+        let reach = |sheet: &PrintSheet| {
+            sheet.marks.iter().fold((0.0_f64, 0.0_f64), |(x, y), m| {
+                (x.max(m[0] + m[2]), y.max(m[1] + m[3]))
+            })
+        };
+        let ((full_x, full_y), (x, y)) = (reach(&full), reach(&compact));
+        assert!(x < full_x && y < full_y, "{x} {y} vs {full_x} {full_y}");
+        // The square the search starts at stays put.
+        assert_eq!(full.marks[0], compact.marks[0]);
+        for item in &compact.items {
+            let b = stencilcraft_geom::bounds_of_shape(&item.path).unwrap();
+            for m in &compact.marks {
+                let mark = Rect::new(m[0], m[1], m[0] + m[2], m[1] + m[3]);
+                let shared = mark.intersect(b);
+                assert!(
+                    shared.width() <= 0.0 || shared.height() <= 0.0,
+                    "{mark:?} {b:?}"
+                );
+            }
+        }
+        // Cricut's marks have a fixed layout.
+        options.mats.machine = "cricut-maker".to_string();
+        assert!(print_sheets(&ptc_doc(), &options).is_err());
     }
 
     #[test]
