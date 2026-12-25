@@ -361,10 +361,6 @@ impl StencilApp {
                 )
                 .id_salt("pref-dxf-open")
                 .show(ui);
-                hint(
-                    ui,
-                    &crate::i18n::t("PLT / HP-GL plot files follow the same choice."),
-                );
                 let _ = Checkbox::new(Bind::bound(&mut prefs.import_join_lines))
                     .label(crate::i18n::t("Join lines into polylines"))
                     .show(ui);

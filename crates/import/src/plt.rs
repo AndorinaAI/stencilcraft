@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 
-use craft_plotter::hpgl::{self, UNITS_PER_MM};
+use craft_plotter::hpgl::{self, UNITS_PER_MM, plot::Shape};
 use kurbo::{Affine, Shape as _};
 use stencilcraft_doc::{Board, CutStyle, Document, Layer};
 
@@ -13,29 +13,68 @@ use crate::{ImportError, ImportOptions, MAX_SHAPES, apply_vector_options, bad, e
 /// A plot file's document and what was left out of it or changed.
 type Plot = Result<(Document, Vec<String>), ImportError>;
 
-/// Reads `bytes` when they are a plot file: a `.plt` or `.hpgl` name, or HP-GL under a name and
-/// content no other reader claims. `None` leaves the file to the other readers.
+/// Reads `bytes` when they are a plot file that no other reader claims: a `.plt` or `.hpgl`
+/// name, or HP-GL under any other name. `None` leaves the file to the other readers.
 pub(crate) fn import(bytes: &[u8], name: &str, options: &ImportOptions) -> Option<Plot> {
+    // Content another reader knows, such as PostScript or PDF saved as `.plt`, stays with it.
+    if craft_file_import::format_for(name, bytes).is_some() {
+        return None;
+    }
     let named = std::path::Path::new(name)
         .extension()
         .and_then(std::ffi::OsStr::to_str)
         .is_some_and(|e| e.eq_ignore_ascii_case("plt") || e.eq_ignore_ascii_case("hpgl"));
-    if !named && (craft_file_import::format_for(name, bytes).is_some() || !hpgl::is_hpgl(bytes)) {
+    if !named && !hpgl::is_hpgl(bytes) {
         return None;
     }
     Some(match hpgl::read::read(bytes) {
         Ok(drawing) => document(drawing, name, options),
         Err(_) => Err(bad(
             name,
-            "not an HP-GL or HP-GL/2 plot file; other kinds of .plt file are not supported",
+            "not an HP-GL or HP-GL/2 plot file, and not another format StencilCraft reads",
         )),
     })
 }
 
-fn document(drawing: hpgl::Drawing, name: &str, options: &ImportOptions) -> Plot {
+/// Drops each filled area whose outline the same pen also draws (`RA` then `EA`, `FP` then
+/// `EP`), so it is not cut twice.
+fn drop_edged_fills(shapes: &mut Vec<Shape>) {
+    // Equal outlines have equal bounds, so only those are compared.
+    let key = |shape: &Shape| {
+        let b = shape.path.bounding_box();
+        (shape.pen, [b.x0, b.y0, b.x1, b.y1].map(f64::to_bits))
+    };
+    let mut edges = HashMap::<_, Vec<usize>>::new();
+    for (index, shape) in shapes.iter().enumerate() {
+        if shape.stroke.is_some() {
+            edges.entry(key(shape)).or_default().push(index);
+        }
+    }
+    // A filled outline may end in `ClosePath` where its edge ends in a line back to the start;
+    // `segments` reads both as the same lines.
+    let edged: Vec<bool> = shapes
+        .iter()
+        .map(|shape| {
+            shape.stroke.is_none()
+                && edges.get(&key(shape)).is_some_and(|found| {
+                    found.iter().any(|&index| {
+                        shapes
+                            .get(index)
+                            .is_some_and(|edge| edge.path.segments().eq(shape.path.segments()))
+                    })
+                })
+        })
+        .collect();
+    let mut edged = edged.into_iter();
+    shapes.retain(|_| !edged.next().unwrap_or(false));
+}
+
+fn document(mut drawing: hpgl::Drawing, name: &str, options: &ImportOptions) -> Plot {
     if drawing.shapes.len() > MAX_SHAPES {
         return Err(bad(name, format!("more than {MAX_SHAPES} paths")));
     }
+    let filled = drawing.shapes.iter().any(|shape| shape.fill.is_some());
+    drop_edged_fills(&mut drawing.shapes);
     let mut warnings = drawing.warnings;
     let Some(bounds) = drawing
         .shapes
@@ -49,7 +88,7 @@ fn document(drawing: hpgl::Drawing, name: &str, options: &ImportOptions) -> Plot
         }
         return Err(bad(name, message));
     };
-    if drawing.shapes.iter().any(|shape| shape.fill.is_some()) {
+    if filled {
         warnings.push("filled areas are imported as their outlines".to_string());
     }
     if drawing
@@ -130,5 +169,14 @@ mod tests {
         let gnuplot = b"set title 'x'\nplot sin(x)\n";
         let error = crate::import_bytes(gnuplot, "graph.plt", &Default::default()).unwrap_err();
         assert!(error.to_string().contains("HP-GL"), "{error}");
+
+        // PostScript saved as `.plt` is left to its own reader.
+        let postscript = b"%!PS-Adobe-3.0\n";
+        assert!(super::import(postscript, "drawing.plt", &Default::default()).is_none());
+
+        // A polygon that is filled and then edged is cut once.
+        let polygon = b"IN;SP1;PU0,0;PM0;PD400,0,400,400;PM2;FP;EP;";
+        let doc = crate::import_bytes(polygon, "polygon.plt", &Default::default()).unwrap();
+        assert_eq!(doc.shape_count(), 1);
     }
 }

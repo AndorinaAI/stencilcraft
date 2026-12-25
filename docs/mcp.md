@@ -488,11 +488,13 @@ instances are dropped. An SVG with text, a mask, a filter or CSS the importer ig
 imports without those parts; what was skipped is printed to the server's stderr (the CLI
 `import-svg` prints the same warnings). Convert text to paths first to keep it.
 
-A `.plt` or `.hpgl` file is read as HP-GL or HP-GL/2 (40 plotter units per mm). Each pen's
-colour is kept as the line colour of its cut shapes; the CLI `import` without `--into` also
-writes one layer and cut operation per pen and colour. Filled areas come in as outlines and
-dashed lines as solid ones. What was left out or changed (labels, for example) is returned
-in `warnings` (filled for plot files only) and printed to stderr. A `.plt` file holding something else is an error.
+A `.plt` or `.hpgl` file is read as HP-GL or HP-GL/2 (40 plotter units per mm). `import_file`
+keeps each pen's colour as the line colour of its cut shapes. The CLI `import` without
+`--into` writes one layer and cut operation per pen and colour; with `--into` the pen colours
+are not kept. Filled areas come in as outlines and dashed lines as solid ones. What was left
+out or changed (labels, for example) is returned in `warnings` (filled for plot files only)
+and printed to stderr. A `.plt` file that holds another supported format, such as PostScript
+or PDF, is read as that format; other content that is not HP-GL is an error.
 
 `image_trace` turns a placed image into closed paths. `options` (all optional):
 

@@ -204,8 +204,7 @@ pub struct UserPrefs {
     /// `None` is the theme's grid colour.
     pub grid_primary: Option<String>,
     pub grid_secondary: Option<String>,
-    /// Preferences › Import › DXF Open (PLT / HP-GL too): Fit to Page (Silhouette's default)
-    /// or As-is.
+    /// Preferences › Import › DXF Open: Fit to Page (Silhouette's default) or As-is.
     pub dxf_fit_to_page: bool,
     /// Preferences › Import › Join lines into polylines (endpoints within 0.05 mm).
     pub import_join_lines: bool,
@@ -2442,7 +2441,6 @@ fn load_document_from_path(
             let label = match ext.map(str::to_ascii_lowercase).as_deref() {
                 Some("svg" | "svgz") => "SVG",
                 Some("dxf") => "DXF",
-                Some("plt" | "hpgl") => "HP-GL",
                 Some("pdf") => "PDF",
                 Some("eps" | "ps" | "ai") => "Vector",
                 _ => "Imported",
@@ -5028,17 +5026,16 @@ impl StencilApp {
         self.native_menu = Some(menu);
     }
 
-    /// The import options Preferences › Import set for the file at `path`: DXF and HP-GL fit
-    /// the page or come in as is, lines join into polylines or stay apart.
+    /// The import options Preferences › Import set for the file at `path`: DXF fits the
+    /// page or comes in as is, lines join into polylines or stay apart.
     pub fn import_options_for(&self, path: &std::path::Path) -> stencilcraft_import::ImportOptions {
-        let drawing = path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
-            ["dxf", "plt", "hpgl"]
-                .iter()
-                .any(|known| e.eq_ignore_ascii_case(known))
-        });
+        let dxf = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("dxf"));
         let board = &self.engine.doc.board;
         stencilcraft_import::ImportOptions {
-            fit_to_page: drawing && self.prefs.dxf_fit_to_page,
+            fit_to_page: dxf && self.prefs.dxf_fit_to_page,
             page_mm: (board.width_mm, board.height_mm),
             join: self.prefs.import_join_lines,
             ..stencilcraft_import::ImportOptions::default()
