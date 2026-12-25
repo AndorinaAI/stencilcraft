@@ -102,6 +102,8 @@ Completed items should be marked here only when behavior is usable end-to-end.
 
 ## Progress log
 
+- 2026-12-25 — The app's UI tests run as Linux on every machine (#371), so `cargo xtask ci`
+  can pass on macOS. Measured by the app test suite on macOS.
 - 2026-12-25 — `.cdr` and `.cdt` drawings and `.cmx` files open and import (#349): File › Open,
   File › Import › CDR / CMX…, `import` and `import.file` bring curves, shapes, groups and
   colours in at physical size and report what they leave out. Text and bitmaps are not
