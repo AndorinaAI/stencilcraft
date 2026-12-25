@@ -106,14 +106,12 @@ pub fn label(preset: &MediaPreset) -> String {
     )
 }
 
-/// The saved size a `width` × `height` page matches in either orientation.
+/// The saved size whose stored dimensions match `width` × `height`.
 pub fn matching(presets: &[MediaPreset], width: f64, height: f64) -> Option<usize> {
     let near = |a: f64, b: f64| (a - b).abs() < 0.01;
-    presets.iter().position(|p| {
-        is_valid(p)
-            && ((near(p.width_mm, width) && near(p.height_mm, height))
-                || (near(p.width_mm, height) && near(p.height_mm, width)))
-    })
+    presets
+        .iter()
+        .position(|p| is_valid(p) && near(p.width_mm, width) && near(p.height_mm, height))
 }
 
 /// Keep `width` × `height` as `name` in `list`, replacing the size of that name. Gives the
@@ -305,6 +303,7 @@ impl StencilApp {
             self.set_board(width, height);
         }
         self.media_presets.selected = Some(index);
+        self.media_presets.name = preset.name.clone();
         let fitted =
             (width - preset.width_mm).abs() > 1e-9 || (height - preset.height_mm).abs() > 1e-9;
         self.status = if fitted {
@@ -795,5 +794,35 @@ mod tests {
         h.key_press(egui::Key::Enter);
         h.run();
         assert!(h.state().prefs.media_presets.is_empty());
+    }
+
+    #[test]
+    fn restore_factory_defaults_keeps_saved_media_presets() {
+        let mut app = app_with_page(150.0, 220.0);
+        app.save_media_preset("Keep me");
+        app.restore_factory_defaults();
+        assert_eq!(app.prefs.media_presets.len(), 1);
+        assert_eq!(app.prefs.media_presets[0].name, "Keep me");
+    }
+
+    #[test]
+    fn apply_updates_name_field_and_matching_respects_orientation() {
+        let mut app = app_with_page(300.0, 100.0);
+        app.save_media_preset("Wide banner");
+        app.set_board(100.0, 300.0);
+        app.save_media_preset("Tall strip");
+
+        assert_eq!(matching(&app.prefs.media_presets, 300.0, 100.0), Some(0));
+        assert_eq!(matching(&app.prefs.media_presets, 100.0, 300.0), Some(1));
+        assert_eq!(
+            matching(&app.prefs.media_presets[..1], 100.0, 300.0),
+            None,
+            "opposite orientation must not claim the saved preset is already active"
+        );
+
+        app.media_presets.name = "Tall strip".to_string();
+        app.apply_media_preset(0);
+        assert_eq!(app.media_presets.selected, Some(0));
+        assert_eq!(app.media_presets.name, "Wide banner");
     }
 }
