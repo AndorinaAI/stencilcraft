@@ -30,6 +30,7 @@ use craft_ui::patterns::panels::Inspector;
 use craft_ui::pickers::{ReferencePoint, Select};
 use craft_ui::primitives::IconSpec;
 use craft_ui::rails::{LastUsed, RailTool, ToolSlot};
+use craft_ui::runtime::env::{WheelScope, with_env};
 use craft_ui::sections::{Panel, Section};
 use craft_ui::text::{NumberField, TextField};
 use craft_ui::value_drag::{Slider, SliderScale};
@@ -119,6 +120,7 @@ mod pickers;
 mod pixscan;
 mod print_marks;
 mod send_modes;
+mod send_network;
 mod sizing_templates;
 mod text_tool;
 mod tool_rail;
@@ -1190,7 +1192,7 @@ pub enum TopMenuAction {
     ToggleKerfPreview,
     /// Window › G-code Preview: open or close the live preview panel and its overlay.
     ToggleGcodePreview,
-    /// File › Import › DXF/PDF/AI-EPS.
+    /// File › Import › DXF/CDR/CMX/PLT/PDF/AI-EPS.
     ImportVector(file_menu::ImportKind),
     /// File › Export › PDF/PNG/JPEG.
     Export(file_menu::ExportKind),
@@ -1660,6 +1662,14 @@ fn main() -> Result<(), String> {
     if nightly {
         options.persistence_path = profile::config_dir().map(|dir| dir.join("eframe.ron"));
     }
+    // Windows: DirectX 12 alone when a graphics card supports it, so no Vulkan driver is loaded
+    // (some Intel ones crash on load, #364). Without such a card craft-gpu keeps OpenGL in play,
+    // and `WGPU_BACKEND` still wins.
+    if cfg!(windows)
+        && let eframe::egui_wgpu::WgpuSetup::CreateNew(setup) = &mut options.wgpu_options.wgpu_setup
+    {
+        craft_gpu::configure(setup);
+    }
     let exit_session = session;
     let app_id = if nightly {
         "stencilcraft-nightly"
@@ -1779,6 +1789,32 @@ impl DockPanels<WorkspacePanel> for WorkspaceContent<'_> {
     }
 
     fn body(&mut self, panel: &WorkspacePanel, ui: &mut egui::Ui, _cx: &mut BodyCx<'_>) {
+        if *panel == WorkspacePanel::Canvas {
+            self.app.canvas_body(ui);
+            return;
+        }
+        let scope = wheel_scope_under_pointer(ui);
+        with_env(
+            ui,
+            |set| set.wheel = Some(scope),
+            |ui| self.panel_body(panel, ui),
+        );
+    }
+}
+
+/// The wheel scope of a region (the options bar, a docked panel): a focused number field in it
+/// steps by the wheel only while the pointer is over the region. Elsewhere the wheel goes to
+/// what is under the pointer, so scrolling another panel never edits the field (#335).
+fn wheel_scope_under_pointer(ui: &egui::Ui) -> WheelScope {
+    if ui.rect_contains_pointer(ui.max_rect()) {
+        WheelScope::Plain
+    } else {
+        WheelScope::Scroll
+    }
+}
+
+impl WorkspaceContent<'_> {
+    fn panel_body(&mut self, panel: &WorkspacePanel, ui: &mut egui::Ui) {
         match panel {
             WorkspacePanel::Canvas => self.app.canvas_body(ui),
             WorkspacePanel::Tools => self.app.tools_panel(ui),
@@ -2244,6 +2280,8 @@ pub struct SendTab {
     pub manual_classic: bool,
     pub bluetooth_address: String,
     pub bluetooth_channel: u8,
+    /// The `HOST:PORT` typed for a network plotter.
+    pub network_address: String,
     pub hardware_result: HardwareResult,
     pub busy: bool,
     /// Stop waiting for completion and skip subsequent rows. This does not stop motion.
@@ -2294,6 +2332,7 @@ impl Default for SendTab {
             manual_classic: false,
             bluetooth_address: String::new(),
             bluetooth_channel: 1,
+            network_address: String::new(),
             hardware_result: Default::default(),
             busy: false,
             cancel: Default::default(),
@@ -2384,6 +2423,17 @@ struct OpenedDocument {
     writable: bool,
     source_kind: Option<&'static str>,
     is_raster: bool,
+    /// What the reader left out or changed, for the status line.
+    warnings: Vec<String>,
+}
+
+/// `status` followed by what an import left out or changed.
+fn with_warnings(status: String, warnings: &[String]) -> String {
+    if warnings.is_empty() {
+        status
+    } else {
+        format!("{status}. Note: {}", warnings.join("; "))
+    }
 }
 
 fn file_stem_title(path: &str) -> Option<String> {
@@ -2409,6 +2459,7 @@ fn load_document_from_path(
                 writable: false,
                 source_kind: Some("Silhouette Studio"),
                 is_raster: false,
+                warnings: Vec::new(),
             });
         }
         Ok(None) => {}
@@ -2424,14 +2475,17 @@ fn load_document_from_path(
                 writable: true,
                 source_kind: None,
                 is_raster: false,
+                warnings: Vec::new(),
             })
             .map_err(|e| e.to_string());
     }
-    match stencilcraft_import::import_file(path, options) {
-        Ok(doc) => {
+    match stencilcraft_import::import_file_with_warnings(path, options) {
+        Ok((doc, warnings)) => {
             let label = match ext.map(str::to_ascii_lowercase).as_deref() {
                 Some("svg" | "svgz") => "SVG",
                 Some("dxf") => "DXF",
+                Some("cdr" | "cdt") => "CDR",
+                Some("cmx") => "CMX",
                 Some("pdf") => "PDF",
                 Some("eps" | "ps" | "ai") => "Vector",
                 _ => "Imported",
@@ -2442,6 +2496,7 @@ fn load_document_from_path(
                 writable: false,
                 source_kind: Some(label),
                 is_raster,
+                warnings,
             })
         }
         Err(import_error) => {
@@ -2461,6 +2516,7 @@ fn load_document_from_path(
                     writable: true,
                     source_kind: None,
                     is_raster: false,
+                    warnings: Vec::new(),
                 })
                 .map_err(|_| import_error.to_string())
         }
@@ -2546,6 +2602,7 @@ impl StencilApp {
                         }
                         None => format!("opened {path}"),
                     };
+                    status = with_warnings(std::mem::take(&mut status), &opened.warnings);
                     opened.writable.then(|| path.to_string())
                 }
                 Err(e) => {
@@ -3091,6 +3148,7 @@ impl StencilApp {
             self.mat_before_unload = None;
             self.send.device.clear();
             self.send.bluetooth_address.clear();
+            self.send.network_address.clear();
             self.send.manual_classic = false;
             self.send.firmware = None;
             self.send.summary = None;
@@ -3424,6 +3482,7 @@ impl StencilApp {
                     }
                     None => format!("opened {path}"),
                 };
+                self.status = with_warnings(std::mem::take(&mut self.status), &opened.warnings);
             }
             Err(error) => self.status = format!("open: {error}"),
         }
@@ -5161,10 +5220,13 @@ impl StencilApp {
     pub fn import_svg(&mut self, path: std::path::PathBuf) {
         let options = self.import_options_for(&path);
         let name = path.to_string_lossy();
-        let result =
-            stencilcraft_import::import_file(&name, &options).map_err(|error| error.to_string());
+        let result = stencilcraft_import::import_file_with_warnings(&name, &options)
+            .map_err(|error| error.to_string());
         match result {
-            Ok(document) => self.add_imported_shapes(document, &name),
+            Ok((document, warnings)) => {
+                self.add_imported_shapes(document, &name);
+                self.status = with_warnings(std::mem::take(&mut self.status), &warnings);
+            }
             Err(error) => self.status = error,
         }
     }
@@ -5544,6 +5606,11 @@ impl StencilApp {
                             "svg",
                             "svgz",
                             "dxf",
+                            "cdr",
+                            "cdt",
+                            "cmx",
+                            "plt",
+                            "hpgl",
                             "pdf",
                             "ai",
                             "eps",
@@ -5562,6 +5629,8 @@ impl StencilApp {
                     ("Silhouette Studio", &["studio3", "studio"]),
                     ("SVG", &["svg", "svgz"]),
                     ("DXF / PDF / AI / EPS", &["dxf", "pdf", "ai", "eps", "ps"]),
+                    ("CDR / CMX", &["cdr", "cdt", "cmx"]),
+                    ("PLT / HP-GL", &["plt", "hpgl"]),
                 ]) {
                     self.open_document(&path.to_string_lossy());
                 }
@@ -7243,6 +7312,9 @@ impl StencilApp {
         let profile = machine_catalog::caps(model);
         if !profile.is_some_and(machine_catalog::direct) {
             self.offline_make_ui(ui, profile);
+            if let Some(profile) = profile.filter(|c| send_network::network_capable(c)) {
+                self.network_send_ui(ui, profile);
+            }
             return;
         }
         #[cfg(all(
@@ -7949,7 +8021,12 @@ impl StencilApp {
                     show_grid: self.prefs.show_grid,
                     print_cut_marks: self.prefs.print_cut_marks,
                     mark_geometry: self.prefs.marks.geometry(),
-                    four_marks: self.prefs.marks.four_marks,
+                    four_marks: self.shown_marks().four_marks,
+                    compact_art: self
+                        .prefs
+                        .print_cut_marks
+                        .then(|| self.compact_art())
+                        .flatten(),
                     page_colour: self
                         .prefs
                         .page_colour
@@ -9626,7 +9703,7 @@ impl StencilApp {
         // Each region reads live editor state, so run it on every pass.
         AppShell::<Self>::new(WindowKey::main())
             .title_bar(|_| None, |ui, _, app| app.top_panel(ui))
-            .options_bar(true, |_| None, |ui, _, app| app.options_bar(ui))
+            .options_bar(true, |_| None, |ui, _, app| app.options_bar_region(ui))
             .status(true, |_| None, |ui, _, app| app.status_bar(ui))
             .start(
                 Slot::new("tools")
@@ -9638,6 +9715,11 @@ impl StencilApp {
             )
             .body(|ui, _, app| app.docked_workspace(ui))
             .show(ui, self);
+    }
+
+    fn options_bar_region(&mut self, ui: &mut egui::Ui) {
+        let scope = wheel_scope_under_pointer(ui);
+        with_env(ui, |set| set.wheel = Some(scope), |ui| self.options_bar(ui));
     }
 
     fn tool_rail(&mut self, ui: &mut egui::Ui) {

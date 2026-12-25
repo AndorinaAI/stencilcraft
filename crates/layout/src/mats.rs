@@ -30,6 +30,9 @@ pub struct PageOptions {
     pub mark_length_mm: f64,
     pub mark_thickness_mm: f64,
     pub mark_inset_mm: f64,
+    /// Compact marks: the right and bottom marks move in to the artwork, so a small job
+    /// takes less of the sheet. Not for Cricut marks, whose layout is fixed.
+    pub compact: bool,
 }
 
 impl Default for PageOptions {
@@ -41,6 +44,7 @@ impl Default for PageOptions {
             mark_length_mm: 0.787 * IN,
             mark_thickness_mm: 0.020 * IN,
             mark_inset_mm: 0.625 * IN,
+            compact: false,
         }
     }
 }
