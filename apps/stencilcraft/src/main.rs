@@ -1664,8 +1664,7 @@ fn main() -> Result<(), String> {
     // (some Intel ones crash on load, #364). Without such a card craft-gpu keeps OpenGL in play,
     // and `WGPU_BACKEND` still wins.
     if cfg!(windows)
-        && let eframe::egui_wgpu::WgpuSetup::CreateNew(setup) =
-            &mut options.wgpu_options.wgpu_setup
+        && let eframe::egui_wgpu::WgpuSetup::CreateNew(setup) = &mut options.wgpu_options.wgpu_setup
     {
         craft_gpu::configure(setup);
     }
