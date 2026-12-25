@@ -175,7 +175,7 @@ pub enum Command {
         b: u64,
         operation: BooleanOperation,
     },
-    /// Apply a VectorCraft Pathfinder operation to selected shapes in document order.
+    /// Apply a VectorCraft Pathfinder operation to selected shapes, from back to front.
     #[serde(rename = "shape.pathfinder")]
     ShapePathfinder {
         ids: Vec<u64>,
@@ -1088,6 +1088,9 @@ impl Engine {
             Command::DocumentNew { .. }
                 | Command::DocumentSetBoard { .. }
                 | Command::ShapeSetPath { .. }
+                // A result with holes is one shape here, but a compound path in the session.
+                | Command::ShapeBoolean { .. }
+                | Command::ShapePathfinder { .. }
                 | Command::ShapeImportArtwork { .. }
                 | Command::ShapesSetStyle { .. }
                 | Command::LayerSetVisible { .. }
@@ -1184,6 +1187,10 @@ impl Engine {
                         })?;
                 }
                 if rebuild_session {
+                    // These commands edit the document directly. A shape they used up must not stay
+                    // in a layer or an operation: `validate` rejects that, so every export would
+                    // fail. Groups keep it, because Uncombine and Unflatten bring it back.
+                    self.doc.prune_members();
                     self.sync_session_from_doc();
                     self.history.rebase_to_snapshots();
                 }
@@ -1575,11 +1582,7 @@ impl Engine {
                         "shape.pathfinder: shape ids must be unique".to_string(),
                     ));
                 }
-                let ordered_ids: Vec<u64> = self
-                    .doc
-                    .shapes()
-                    .filter_map(|shape| requested.contains(&shape.id).then_some(shape.id))
-                    .collect();
+                let ordered_ids = document::back_to_front(&self.doc, requested);
                 if ordered_ids.len() != ids.len() {
                     let missing = ids
                         .iter()
@@ -2859,12 +2862,11 @@ impl Engine {
                 "{NAME}: no shape has id {id}"
             )));
         }
-        let ordered: Vec<(u64, BezPath)> = self
-            .doc
-            .shapes()
-            .filter(|shape| requested.contains(&shape.id))
-            .map(|shape| (shape.id, shape.path.clone()))
-            .collect();
+        let ordered: Vec<(u64, BezPath)> =
+            document::back_to_front(&self.doc, requested.iter().copied())
+                .into_iter()
+                .filter_map(|id| Some((id, self.doc.get_shape(id)?.path.clone())))
+                .collect();
         let Some(&(base, _)) = ordered.first() else {
             return Err(EngineError::Invalid(format!("{NAME}: nothing selected")));
         };
@@ -3389,7 +3391,7 @@ impl Engine {
                 "{command}: shape ids must be unique"
             )));
         }
-        // `ids` is a back-to-front stack. `shape.pathfinder` normalizes to document
+        // `ids` is a back-to-front stack. `shape.pathfinder` normalizes to
         // paint order; the two-object `shape.boolean` API preserves explicit a/b order.
         let inputs: Vec<_> = ids
             .iter()
@@ -3422,19 +3424,8 @@ impl Engine {
         let command_id = match operation {
             BooleanOperation::Union => "object.pathfinder.unite",
             BooleanOperation::Difference if command == "shape.boolean" => {
-                let paint_order: BTreeMap<u64, usize> = self
-                    .doc
-                    .shapes()
-                    .enumerate()
-                    .map(|(index, shape)| (shape.id, index))
-                    .collect();
-                let a_is_front = ids.first().zip(ids.get(1)).is_some_and(|(a, b)| {
-                    paint_order
-                        .get(a)
-                        .zip(paint_order.get(b))
-                        .is_some_and(|(a, b)| a > b)
-                });
-                if a_is_front {
+                let front = document::back_to_front(&self.doc, ids.iter().copied()).pop();
+                if front == ids.first().copied() {
                     "object.pathfinder.minusBack"
                 } else {
                     "object.pathfinder.minusFront"
@@ -3484,6 +3475,12 @@ impl Engine {
                     .then_some(shape.id)
             })
             .collect();
+        // The contours are new ones, so the numbers of hidden contours mean nothing any more.
+        for id in &result_ids {
+            if let Some(shape) = self.doc.get_shape_mut(*id) {
+                shape.production.hidden_contours.clear();
+            }
+        }
         if let Some(kind) = backmost_kind {
             for op in self.doc.operations.iter_mut() {
                 op.members.retain(|m| !result_ids.contains(m));
@@ -3570,7 +3567,7 @@ impl Engine {
         Ok(Effect::ShapesAdded { ids })
     }
 
-    /// Unique, existing shapes in document order.
+    /// Unique, existing shapes from back to front.
     fn selected_shapes(
         &self,
         ids: &[u64],
@@ -3583,11 +3580,9 @@ impl Engine {
                 "{command}: expected one or more unique shape ids"
             )));
         }
-        let requested: std::collections::BTreeSet<u64> = ids.iter().copied().collect();
-        let shapes = self
-            .doc
-            .shapes()
-            .filter(|shape| requested.contains(&shape.id))
+        let shapes = document::back_to_front(&self.doc, ids.iter().copied())
+            .into_iter()
+            .filter_map(|id| self.doc.get_shape(id))
             .map(|shape| {
                 (
                     shape.path.clone(),
@@ -4562,10 +4557,11 @@ fn collect_vector_paths(
     layer_index: usize,
     out: &mut Vec<(NodeId, BezPath, usize, CutStyle, Option<String>)>,
 ) {
-    if let Some(path) = node.path_data() {
+    // A compound path is one shape, with its holes: the path its members make together.
+    if let Some(path) = node.stroke_path() {
         out.push((
             node.id,
-            path.to_bezpath(),
+            path,
             layer_index,
             style_from_node(node),
             node.name.clone(),
@@ -5460,6 +5456,84 @@ mod tests {
             reversed.doc.get_shape(3).unwrap().bounds(),
             Some(kurbo::Rect::new(20.0, 0.0, 30.0, 20.0))
         );
+    }
+
+    #[test]
+    fn pathfinder_keeps_the_hole_of_a_ring() {
+        use kurbo::Shape as _;
+        let commands = [
+            Command::ShapePathfinder {
+                ids: vec![1, 2],
+                operation: BooleanOperation::Difference,
+            },
+            Command::ShapePathfinder {
+                ids: vec![1, 2],
+                operation: BooleanOperation::Xor,
+            },
+            Command::ShapeBoolean {
+                a: 1,
+                b: 2,
+                operation: BooleanOperation::Difference,
+            },
+        ];
+        for command in commands {
+            let mut engine = Engine::default();
+            engine
+                .run(Command::ShapeAddPaths {
+                    shapes: vec![
+                        (rect_path(10.0, 10.0, 60.0, 60.0), CutStyle::Engrave),
+                        (rect_path(30.0, 30.0, 20.0, 20.0), CutStyle::Cut),
+                    ],
+                })
+                .unwrap();
+            // Hiding the only contour of an input says nothing about the result.
+            let hide = json!({"command": "shape.contour",
+                "params": {"id": 1, "contours": [0], "hidden": true}});
+            engine.run(serde_json::from_value(hide).unwrap()).unwrap();
+            let big = engine.doc.get_shape(1).unwrap();
+            assert_eq!(big.production.hidden_contours, [0]);
+            assert_eq!(
+                engine.run(command.clone()).unwrap(),
+                Effect::ShapesAdded { ids: vec![3] },
+                "{command:?}"
+            );
+            let ring = engine.doc.get_shape(3).unwrap().clone();
+            let filled = |x: f64, y: f64| ring.path.winding(kurbo::Point::new(x, y)) % 2 != 0;
+            assert!(filled(20.0, 20.0) && !filled(40.0, 40.0), "{command:?}");
+            assert_eq!(
+                super::document::style_of_shape(&engine.doc, 3),
+                CutStyle::Engrave
+            );
+            assert!(ring.production.hidden_contours.is_empty(), "{command:?}");
+            // Generators edit the ring in place, also right after the command.
+            engine
+                .run(Command::GenerateWavy(crate::generate::WavyArgs {
+                    ids: vec![3],
+                    amplitude_mm: 1.0,
+                    wavelength_mm: 5.0,
+                }))
+                .unwrap();
+            assert_ne!(engine.doc.get_shape(3).unwrap().path, ring.path);
+            assert!(engine.undo());
+            assert_eq!(engine.doc.get_shape(3), Some(&ring));
+            // The next edit keeps it one shape, and the next Pathfinder command sees the hole.
+            engine
+                .run(Command::ShapeAddRect {
+                    x: 35.0,
+                    y: 35.0,
+                    width: 10.0,
+                    height: 10.0,
+                })
+                .unwrap();
+            assert_eq!(engine.doc.shape_count(), 2);
+            engine
+                .run(Command::ShapePathfinder {
+                    ids: vec![3, 4],
+                    operation: BooleanOperation::Intersect,
+                })
+                .unwrap();
+            assert_eq!(engine.doc.shape_count(), 0, "{command:?}");
+        }
     }
 
     #[test]
@@ -7879,5 +7953,74 @@ mod tests {
         assert!(engine.undo());
         assert!(engine.doc.get_shape(id).is_some());
         assert!(engine.doc.get_shape(cells[0]).is_none());
+    }
+
+    #[test]
+    fn a_shape_a_command_uses_up_is_gone_from_layers_and_operations() {
+        for command in [
+            Command::ShapesMakeCompound { ids: vec![1, 2] },
+            Command::ShapesErase {
+                ids: vec![2],
+                points: vec![[15.0, 15.0]],
+                size_mm: 60.0,
+                brush: cut_tools::BrushShape::Round,
+                mode: cut_tools::CutMode::Solid,
+            },
+        ] {
+            let name = format!("{command:?}");
+            let mut engine = Engine::default();
+            for (at, size) in [(0.0, 30.0), (10.0, 10.0)] {
+                engine
+                    .run(Command::ShapeAddRect {
+                        x: at,
+                        y: at,
+                        width: size,
+                        height: size,
+                    })
+                    .unwrap();
+            }
+            let before = engine.doc.clone();
+
+            engine.run(command).unwrap();
+            assert!(engine.doc.get_shape(2).is_none(), "{name}");
+            assert!(engine.doc.validate().is_ok(), "{name}: exports need this");
+
+            assert!(engine.undo());
+            assert_eq!(engine.doc.layers, before.layers, "{name}");
+            assert_eq!(engine.doc.operations, before.operations, "{name}");
+        }
+    }
+
+    #[test]
+    fn combine_and_uncombine_keep_shapes_in_their_group() {
+        let mut engine = Engine::default();
+        for x in [0.0, 5.0] {
+            engine
+                .run(Command::ShapeAddRect {
+                    x,
+                    y: 0.0,
+                    width: 10.0,
+                    height: 10.0,
+                })
+                .unwrap();
+        }
+        let group = document::DocumentCommand::GroupCreate {
+            ids: vec![1, 2],
+            groups: Vec::new(),
+            name: "pair".to_string(),
+        };
+        engine.run(Command::Document(group)).unwrap();
+        let groups = engine.doc.groups.clone();
+        let combine = ProductionCommand::Combine {
+            ids: vec![1, 2],
+            operation: stencilcraft_doc::CombineOp::Unite,
+        };
+        let Effect::ShapeAdded { id } = engine.run(Command::Production(combine)).unwrap() else {
+            panic!("combine adds one shape");
+        };
+        engine
+            .run(Command::Production(ProductionCommand::Uncombine { id }))
+            .unwrap();
+        assert_eq!(engine.doc.groups, groups);
     }
 }

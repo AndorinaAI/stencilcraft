@@ -38,7 +38,7 @@ pub const MAX_TILES: usize = 4096;
 /// One physical sheet of a tiling.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Tile {
-    /// Tile position in columns/rows, counted from the bottom-left of the board.
+    /// Tile position in columns/rows, counted from the top-left of the board.
     pub col: usize,
     pub row: usize,
     /// The tile's rectangle in board coordinates, millimetres.
@@ -74,7 +74,7 @@ pub fn layout(
         return Err(TilingError::BadOverlap(overlap_mm));
     }
     // Net advance per tile: the sheet minus the strip it shares with its left
-    // (resp. bottom) neighbour.
+    // (resp. upper) neighbour.
     let adv_x = sheet_w - overlap_mm;
     let adv_y = sheet_h - overlap_mm;
     let cols = axis_tiles(board_w, sheet_w, adv_x);
@@ -93,7 +93,7 @@ pub fn layout(
         for col in 0..cols {
             let x0 = col as f64 * adv_x;
             let y0 = row as f64 * adv_y;
-            // Right/top tiles may be narrower than a full sheet: clamp against the
+            // Right/bottom tiles may be narrower than a full sheet: clamp against the
             // board so nothing past the sheet lands on the machine.
             let x1 = (x0 + sheet_w).min(board_w);
             let y1 = (y0 + sheet_h).min(board_h);
@@ -848,15 +848,15 @@ mod tests {
     fn tile_origin_translates_shapes_to_sheet_space() {
         let doc = cross_doc(500.0, 400.0);
         let pieces = tile_document(&doc, 300.0, 300.0, 10.0).unwrap();
-        // The top-right sheet starts at (290, 290) and holds the diagonal from
+        // The bottom-right sheet starts at (290, 290) and holds the diagonal from
         // (363, 290) to (499, 399), i.e. roughly (73, 0) to (209, 109) in sheet space.
-        let top_right = pieces.last().expect("sheets are never empty");
-        assert_eq!(top_right.board.width_mm, 210.0);
-        let b = bounds_of_shape(&member(top_right, 0, 0).path).unwrap();
+        let bottom_right = pieces.last().expect("sheets are never empty");
+        assert_eq!(bottom_right.board.width_mm, 210.0);
+        let b = bounds_of_shape(&member(bottom_right, 0, 0).path).unwrap();
         assert!((b.x0 - 72.6).abs() < 1.0, "shape origin: {b:?}");
         assert!(
             b.y0.abs() < 1.0,
-            "shape touches the sheet's bottom edge: {b:?}"
+            "shape touches the sheet's top edge: {b:?}"
         );
         assert!(b.x1 <= 210.0 + 1e-6 && b.y1 <= 110.0 + 1e-6, "{b:?}");
     }

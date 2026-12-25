@@ -37,12 +37,14 @@ craft-objects = { git = "https://github.com/storytold/craft-libs", rev = "5e5c55
 craft-platform = { git = "https://github.com/storytold/craft-libs", rev = "5e5c55bd307bb2446c19c4a10037e222a72655af" }
 craft-jsonrpc = { git = "https://github.com/storytold/craft-libs", rev = "5e5c55bd307bb2446c19c4a10037e222a72655af" }
 craft-mcp = { git = "https://github.com/storytold/craft-libs", rev = "5e5c55bd307bb2446c19c4a10037e222a72655af" }
+craft-cdr = { git = "https://github.com/storytold/craft-libs", rev = "5e5c55bd307bb2446c19c4a10037e222a72655af" }
 craft-dxf = { git = "https://github.com/storytold/craft-libs", rev = "5e5c55bd307bb2446c19c4a10037e222a72655af" }
 craft-eps = { git = "https://github.com/storytold/craft-libs", rev = "5e5c55bd307bb2446c19c4a10037e222a72655af", features = ["paths"] }
 craft-gcode = { git = "https://github.com/storytold/craft-libs", rev = "5e5c55bd307bb2446c19c4a10037e222a72655af" }
 craft-machine = { git = "https://github.com/storytold/craft-libs", rev = "5e5c55bd307bb2446c19c4a10037e222a72655af" }
 craft-nest = { git = "https://github.com/storytold/craft-libs", rev = "5e5c55bd307bb2446c19c4a10037e222a72655af" }
 craft-pdf = { git = "https://github.com/storytold/craft-libs", rev = "5e5c55bd307bb2446c19c4a10037e222a72655af", features = ["write", "paths"] }
+craft-plotter = { git = "https://github.com/storytold/craft-libs", rev = "5e5c55bd307bb2446c19c4a10037e222a72655af" }
 craft-silhouette-studio = { git = "https://github.com/storytold/craft-libs", rev = "5e5c55bd307bb2446c19c4a10037e222a72655af" }
 craft-file-formats = { git = "https://github.com/storytold/craft-libs", rev = "5e5c55bd307bb2446c19c4a10037e222a72655af" }
 craft-file-import = { git = "https://github.com/storytold/craft-libs", rev = "5e5c55bd307bb2446c19c4a10037e222a72655af" }
