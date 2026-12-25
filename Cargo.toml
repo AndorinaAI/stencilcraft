@@ -43,6 +43,7 @@ craft-gcode = { git = "https://github.com/storytold/craft-libs", rev = "875531c2
 craft-machine = { git = "https://github.com/storytold/craft-libs", rev = "875531c29b68d98190d976ccb577536f03c908c8" }
 craft-nest = { git = "https://github.com/storytold/craft-libs", rev = "875531c29b68d98190d976ccb577536f03c908c8" }
 craft-pdf = { git = "https://github.com/storytold/craft-libs", rev = "875531c29b68d98190d976ccb577536f03c908c8", features = ["write", "paths"] }
+craft-plotter = { git = "https://github.com/storytold/craft-libs", rev = "875531c29b68d98190d976ccb577536f03c908c8" }
 craft-silhouette-studio = { git = "https://github.com/storytold/craft-libs", rev = "875531c29b68d98190d976ccb577536f03c908c8" }
 craft-file-formats = { git = "https://github.com/storytold/craft-libs", rev = "875531c29b68d98190d976ccb577536f03c908c8" }
 craft-file-import = { git = "https://github.com/storytold/craft-libs", rev = "875531c29b68d98190d976ccb577536f03c908c8" }

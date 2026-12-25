@@ -102,6 +102,11 @@ Completed items should be marked here only when behavior is usable end-to-end.
 
 ## Progress log
 
+- 2026-12-25 — HP-GL and HP-GL/2 plot files (`.plt`, `.hpgl`) open and import at their real
+  size (#190) through the shared `craft-plotter` reader, in the desktop, `stencilcraft-cli
+  import` and `import.file`. A filled and edged area is cut once, and what the reader leaves
+  out is reported. Not confirmed with the requester's own plot files. Unit test added;
+  hosted validation pending.
 - 2026-12-22 — Tiled export no longer leaves geometry out silently (#334): tiling covers
   the page, so shapes that extend past it are on no sheet, and the desktop status line,
   `run --tile-sheet`, `tile-preview`, `tile.run` and `tile.preview` now warn with the number
