@@ -320,7 +320,7 @@ produces a response with `id: null`. No request may abort the session on a bad p
 | `machine.dry_run` | `{model, media?, force?, speed?, tool?, holder?, depth?, passes?, overcut?, mat?, media_size?: [w, l], pen?, track_enhancing?, bbox?, regmarks?: {width, length, x, y, search?, quad?}, order?: "none"\|"speed"\|"roller", interior_first?, closed_overcut?, mirror?, weld?, layers?: [{layer, skip?, holder?, passes?, force?, speed?}], path?}` | `{model, protocol, commands, bytes, bbox_mm, registration_wait, order, interior_first, closed_overcut_mm, mirror, weld, operations: [{layer, holder, passes, force, speed, paths}], truncated, transcript: [..], path}` |
 | `export.pdf` | `{path}` | `{path}` |
 | `export.image` | `{path, dpi?}` (`.png`, `.jpg`/`.jpeg`; dpi default 300, up to 4800) | `{path, dpi}` |
-| `import.file` | `{path, fit_to_page?, join?, join_tolerance?, dpi?}` | `{shapes: [id], images: [id], warnings: [..]}` |
+| `import.file` | `{path, fit_to_page?, join?, join_tolerance?, dpi?}` | `{shapes: [id], images: [id], warnings: [text]}` |
 | `image.trace` | `{id, options?, style?}` | `{ShapesAdded: {ids}}` |
 | `image.remove-background` | `{id, tolerance}` | `{ImageChanged: {id}}` |
 | `objects.remove` | `{shape_ids?, image_ids?}` | `{ObjectsRemoved: {shape_ids, image_ids}}`; one undo step for the whole set |
@@ -491,12 +491,29 @@ instances are dropped. An SVG with text, a mask, a filter or CSS the importer ig
 imports without those parts; what was skipped is printed to the server's stderr (the CLI
 `import-svg` prints the same warnings). Convert text to paths first to keep it.
 
+`.cdr` drawings (versions 1 to 27, and `.cdt` templates) and `.cmx` files come in at their
+physical size, with the pages side by side. Above 100 pages the importer keeps the artwork
+and warns that only the first 100 frames fit. Fit to page combines the artwork on one page.
+Opened as a new document (desktop Open, CLI
+`import`), the first page is the board, layers split by outline colour (fill colour for a
+shape without an outline) with one operation each, and groups and both colours are kept. One
+exception: with `join` on (the default), an open single-contour path outside a group is
+rebuilt, takes its operation's colour as line colour and loses its fill colour.
+Importing into an open document (`import_file`, desktop Import) adds the shapes with their
+groups and colours, without those layers, operations or page frames; CLI `import --into`
+adds the paths only. Outline widths, text, bitmaps, blend, contour and brush groups, hidden
+objects, objects beside the pages and guidelines are not imported, and clipping is not
+applied. Shapes with neither fill nor outline are left out too. They are kept if their paint
+may not have been read: in files of versions 4 to 6 and from 16, where styles may not be
+read, and when some fills or records could not be read. `import_file` lists what was left out in
+`warnings`; the desktop shows it in the status line and the CLI prints it to stderr.
+
 A `.plt` or `.hpgl` file is read as HP-GL or HP-GL/2 (40 plotter units per mm). `import_file`
 keeps each pen's colour as the line colour of its cut shapes. The CLI `import` without
 `--into` writes one layer and cut operation per pen and colour; with `--into` the pen colours
 are not kept. Filled areas come in as outlines and dashed lines as solid ones. What was left
-out or changed (labels, for example) is returned in `warnings` (filled for plot files only)
-and printed to stderr. A `.plt` file that holds another supported format, such as PostScript
+out or changed (labels, for example) is returned in `warnings`
+and printed to stderr by the CLI. A `.plt` file that holds another supported format, such as PostScript
 or PDF, is read as that format; other content that is not HP-GL is an error.
 
 `image_trace` turns a placed image into closed paths. `options` (all optional):

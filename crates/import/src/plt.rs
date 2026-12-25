@@ -150,9 +150,6 @@ fn document(mut drawing: hpgl::Drawing, name: &str, options: &ImportOptions) -> 
             op.members.push(id);
         }
     }
-    for warning in &warnings {
-        eprintln!("{name}: {warning}");
-    }
     Ok((apply_vector_options(doc, name, options)?, warnings))
 }
 

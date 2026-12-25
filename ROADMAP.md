@@ -102,6 +102,10 @@ Completed items should be marked here only when behavior is usable end-to-end.
 
 ## Progress log
 
+- 2026-12-25 — `.cdr` and `.cdt` drawings and `.cmx` files open and import (#349): File › Open,
+  File › Import › CDR / CMX…, `import` and `import.file` bring curves, shapes, groups and
+  colours in at physical size and report what they leave out. Text and bitmaps are not
+  imported. Hosted validation pending.
 - 2026-12-25 — Send to a plotter over the network (#351): the Send tab has a Network plotter
   section for GP-GL, HP-GL and DMPL models, and `hardware.cut` and `cut --device` take
   `tcp://HOST:PORT`. Measured by a unit test against a local listener; not tried on a

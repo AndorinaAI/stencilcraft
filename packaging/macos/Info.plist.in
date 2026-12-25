@@ -72,6 +72,11 @@
       <key>LSHandlerRank</key><string>Alternate</string>
     </dict>
     <dict>
+      <key>CFBundleTypeName</key><string>CDR or CMX drawing</string>
+      <key>CFBundleTypeExtensions</key><array><string>cdr</string><string>cdt</string><string>cmx</string></array>
+      <key>CFBundleTypeRole</key><string>Viewer</string>
+    </dict>
+    <dict>
       <key>CFBundleTypeName</key><string>HP-GL Plot</string>
       <key>CFBundleTypeExtensions</key><array><string>plt</string><string>hpgl</string></array>
       <key>CFBundleTypeRole</key><string>Editor</string>

@@ -485,9 +485,7 @@ impl Session {
                     }
                 }
                 Ok(serde_json::json!({
-                    "shapes": shape_ids,
-                    "images": image_ids,
-                    "warnings": warnings,
+                    "shapes": shape_ids, "images": image_ids, "warnings": warnings
                 }))
             }
             "export.pdf" => {
@@ -1700,7 +1698,7 @@ fn mcp_tools() -> Vec<serde_json::Value> {
         ),
         (
             "import_file",
-            "Import a file into the current document: SVG, DXF, HP-GL/HP-GL/2 plot files (.plt, .hpgl), PDF, EPS/PS/AI vector paths (added as cut shapes), or a PNG/JPEG/BMP/GIF/TIFF/WebP image (placed as an image object to trace). fit_to_page scales vectors to the board (else 1:1); join (default true) joins open paths whose ends meet within join_tolerance mm (default 0.05); dpi sizes images (default 96).",
+            "Import a file into the current document: SVG, DXF, CDR/CDT/CMX, HP-GL (.plt, .hpgl), PDF, EPS/PS/AI vector paths (added as cut shapes; what a CDR, CMX or HP-GL import leaves out is listed in warnings), or a PNG/JPEG/BMP/GIF/TIFF/WebP image (placed as an image object to trace). fit_to_page scales vectors to the board (else 1:1); join (default true) joins open paths whose ends meet within join_tolerance mm (default 0.05); dpi sizes images (default 96).",
             json!({"path": path, "fit_to_page": json!({"type": "boolean"}), "join": json!({"type": "boolean"}), "join_tolerance": number, "dpi": number}),
             json!(["path"]),
         ),

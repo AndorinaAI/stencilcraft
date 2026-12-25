@@ -1191,7 +1191,7 @@ pub enum TopMenuAction {
     ToggleKerfPreview,
     /// Window › G-code Preview: open or close the live preview panel and its overlay.
     ToggleGcodePreview,
-    /// File › Import › DXF/PLT/PDF/AI-EPS.
+    /// File › Import › DXF/CDR/CMX/PLT/PDF/AI-EPS.
     ImportVector(file_menu::ImportKind),
     /// File › Export › PDF/PNG/JPEG.
     Export(file_menu::ExportKind),
@@ -2453,6 +2453,8 @@ fn load_document_from_path(
             let label = match ext.map(str::to_ascii_lowercase).as_deref() {
                 Some("svg" | "svgz") => "SVG",
                 Some("dxf") => "DXF",
+                Some("cdr" | "cdt") => "CDR",
+                Some("cmx") => "CMX",
                 Some("pdf") => "PDF",
                 Some("eps" | "ps" | "ai") => "Vector",
                 _ => "Imported",
@@ -5444,6 +5446,9 @@ impl StencilApp {
                             "svg",
                             "svgz",
                             "dxf",
+                            "cdr",
+                            "cdt",
+                            "cmx",
                             "plt",
                             "hpgl",
                             "pdf",
@@ -5464,6 +5469,7 @@ impl StencilApp {
                     ("Silhouette Studio", &["studio3", "studio"]),
                     ("SVG", &["svg", "svgz"]),
                     ("DXF / PDF / AI / EPS", &["dxf", "pdf", "ai", "eps", "ps"]),
+                    ("CDR / CMX", &["cdr", "cdt", "cmx"]),
                     ("PLT / HP-GL", &["plt", "hpgl"]),
                 ]) {
                     self.open_document(&path.to_string_lossy());

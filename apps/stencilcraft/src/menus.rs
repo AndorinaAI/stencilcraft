@@ -383,6 +383,11 @@ fn file(app: &StencilApp) -> Vec<MenuEntry<A>> {
                 item("Image…", A::ImportImage).into(),
                 item("DXF…", A::ImportVector(crate::file_menu::ImportKind::Dxf)).into(),
                 item(
+                    "CDR / CMX…",
+                    A::ImportVector(crate::file_menu::ImportKind::Cdr),
+                )
+                .into(),
+                item(
                     "PLT / HP-GL…",
                     A::ImportVector(crate::file_menu::ImportKind::HpGl),
                 )

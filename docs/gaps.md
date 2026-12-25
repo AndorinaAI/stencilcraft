@@ -220,11 +220,13 @@ clean-room posture for studying Silhouette Studio and Cricut Design Space.
     Panels › Print & Cut sets the marks' length, thickness and inset, bleed, and warns
     about shapes over the marks. Missing: other mark styles, gradients, reading the marks
     with the cutter's sensor, and calibration. Scan-to-cut (PixScan) is low priority.
-26. **Formats**: DXF, HP-GL (`.plt`), PDF and EPS/AI vector import (File › Import; HP-GL
+26. **Formats**: DXF, CDR/CMX, HP-GL (`.plt`), PDF and EPS/AI vector import (File › Import; HP-GL
     labels, symbols, tick marks and raster data are left out and reported), PDF/PNG/JPEG export
     (File › Export) and placed raster images are available with the fidelity limits in
     items 5, 11 and 12. The `.studio`/`.studio3` reader imports a limited, lossy subset;
-    writing, GSD and CDR remain unsupported. The desktop snapshots unsaved work every
+    writing and GSD remain unsupported. CDR/CMX import leaves out text, bitmaps, blend,
+    contour and brush groups and outline widths, and does not apply clipping; there is no
+    CDR export. The desktop snapshots unsaved work every
     30 s and offers earlier sessions' snapshots (File › Open Recovered…).
 27. **Documents and preferences**: one board per document and one document per window,
     with no tabs (Close Tab starts a new document). File › New opens a New Document dialog
@@ -265,7 +267,7 @@ clean-room posture for studying Silhouette Studio and Cricut Design Space.
 34. **More cutters and formats** (see the Cutters and File formats tables in
     [`reference-apps.md`](reference-apps.md)): the model catalog and USB transport have
     expanded but need hardware validation, and not every model is supported. The readers
-    and exporters in items 5, 11, 12 and 26 cover subsets; HEIC, GSD and CDR remain
+    and exporters in items 5, 11, 12 and 26 cover subsets; HEIC and GSD remain
     unsupported. Cricut hardware control lacks a public protocol.
 35. **Multiple boards**: the document model supports extra pages and the command
     layer can create a document from templates. Desktop multi-page editing and a fully
