@@ -30,6 +30,7 @@ use craft_ui::patterns::panels::Inspector;
 use craft_ui::pickers::{ReferencePoint, Select};
 use craft_ui::primitives::IconSpec;
 use craft_ui::rails::{LastUsed, RailTool, ToolSlot};
+use craft_ui::runtime::env::{WheelScope, with_env};
 use craft_ui::sections::{Panel, Section};
 use craft_ui::text::{NumberField, TextField};
 use craft_ui::value_drag::{Slider, SliderScale};
@@ -119,12 +120,15 @@ mod pickers;
 mod pixscan;
 mod print_marks;
 mod send_modes;
+mod send_network;
 mod sizing_templates;
 mod text_tool;
 mod tool_rail;
 mod trace_panel;
 #[cfg(target_arch = "wasm32")]
 mod web;
+#[cfg(not(target_arch = "wasm32"))]
+mod workspace_store;
 
 #[cfg(target_arch = "wasm32")]
 fn main() {
@@ -1190,7 +1194,7 @@ pub enum TopMenuAction {
     ToggleKerfPreview,
     /// Window › G-code Preview: open or close the live preview panel and its overlay.
     ToggleGcodePreview,
-    /// File › Import › DXF/PDF/AI-EPS.
+    /// File › Import › DXF/CDR/CMX/PLT/PDF/AI-EPS.
     ImportVector(file_menu::ImportKind),
     /// File › Export › PDF/PNG/JPEG.
     Export(file_menu::ExportKind),
@@ -1660,6 +1664,14 @@ fn main() -> Result<(), String> {
     if nightly {
         options.persistence_path = profile::config_dir().map(|dir| dir.join("eframe.ron"));
     }
+    // Windows: DirectX 12 alone when a graphics card supports it, so no Vulkan driver is loaded
+    // (some Intel ones crash on load, #364). Without such a card craft-gpu keeps OpenGL in play,
+    // and `WGPU_BACKEND` still wins.
+    if cfg!(windows)
+        && let eframe::egui_wgpu::WgpuSetup::CreateNew(setup) = &mut options.wgpu_options.wgpu_setup
+    {
+        craft_gpu::configure(setup);
+    }
     let exit_session = session;
     let app_id = if nightly {
         "stencilcraft-nightly"
@@ -1684,7 +1696,8 @@ fn main() -> Result<(), String> {
     result
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum WorkspacePanel {
     Canvas,
     Tools,
@@ -1755,6 +1768,53 @@ fn panel_permissions(panel: &WorkspacePanel) -> Permissions {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+enum DockPassWorkspaceOp {
+    ShowPanel {
+        panel: WorkspacePanel,
+        panel_mode: PanelMode,
+        previous: Option<WorkspacePanel>,
+    },
+    ActivateInspector,
+    ClosePanel(WorkspacePanel),
+    ResetLayout,
+}
+
+fn apply_show_panel(
+    workspace: &mut Arc<Workspace<WorkspacePanel>>,
+    panel: WorkspacePanel,
+    panel_mode: PanelMode,
+    previous: Option<WorkspacePanel>,
+) -> Result<(), craft_behavior::dock::DockError> {
+    use craft_behavior::dock::{Action, DockPlacement};
+    let present = workspace.layout().contains(&panel);
+    let previous = previous.filter(|p| *p != panel && workspace.layout().contains(p));
+    let mut actions = vec![match (present, panel_mode, previous) {
+        // Multiple: even a panel that is already a tab moves into its own group below.
+        (true, PanelMode::Multiple, Some(anchor)) => {
+            Action::move_beside(panel, anchor, DockPlacement::group(true, None))
+        }
+        (true, _, _) => Action::activate(panel),
+        (false, PanelMode::Multiple, Some(anchor)) => {
+            Action::open_at(panel, anchor, DockPlacement::group(true, None))
+        }
+        // A panel off the dock joins the everyday panels' group as a tab, where every panel
+        // used to be docked, instead of crowding Properties' group.
+        (false, _, _) if workspace.layout().contains(&WorkspacePanel::Transform) => {
+            Action::open_at(panel, WorkspacePanel::Transform, DockPlacement::tab(None))
+        }
+        (false, _, _) => Action::open(panel, None),
+    }];
+    if panel_mode == PanelMode::Single {
+        actions.push(Action::close_others(panel));
+    }
+    let ws = Arc::make_mut(workspace);
+    for action in actions {
+        ws.apply(action, false, panel_permissions)?;
+    }
+    Ok(())
+}
+
 impl DockPanels<WorkspacePanel> for WorkspaceContent<'_> {
     /// The canvas group is the app's canvas, drawn in the group's room with no tab strip.
     fn group_view(
@@ -1779,6 +1839,32 @@ impl DockPanels<WorkspacePanel> for WorkspaceContent<'_> {
     }
 
     fn body(&mut self, panel: &WorkspacePanel, ui: &mut egui::Ui, _cx: &mut BodyCx<'_>) {
+        if *panel == WorkspacePanel::Canvas {
+            self.app.canvas_body(ui);
+            return;
+        }
+        let scope = wheel_scope_under_pointer(ui);
+        with_env(
+            ui,
+            |set| set.wheel = Some(scope),
+            |ui| self.panel_body(panel, ui),
+        );
+    }
+}
+
+/// The wheel scope of a region (the options bar, a docked panel): a focused number field in it
+/// steps by the wheel only while the pointer is over the region. Elsewhere the wheel goes to
+/// what is under the pointer, so scrolling another panel never edits the field (#335).
+fn wheel_scope_under_pointer(ui: &egui::Ui) -> WheelScope {
+    if ui.rect_contains_pointer(ui.max_rect()) {
+        WheelScope::Plain
+    } else {
+        WheelScope::Scroll
+    }
+}
+
+impl WorkspaceContent<'_> {
+    fn panel_body(&mut self, panel: &WorkspacePanel, ui: &mut egui::Ui) {
         match panel {
             WorkspacePanel::Canvas => self.app.canvas_body(ui),
             WorkspacePanel::Tools => self.app.tools_panel(ui),
@@ -2166,6 +2252,16 @@ pub struct StencilApp {
     pub installed_lang: Option<craft_i18n::Lang>,
     #[cfg(not(target_arch = "wasm32"))]
     pub settings_store: Option<SettingsStore<UserPrefs>>,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub workspace_path: Option<std::path::PathBuf>,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub workspace_file_preserved: bool,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub workspace_dirty: bool,
+    #[cfg(not(target_arch = "wasm32"))]
+    workspace_flush_on_release: bool,
+    in_dock_pass: bool,
+    dock_pass_ops: Vec<DockPassWorkspaceOp>,
     /// Port requested with `--control`; the socket starts once eframe hands us the
     /// paint context, so requests can wake the window.
     pub control_port: Option<u16>,
@@ -2243,6 +2339,8 @@ pub struct SendTab {
     pub manual_classic: bool,
     pub bluetooth_address: String,
     pub bluetooth_channel: u8,
+    /// The `HOST:PORT` typed for a network plotter.
+    pub network_address: String,
     pub hardware_result: HardwareResult,
     pub busy: bool,
     /// Stop waiting for completion and skip subsequent rows. This does not stop motion.
@@ -2293,6 +2391,7 @@ impl Default for SendTab {
             manual_classic: false,
             bluetooth_address: String::new(),
             bluetooth_channel: 1,
+            network_address: String::new(),
             hardware_result: Default::default(),
             busy: false,
             cancel: Default::default(),
@@ -2382,6 +2481,17 @@ struct OpenedDocument {
     doc: stencilcraft_doc::Document,
     writable: bool,
     source_kind: Option<&'static str>,
+    /// What the reader left out or changed, for the status line.
+    warnings: Vec<String>,
+}
+
+/// `status` followed by what an import left out or changed.
+fn with_warnings(status: String, warnings: &[String]) -> String {
+    if warnings.is_empty() {
+        status
+    } else {
+        format!("{status}. Note: {}", warnings.join("; "))
+    }
 }
 
 fn file_stem_title(path: &str) -> Option<String> {
@@ -2406,6 +2516,7 @@ fn load_document_from_path(
                 doc: imported.doc,
                 writable: false,
                 source_kind: Some("Silhouette Studio"),
+                warnings: Vec::new(),
             });
         }
         Ok(None) => {}
@@ -2420,14 +2531,17 @@ fn load_document_from_path(
                 doc,
                 writable: true,
                 source_kind: None,
+                warnings: Vec::new(),
             })
             .map_err(|e| e.to_string());
     }
-    match stencilcraft_import::import_file(path, options) {
-        Ok(doc) => {
+    match stencilcraft_import::import_file_with_warnings(path, options) {
+        Ok((doc, warnings)) => {
             let label = match ext.map(str::to_ascii_lowercase).as_deref() {
                 Some("svg" | "svgz") => "SVG",
                 Some("dxf") => "DXF",
+                Some("cdr" | "cdt") => "CDR",
+                Some("cmx") => "CMX",
                 Some("pdf") => "PDF",
                 Some("eps" | "ps" | "ai") => "Vector",
                 _ => "Imported",
@@ -2436,6 +2550,7 @@ fn load_document_from_path(
                 doc,
                 writable: false,
                 source_kind: Some(label),
+                warnings,
             })
         }
         Err(import_error) => {
@@ -2454,6 +2569,7 @@ fn load_document_from_path(
                     doc,
                     writable: true,
                     source_kind: None,
+                    warnings: Vec::new(),
                 })
                 .map_err(|_| import_error.to_string())
         }
@@ -2490,6 +2606,7 @@ impl StencilApp {
                         }
                         None => format!("opened {path}"),
                     };
+                    status = with_warnings(std::mem::take(&mut status), &opened.warnings);
                     opened.writable.then(|| path.to_string())
                 }
                 Err(e) => {
@@ -2679,6 +2796,16 @@ impl StencilApp {
             installed_lang: None,
             #[cfg(not(target_arch = "wasm32"))]
             settings_store: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            workspace_path: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            workspace_file_preserved: false,
+            #[cfg(not(target_arch = "wasm32"))]
+            workspace_dirty: false,
+            #[cfg(not(target_arch = "wasm32"))]
+            workspace_flush_on_release: false,
+            in_dock_pass: false,
+            dock_pass_ops: Vec::new(),
             control_port: None,
             control_jobs: None,
             control_hardware: None,
@@ -2929,6 +3056,21 @@ impl StencilApp {
             if self.prefs.starter_mode {
                 self.workspace = starter_workspace();
             }
+            let default_ws = Arc::clone(&self.workspace);
+            self.workspace_path =
+                profile::config_dir().map(|dir| dir.join(workspace_store::FILE_NAME));
+            if let Some(path) = &self.workspace_path {
+                match workspace_store::load(path, &default_ws, panel_permissions) {
+                    workspace_store::LoadOutcome::Loaded(ws) => {
+                        self.workspace = Arc::new(ws);
+                    }
+                    workspace_store::LoadOutcome::Missing => {}
+                    workspace_store::LoadOutcome::Preserved(reason) => {
+                        log::warn!("saved workspace kept untouched: {reason}");
+                        self.workspace_file_preserved = true;
+                    }
+                }
+            }
             // The Library panel opens on its own with them: no status line to outstay it.
             if !self.stores.recovered.is_empty() {
                 self.pending_panel = Some(WorkspacePanel::Library);
@@ -2987,6 +3129,28 @@ impl StencilApp {
         }
     }
 
+    pub fn save_workspace(&mut self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.workspace_flush_on_release = false;
+            if self.workspace_file_preserved {
+                self.workspace_dirty = false;
+                return;
+            }
+            let Some(path) = &self.workspace_path else {
+                self.workspace_dirty = false;
+                return;
+            };
+            match workspace_store::save(path, &self.workspace) {
+                Ok(()) => self.workspace_dirty = false,
+                Err(error) => {
+                    self.workspace_dirty = true;
+                    log::warn!("save workspace failed: {error}");
+                }
+            }
+        }
+    }
+
     /// Use the cutter model and material saved in the preferences.
     pub fn restore_machine_prefs(&mut self) {
         let id = self
@@ -3033,6 +3197,7 @@ impl StencilApp {
             self.mat_before_unload = None;
             self.send.device.clear();
             self.send.bluetooth_address.clear();
+            self.send.network_address.clear();
             self.send.manual_classic = false;
             self.send.firmware = None;
             self.send.summary = None;
@@ -3062,39 +3227,48 @@ impl StencilApp {
     /// Show `panel` as Preferences › Panel Mode says: as a tab (Flexible), alone in its group
     /// (Single), or stacked under the panel shown before it (Multiple).
     pub fn show_panel(&mut self, panel: WorkspacePanel) {
-        use craft_behavior::dock::{Action, DockPlacement};
-        let present = self.workspace.layout().contains(&panel);
-        let previous = self
-            .last_shown_panel
-            .filter(|p| *p != panel && self.workspace.layout().contains(p));
-        let mut actions = vec![match (present, self.prefs.panel_mode, previous) {
-            // Multiple: even a panel that is already a tab moves into its own group below.
-            (true, PanelMode::Multiple, Some(anchor)) => {
-                Action::move_beside(panel, anchor, DockPlacement::group(true, None))
-            }
-            (true, _, _) => Action::activate(panel),
-            (false, PanelMode::Multiple, Some(anchor)) => {
-                Action::open_at(panel, anchor, DockPlacement::group(true, None))
-            }
-            // A panel off the dock joins the everyday panels' group as a tab, where every panel
-            // used to be docked, instead of crowding Properties' group.
-            (false, _, _) if self.workspace.layout().contains(&WorkspacePanel::Transform) => {
-                Action::open_at(panel, WorkspacePanel::Transform, DockPlacement::tab(None))
-            }
-            (false, _, _) => Action::open(panel, None),
-        }];
-        if self.prefs.panel_mode == PanelMode::Single {
-            actions.push(Action::close_others(panel));
-        }
-        for action in actions {
-            if let Err(error) =
-                Arc::make_mut(&mut self.workspace).apply(action, false, panel_permissions)
-            {
-                self.status = format!("could not show panel: {error}");
-                return;
-            }
+        let previous = self.last_shown_panel;
+        let panel_mode = self.prefs.panel_mode;
+        if let Err(error) = apply_show_panel(&mut self.workspace, panel, panel_mode, previous) {
+            self.status = format!("could not show panel: {error}");
+            return;
         }
         self.last_shown_panel = Some(panel);
+        if self.in_dock_pass {
+            self.dock_pass_ops.push(DockPassWorkspaceOp::ShowPanel {
+                panel,
+                panel_mode,
+                previous,
+            });
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                self.workspace_dirty = true;
+                self.workspace_flush_on_release = true;
+            }
+        } else {
+            self.save_workspace();
+        }
+    }
+
+    pub fn close_panel(&mut self, panel: WorkspacePanel) {
+        let action = craft_behavior::dock::Action::close(panel);
+        if let Err(error) =
+            Arc::make_mut(&mut self.workspace).apply(action, false, panel_permissions)
+        {
+            self.status = format!("could not close panel: {error}");
+            return;
+        }
+        if self.in_dock_pass {
+            self.dock_pass_ops
+                .push(DockPassWorkspaceOp::ClosePanel(panel));
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                self.workspace_dirty = true;
+                self.workspace_flush_on_release = true;
+            }
+        } else {
+            self.save_workspace();
+        }
     }
 
     /// Switch to Make and bring Properties forward: the Send controls live in that panel,
@@ -3118,6 +3292,14 @@ impl StencilApp {
             ) {
                 self.status = format!("could not show panel: {error}");
                 return false;
+            }
+            if self.in_dock_pass {
+                self.dock_pass_ops
+                    .push(DockPassWorkspaceOp::ActivateInspector);
+                self.workspace_dirty = true;
+                self.workspace_flush_on_release = true;
+            } else {
+                self.save_workspace();
             }
         } else {
             self.show_panel(WorkspacePanel::Inspector);
@@ -3157,13 +3339,32 @@ impl StencilApp {
         self.status = "preferences restored to their defaults".to_string();
     }
 
-    pub fn reset_workspace(&mut self) {
+    pub(crate) fn apply_default_workspace(&mut self, clear_preserved: bool) {
         self.workspace = if self.prefs.starter_mode {
             starter_workspace()
         } else {
             default_workspace()
         };
+        #[cfg(not(target_arch = "wasm32"))]
+        if clear_preserved {
+            self.workspace_file_preserved = false;
+        }
+        if self.in_dock_pass {
+            self.dock_pass_ops.clear();
+            self.dock_pass_ops.push(DockPassWorkspaceOp::ResetLayout);
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                self.workspace_dirty = true;
+                self.workspace_flush_on_release = true;
+            }
+        } else {
+            self.save_workspace();
+        }
         self.status = "panel layout restored".to_string();
+    }
+
+    pub fn reset_workspace(&mut self) {
+        self.apply_default_workspace(true);
     }
 
     /// Whether every guide is locked (and there is at least one): View › Guides › Lock Guides.
@@ -3302,6 +3503,7 @@ impl StencilApp {
                     }
                     None => format!("opened {path}"),
                 };
+                self.status = with_warnings(std::mem::take(&mut self.status), &opened.warnings);
             }
             Err(error) => self.status = format!("open: {error}"),
         }
@@ -3633,11 +3835,14 @@ impl StencilApp {
             next_shape_id: source.next_shape_id,
             ..Default::default()
         };
-        let selected: std::collections::BTreeSet<_> =
-            self.selected_shapes.iter().copied().collect();
-        for shape in source
-            .shapes()
-            .filter(|s| selected.contains(&s.id) && !s.hidden)
+        let selected = stencilcraft_engine::document::back_to_front(
+            source,
+            self.selected_shapes.iter().copied(),
+        );
+        for shape in selected
+            .into_iter()
+            .filter_map(|id| source.get_shape(id))
+            .filter(|s| !s.hidden)
         {
             let path = shape.cut_path();
             if path.segments().next().is_none() {
@@ -5028,10 +5233,13 @@ impl StencilApp {
     pub fn import_svg(&mut self, path: std::path::PathBuf) {
         let options = self.import_options_for(&path);
         let name = path.to_string_lossy();
-        let result =
-            stencilcraft_import::import_file(&name, &options).map_err(|error| error.to_string());
+        let result = stencilcraft_import::import_file_with_warnings(&name, &options)
+            .map_err(|error| error.to_string());
         match result {
-            Ok(document) => self.add_imported_shapes(document, &name),
+            Ok((document, warnings)) => {
+                self.add_imported_shapes(document, &name);
+                self.status = with_warnings(std::mem::take(&mut self.status), &warnings);
+            }
             Err(error) => self.status = error,
         }
     }
@@ -5411,6 +5619,11 @@ impl StencilApp {
                             "svg",
                             "svgz",
                             "dxf",
+                            "cdr",
+                            "cdt",
+                            "cmx",
+                            "plt",
+                            "hpgl",
                             "pdf",
                             "ai",
                             "eps",
@@ -5429,6 +5642,8 @@ impl StencilApp {
                     ("Silhouette Studio", &["studio3", "studio"]),
                     ("SVG", &["svg", "svgz"]),
                     ("DXF / PDF / AI / EPS", &["dxf", "pdf", "ai", "eps", "ps"]),
+                    ("CDR / CMX", &["cdr", "cdt", "cmx"]),
+                    ("PLT / HP-GL", &["plt", "hpgl"]),
                 ]) {
                     self.open_document(&path.to_string_lossy());
                 }
@@ -5871,12 +6086,7 @@ impl StencilApp {
             TopMenuAction::ToggleGcodePreview => {
                 let panel = WorkspacePanel::GcodePreview;
                 if self.workspace.layout().contains(&panel) {
-                    let action = craft_behavior::dock::Action::close(panel);
-                    if let Err(error) =
-                        Arc::make_mut(&mut self.workspace).apply(action, false, panel_permissions)
-                    {
-                        self.status = format!("could not close panel: {error}");
-                    }
+                    self.close_panel(panel);
                 } else {
                     self.show_panel(panel);
                 }
@@ -5910,7 +6120,7 @@ impl StencilApp {
             TopMenuAction::ToggleStarterMode => {
                 self.prefs.starter_mode = !self.prefs.starter_mode;
                 self.save_prefs();
-                self.reset_workspace();
+                self.apply_default_workspace(false);
             }
             TopMenuAction::LoadOnMat(on) => {
                 if on {
@@ -7102,6 +7312,9 @@ impl StencilApp {
         let profile = machine_catalog::caps(model);
         if !profile.is_some_and(machine_catalog::direct) {
             self.offline_make_ui(ui, profile);
+            if let Some(profile) = profile.filter(|c| send_network::network_capable(c)) {
+                self.network_send_ui(ui, profile);
+            }
             return;
         }
         #[cfg(all(
@@ -7805,7 +8018,12 @@ impl StencilApp {
                     show_grid: self.prefs.show_grid,
                     print_cut_marks: self.prefs.print_cut_marks,
                     mark_geometry: self.prefs.marks.geometry(),
-                    four_marks: self.prefs.marks.four_marks,
+                    four_marks: self.shown_marks().four_marks,
+                    compact_art: self
+                        .prefs
+                        .print_cut_marks
+                        .then(|| self.compact_art())
+                        .flatten(),
                     page_colour: self
                         .prefs
                         .page_colour
@@ -9482,7 +9700,7 @@ impl StencilApp {
         // Each region reads live editor state, so run it on every pass.
         AppShell::<Self>::new(WindowKey::main())
             .title_bar(|_| None, |ui, _, app| app.top_panel(ui))
-            .options_bar(true, |_| None, |ui, _, app| app.options_bar(ui))
+            .options_bar(true, |_| None, |ui, _, app| app.options_bar_region(ui))
             .status(true, |_| None, |ui, _, app| app.status_bar(ui))
             .start(
                 Slot::new("tools")
@@ -9494,6 +9712,11 @@ impl StencilApp {
             )
             .body(|ui, _, app| app.docked_workspace(ui))
             .show(ui, self);
+    }
+
+    fn options_bar_region(&mut self, ui: &mut egui::Ui) {
+        let scope = wheel_scope_under_pointer(ui);
+        with_env(ui, |set| set.wheel = Some(scope), |ui| self.options_bar(ui));
     }
 
     fn tool_rail(&mut self, ui: &mut egui::Ui) {
@@ -9511,8 +9734,103 @@ impl StencilApp {
         }
     }
 
+    pub(crate) fn begin_dock_pass(&mut self) -> Arc<Workspace<WorkspacePanel>> {
+        self.in_dock_pass = true;
+        self.dock_pass_ops.clear();
+        Arc::clone(&self.workspace)
+    }
+
+    pub(crate) fn finish_dock_pass(
+        &mut self,
+        before: &Arc<Workspace<WorkspacePanel>>,
+        mut workspace: Arc<Workspace<WorkspacePanel>>,
+        requested: Vec<craft_behavior::dock::Action<WorkspacePanel>>,
+        pointer_down: bool,
+    ) {
+        #[cfg(target_arch = "wasm32")]
+        let _ = (before, pointer_down);
+        self.in_dock_pass = false;
+        let body_ops = std::mem::take(&mut self.dock_pass_ops);
+        for op in body_ops {
+            match op {
+                DockPassWorkspaceOp::ShowPanel {
+                    panel,
+                    panel_mode,
+                    previous,
+                } => {
+                    if let Err(error) =
+                        apply_show_panel(&mut workspace, panel, panel_mode, previous)
+                    {
+                        self.status = format!("could not show panel: {error}");
+                    }
+                }
+                DockPassWorkspaceOp::ActivateInspector => {
+                    if workspace.layout().contains(&WorkspacePanel::Inspector) {
+                        if let Err(error) = Arc::make_mut(&mut workspace).apply(
+                            craft_behavior::dock::Action::activate(WorkspacePanel::Inspector),
+                            false,
+                            panel_permissions,
+                        ) {
+                            self.status = format!("could not show panel: {error}");
+                        }
+                    } else if let Err(error) = apply_show_panel(
+                        &mut workspace,
+                        WorkspacePanel::Inspector,
+                        self.prefs.panel_mode,
+                        self.last_shown_panel,
+                    ) {
+                        self.status = format!("could not show panel: {error}");
+                    }
+                }
+                DockPassWorkspaceOp::ClosePanel(panel) => {
+                    if workspace.layout().contains(&panel)
+                        && let Err(error) = Arc::make_mut(&mut workspace).apply(
+                            craft_behavior::dock::Action::close(panel),
+                            false,
+                            panel_permissions,
+                        )
+                    {
+                        self.status = format!("could not close panel: {error}");
+                    }
+                }
+                DockPassWorkspaceOp::ResetLayout => {
+                    let floor = workspace.layout().window_floor();
+                    workspace = if self.prefs.starter_mode {
+                        starter_workspace()
+                    } else {
+                        default_workspace()
+                    };
+                    if floor > workspace.layout().window_floor() {
+                        Arc::make_mut(&mut workspace).raise_window_floor(floor);
+                    }
+                }
+            }
+        }
+        if !requested.is_empty()
+            && let Err(error) =
+                Arc::make_mut(&mut workspace).apply_all(requested, false, panel_permissions)
+        {
+            self.status = format!("workspace layout rejected: {error}");
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        let changed = !Arc::ptr_eq(before, &workspace) && **before != *workspace;
+        self.workspace = workspace;
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            if changed {
+                self.workspace_dirty = true;
+                self.workspace_flush_on_release = true;
+            }
+            if self.workspace_flush_on_release && !pointer_down {
+                self.workspace_flush_on_release = false;
+                self.save_workspace();
+            }
+        }
+    }
+
     fn docked_workspace(&mut self, ui: &mut egui::Ui) {
-        let mut workspace = Arc::clone(&self.workspace);
+        let before = Arc::clone(&self.workspace);
+        let mut workspace = self.begin_dock_pass();
         let specs = std::mem::take(&mut self.panel_specs);
         let mut content = WorkspaceContent { app: self };
         let output = DockArea::new(
@@ -9523,14 +9841,11 @@ impl StencilApp {
             DockConfig::default(),
         )
         .show(ui);
-        if !output.requested.is_empty()
-            && let Err(error) =
-                Arc::make_mut(&mut workspace).apply_all(output.requested, false, panel_permissions)
-        {
-            content.app.status = format!("workspace layout rejected: {error}");
-        }
-        content.app.workspace = workspace;
         content.app.panel_specs = specs;
+        let pointer_down = ui.input(|i| i.pointer.any_down());
+        content
+            .app
+            .finish_dock_pass(&before, workspace, output.requested, pointer_down);
     }
 }
 
@@ -9542,12 +9857,21 @@ impl eframe::App for StencilApp {
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         #[cfg(not(target_arch = "wasm32"))]
-        eframe::set_value(storage, "recent_files", &self.recent_files);
+        {
+            eframe::set_value(storage, "recent_files", &self.recent_files);
+            if self.workspace_dirty {
+                self.save_workspace();
+            }
+        }
         #[cfg(target_arch = "wasm32")]
         eframe::set_value(storage, "web_prefs", &self.prefs);
     }
 
     fn on_exit(&mut self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.workspace_dirty {
+            self.save_workspace();
+        }
         #[cfg(not(target_arch = "wasm32"))]
         if !self.quit_confirmed {
             self.flush_all_recovery_snapshots();
