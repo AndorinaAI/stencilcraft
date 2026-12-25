@@ -102,6 +102,9 @@ Completed items should be marked here only when behavior is usable end-to-end.
 
 ## Progress log
 
+- 2026-12-25 — The tiling preview shows the sheets upright and in page order (#373), with the
+  first sheet at the top left. The marks on tiled sheets are at the top left, top right and bottom
+  left, like the print and cut sheet. Measured by unit tests and a CLI preview of a lettered page.
 - 2026-12-25 — Pieces keep the right way up on the mat (#365): the mat layout turned every
   piece over, so Print Then Cut text printed upside down and `production.job` described it
   that way. Pieces now only move and turn, plus Mirror. Measured by unit tests of the three
