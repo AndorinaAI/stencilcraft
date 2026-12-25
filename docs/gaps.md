@@ -186,7 +186,10 @@ clean-room posture for studying Silhouette Studio and Cricut Design Space.
     discovery and status queries; USB and registration-mark sessions need real hardware
     validation. Desktop USB and BLE discovery and submission are available (paired cutters on Linux, a scan for advertising cutters on macOS); live status, active Bluetooth scanning on Linux, interactive mat preview,
     multi-cutter output and batch jobs remain open. Cricut hardware control is out of
-    scope without a public protocol.
+    scope without a public protocol. A GP-GL, HP-GL or DMPL plotter can be reached at a
+    typed `tcp://HOST:PORT`; missing: a desktop entry for Grbl and Silhouette models, send
+    modes, the job queue, Test Cut and status over the network, discovery, and any try on a
+    real plotter.
 23. **Path editing tools**: the desktop now has Silhouette's drawing set — Line, Polyline,
     Curve, Arc, Freehand, Smooth Freehand, Knife and Eraser — with Shift/Alt modifiers,
     polygon/star/corner options, and point editing with click-to-add, a right-click point

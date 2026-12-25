@@ -1855,8 +1855,8 @@ fn machine_capabilities(params: &serde_json::Value) -> Result<serde_json::Value,
 /// Longest transcript a dry run returns inline.
 const DRY_RUN_LINES: usize = 5000;
 
-/// `machine.dry_run`: validate and encode the document for a model. Never
-/// sends: real sends are only `stencilcraft-cli cut --device`.
+/// `machine.dry_run`: validate and encode the document for a model. Like every
+/// `machine.*` method it never sends; `hardware.cut` and `stencilcraft-cli cut --device` do.
 fn machine_dry_run(
     doc: &stencilcraft_doc::Document,
     params: &serde_json::Value,

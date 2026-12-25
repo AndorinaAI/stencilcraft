@@ -119,6 +119,7 @@ mod pickers;
 mod pixscan;
 mod print_marks;
 mod send_modes;
+mod send_network;
 mod sizing_templates;
 mod text_tool;
 mod tool_rail;
@@ -2251,6 +2252,8 @@ pub struct SendTab {
     pub manual_classic: bool,
     pub bluetooth_address: String,
     pub bluetooth_channel: u8,
+    /// The `HOST:PORT` typed for a network plotter.
+    pub network_address: String,
     pub hardware_result: HardwareResult,
     pub busy: bool,
     /// Stop waiting for completion and skip subsequent rows. This does not stop motion.
@@ -2301,6 +2304,7 @@ impl Default for SendTab {
             manual_classic: false,
             bluetooth_address: String::new(),
             bluetooth_channel: 1,
+            network_address: String::new(),
             hardware_result: Default::default(),
             busy: false,
             cancel: Default::default(),
@@ -3057,6 +3061,7 @@ impl StencilApp {
             self.mat_before_unload = None;
             self.send.device.clear();
             self.send.bluetooth_address.clear();
+            self.send.network_address.clear();
             self.send.manual_classic = false;
             self.send.firmware = None;
             self.send.summary = None;
@@ -7133,6 +7138,9 @@ impl StencilApp {
         let profile = machine_catalog::caps(model);
         if !profile.is_some_and(machine_catalog::direct) {
             self.offline_make_ui(ui, profile);
+            if let Some(profile) = profile.filter(|c| send_network::network_capable(c)) {
+                self.network_send_ui(ui, profile);
+            }
             return;
         }
         #[cfg(all(
