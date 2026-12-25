@@ -333,3 +333,11 @@ clean-room posture for studying Silhouette Studio and Cricut Design Space.
 
 The menu-bar placement and proposed engine command for each of these is in
 [`menu-map.md`](menu-map.md).
+
+
+### Barcode output
+
+Tools › Barcode and QR code creates ordinary paths. To change the encoded text, generate
+a new code. The quiet zone is empty space, so moving or resizing the artwork can reduce it.
+Keep the area clear and scan a proof at production size. QR readers that assume a different
+encoding may misread non-ASCII UTF-8 text. Code 128 supports ASCII without GS1 functions.

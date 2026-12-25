@@ -642,6 +642,10 @@ fn engine_tool_schema(command: &str) -> (serde_json::Value, serde_json::Value) {
             json!({"ids": ids, "distance_mm": number, "join": {"type": "string", "enum": ["miter", "round", "bevel"]}, "miter_limit": number}),
             json!(["ids", "distance_mm"]),
         ),
+        "generate.barcode" => (
+            json!({"symbology":{"type":"string","enum":["code128","qr"]},"text":{"type":"string","minLength":1,"maxLength":7089},"x":number,"y":number,"width":number,"height":number}),
+            json!(["symbology", "text", "x", "y", "width", "height"]),
+        ),
         "generate.shape" => (
             json!({"shape": {"type": "object", "description": "{kind: heart|arrow|speech-bubble|ring|crescent|gear|spiral|banner|scallop-circle|scallop-square|triangle, ...kind params}"}, "x": number, "y": number, "width": number, "height": number, "replace": {"type": "integer"}}),
             json!(["shape", "x", "y", "width", "height"]),
@@ -1144,6 +1148,11 @@ const ENGINE_TOOLS: &[(&str, &str, &str)] = &[
         "shapes_offset",
         "shapes.offset",
         "Add an offset outline of each shape: positive `distance_mm` grows, negative is an internal offset. Optional `join` (miter, round, bevel; default miter) and `miter_limit` (corner limit, >= 1, default 4).",
+    ),
+    (
+        "generate_barcode",
+        "generate.barcode",
+        "Place Code 128 (up to 128 ASCII characters) or QR (square, medium correction or better) as a filled cut path. The box in mm includes the quiet zone.",
     ),
     (
         "generate_shape",
@@ -2653,6 +2662,22 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(bad.contains("\"ok\":false"), "{bad}");
+    }
+
+    #[test]
+    fn generate_barcode_places_a_qr_code_through_mcp() {
+        let mut session = Session::default();
+        let request = serde_json::json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
+            "params":{"name":"generate_barcode","arguments":{"symbology":"qr",
+            "text":"Box 27","x":10,"y":12,"width":35,"height":35}}});
+        let reply = session
+            .handle_stdio_line(&request.to_string())
+            .unwrap()
+            .unwrap();
+        let value: serde_json::Value = serde_json::from_str(&reply).unwrap();
+        assert_eq!(value["result"]["isError"], false, "{reply}");
+        assert_eq!(session.engine.doc.shape_count(), 1);
+        session.engine.doc.validate().unwrap();
     }
 
     #[test]

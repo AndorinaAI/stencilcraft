@@ -2033,6 +2033,7 @@ pub struct StencilApp {
     /// The Effects panel and its live preview.
     pub effects: effects::EffectsState,
     pub effect_preview: Option<effects::EffectPreview>,
+    barcode: stencilcraft_engine::barcode::Barcode,
     /// Recovery snapshots and the design library.
     pub stores: library_panel::FileStores,
     /// The colour panels' hex field, and a line style picked there (applied after drawing).
@@ -2598,6 +2599,14 @@ impl StencilApp {
             pending_panel: None,
             effects: effects::EffectsState::default(),
             effect_preview: None,
+            barcode: stencilcraft_engine::barcode::Barcode {
+                symbology: stencilcraft_engine::barcode::Symbology::Qr,
+                text: String::new(),
+                x: 10.0,
+                y: 10.0,
+                width: 40.0,
+                height: 15.0,
+            },
             stores: library_panel::FileStores::default(),
             colour_hex_draft: String::new(),
             perforate: (3.0, 1.0),
@@ -6414,6 +6423,76 @@ impl StencilApp {
         }
     }
 
+    fn barcode_controls(&mut self, ui: &mut egui::Ui) {
+        use stencilcraft_engine::barcode::Symbology;
+        let draft = &mut self.barcode;
+        let choices = [
+            Entry::new(Symbology::Qr, "QR code"),
+            Entry::new(Symbology::Code128, "Code 128"),
+        ];
+        let _ = Select::new("Format", Bind::bound(&mut draft.symbology), &choices)
+            .id_salt("barcode-format")
+            .show(ui);
+        let _ = TextField::new("Text to encode", Bind::bound(&mut draft.text))
+            .id_salt("barcode-text")
+            .placeholder("Text or URL")
+            .show(ui);
+        let qr = draft.symbology == Symbology::Qr;
+        if !qr {
+            panels::hint(ui, "Use up to 128 ASCII characters.");
+        }
+        for (key, label, value) in [
+            ("barcode-x", "X", &mut draft.x),
+            ("barcode-y", "Y", &mut draft.y),
+        ] {
+            panels::number(
+                ui,
+                key,
+                label,
+                value,
+                -10000.0..=10000.0,
+                "mm",
+                &self.locale_numbers,
+            );
+        }
+        panels::number(
+            ui,
+            "barcode-width",
+            if qr { "Side" } else { "Width" },
+            &mut draft.width,
+            0.1..=10000.0,
+            "mm",
+            &self.locale_numbers,
+        );
+        if !qr {
+            panels::number(
+                ui,
+                "barcode-height",
+                "Height",
+                &mut draft.height,
+                0.1..=10000.0,
+                "mm",
+                &self.locale_numbers,
+            );
+        }
+        panels::hint(
+            ui,
+            "Size includes the blank margin. Keep it clear of other artwork.",
+        );
+        if Button::new("Add code")
+            .id_salt("barcode-add")
+            .enabled(!draft.text.is_empty())
+            .show(ui)
+            .clicked()
+        {
+            let mut args = draft.clone();
+            if qr {
+                args.height = args.width;
+            }
+            self.select_added(Command::GenerateBarcode(args));
+        }
+    }
+
     pub fn tools_panel(&mut self, ui: &mut egui::Ui) {
         let has_selection = !self.selected_shapes.is_empty();
         let mut lasso = self.active_tool == ActiveTool::LassoSelect;
@@ -6470,6 +6549,9 @@ impl StencilApp {
                             }
                         });
                     });
+                let _ = Section::new("Barcode and QR code")
+                    .id_salt("tools-barcode")
+                    .show(ui, |ui, _| self.barcode_controls(ui));
             });
         if lasso != was_lasso {
             self.active_tool = if lasso {
