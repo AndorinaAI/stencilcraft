@@ -1625,7 +1625,8 @@ pub fn open_end_near(
         .map(|(end, _)| end)
 }
 
-fn reverse_subpath(sub: &mut craft_draw::ui::pen::EditSubpath) {
+/// Reverse a subpath's knot order in place, swapping incoming and outgoing handles.
+pub fn reverse_subpath(sub: &mut craft_draw::ui::pen::EditSubpath) {
     sub.knots.reverse();
     for knot in &mut sub.knots {
         std::mem::swap(&mut knot.in_ctrl, &mut knot.out_ctrl);

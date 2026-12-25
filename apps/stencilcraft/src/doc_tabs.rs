@@ -157,7 +157,7 @@ impl StencilApp {
     pub(crate) fn end_live_drafts(&mut self) {
         self.text_session = None;
         self.distort = None;
-        self.pen_draft = None;
+        self.reset_pen_tool();
         self.click_draft = None;
         self.arc_draft = None;
         self.freehand_stroke = None;

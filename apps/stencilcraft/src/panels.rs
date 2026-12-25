@@ -232,6 +232,12 @@ pub struct PanelState {
     pub eraser_size_mm: f64,
     /// Freehand: close strokes automatically when ending near their start point.
     pub freehand_auto_close: bool,
+    /// Pen: preview the next segment as a dashed rubber band.
+    pub pen_rubber_band: bool,
+    /// Pen: insert an anchor on a draft segment or delete an intermediate anchor on click.
+    pub pen_auto_add_delete: bool,
+    /// Pen: Curvature mode (smooth auto-fitted curves) instead of classic Bezier Pen.
+    pub pen_curvature: bool,
 }
 
 impl PanelState {
@@ -304,6 +310,9 @@ impl Default for PanelState {
             eraser_round: true,
             eraser_size_mm: 5.0,
             freehand_auto_close: true,
+            pen_rubber_band: true,
+            pen_auto_add_delete: true,
+            pen_curvature: false,
         }
     }
 }
