@@ -284,12 +284,18 @@ fn execute(
         ..Default::default()
     };
     let program = machine::dry_run(caps, &job)?;
-    // The address is checked in a dry run too; only a send connects.
+    // The address and the model are checked in a dry run too; only a send connects.
     let network = machine::network_address(location)?;
+    if network.is_some() && !machine::network_capable(caps) {
+        return Err(machine::MachineError::Config(
+            "Network sends are for GP-GL, HP-GL and DMPL plotters".into(),
+        ));
+    }
     if !send {
-        return Ok(
-            serde_json::json!({"model":model,"bytes":program.to_stream().len(),"sent":false}),
-        );
+        let mut reply =
+            serde_json::json!({"model":model,"bytes":program.to_stream().len(),"sent":false});
+        note_not_sent(caps, &mut reply);
+        return Ok(reply);
     }
     if let Some(address) = network {
         if bluetooth.is_some() {
@@ -334,8 +340,34 @@ fn send_network(
         })?;
     let mut driver = machine::MachineDriver::new(caps.clone(), transport);
     check_cancellation(cancel)?;
-    let report = driver.send(job, &mut machine::NoHooks)?;
-    Ok(serde_json::json!({"sent":true,"bytes":report.bytes,"firmware":report.version}))
+    let report = driver
+        .send(job, &mut machine::NoHooks)
+        .map_err(|e| match e {
+            machine::MachineError::Transport(reason) => machine::MachineError::Transport(format!(
+                "{reason}. Part of the job may already be in the plotter: check it before \
+                 sending again."
+            )),
+            other => other,
+        })?;
+    let mut reply = serde_json::json!({"sent":true,"bytes":report.bytes,"firmware":report.version});
+    note_not_sent(caps, &mut reply);
+    Ok(reply)
+}
+
+/// Add `not_sent` to `reply` when the machine takes force or speed from its own panel, so
+/// the command's value was left out. Every machine with a USB or Bluetooth connection has
+/// both ranges.
+fn note_not_sent(caps: &machine::Capabilities, reply: &mut serde_json::Value) {
+    let panel: Vec<&str> = [("force", &caps.force), ("speed", &caps.speed)]
+        .into_iter()
+        .filter(|(_, range)| range.is_none())
+        .map(|(name, _)| name)
+        .collect();
+    if !panel.is_empty()
+        && let Some(fields) = reply.as_object_mut()
+    {
+        fields.insert("not_sent".into(), panel.into());
+    }
 }
 
 /// Whether this build can offer Bluetooth LE in the Send tab.
@@ -1162,6 +1194,7 @@ mod tests {
         listener.accept()?.0.read_to_end(&mut received)?;
         assert!(!received.is_empty());
         assert_eq!(sent["bytes"].as_u64(), Some(received.len() as u64));
+        assert_eq!(sent["not_sent"], serde_json::json!(["force", "speed"]));
         Ok(())
     }
 }

@@ -3037,6 +3037,7 @@ impl StencilApp {
             self.mat_before_unload = None;
             self.send.device.clear();
             self.send.bluetooth_address.clear();
+            self.send.network_address.clear();
             self.send.manual_classic = false;
             self.send.firmware = None;
             self.send.summary = None;

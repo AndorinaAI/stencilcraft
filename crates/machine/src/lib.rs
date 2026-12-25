@@ -38,6 +38,18 @@ pub fn transport_spec(device: &str) -> Result<TransportSpec, MachineError> {
     }
 }
 
+/// Whether the app may send this machine's jobs over the network: the plotter languages,
+/// which are streamed as they are. Silhouette cutters have no network port, and G-code takes
+/// laser power and mm/min, which the app's cutter settings cannot express; the CLI's
+/// `cut --device` still reaches both.
+pub fn network_capable(caps: &Capabilities) -> bool {
+    caps.encodable()
+        && matches!(
+            caps.protocol,
+            ProtocolId::Gpgl | ProtocolId::Hpgl | ProtocolId::Dmpl
+        )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

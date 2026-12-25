@@ -10,20 +10,14 @@ use craft_ui::pickers::Select;
 use craft_ui::text::TextField;
 use eframe::egui;
 use stencilcraft_engine::HardwareCommand;
-use stencilcraft_machine::{Capabilities, ProtocolId};
+use stencilcraft_machine::{Capabilities, Mat};
 
 use crate::{StencilApp, i18n};
 
-/// Plotter languages the Send tab's settings fit. Silhouette cutters have no network port,
-/// and G-code takes laser power and mm/min, which these settings cannot express; the CLI
-/// reaches both. A browser has no raw sockets.
+/// Whether the Send tab shows the network section: the engine's rule, and not in a browser,
+/// which has no raw sockets.
 pub fn network_capable(caps: &Capabilities) -> bool {
-    !cfg!(target_arch = "wasm32")
-        && caps.encodable()
-        && matches!(
-            caps.protocol,
-            ProtocolId::Gpgl | ProtocolId::Hpgl | ProtocolId::Dmpl
-        )
+    !cfg!(target_arch = "wasm32") && stencilcraft_machine::network_capable(caps)
 }
 
 impl StencilApp {
@@ -32,6 +26,7 @@ impl StencilApp {
         let mut command = self.cut_command(send);
         if let HardwareCommand::Cut {
             location,
+            mat,
             bluetooth,
             depth,
             tool,
@@ -53,6 +48,7 @@ impl StencilApp {
             };
             // This section offers none of these, so nothing left over from another cutter
             // applies. These machines show no cut border, so nothing is clipped either.
+            *mat = Mat::None;
             *bluetooth = None;
             *depth = None;
             *tool = None;
@@ -140,6 +136,18 @@ impl StencilApp {
             .id_salt("send-network-mirror")
             .show(ui);
 
+        // The cut takes every visible path, which the export above may not.
+        let _ = Text::new(i18n::t(
+            "Load the material and selected tool. The action applies to all visible paths.",
+        ))
+        .show(ui);
+        let (included, total) = crate::machine_catalog::make_export_counts(&self.engine.doc);
+        if included < total {
+            let _ = Text::new(i18n::t(
+                "The network cut also sends the paths that Export leaves out.",
+            ))
+            .show(ui);
+        }
         let ready = !self.send.network_address.trim().is_empty();
         for (label, send) in [
             ("Validate network cut", false),

@@ -54,7 +54,7 @@ pub struct CutRequest {
     pub model_name: Option<String>,
     /// Extra machine table (same shape as the built-in `machines.toml`).
     pub machines_file: Option<String>,
-    /// Real send target; see `TransportSpec::parse`.
+    /// Real send target; see `stencilcraft_machine::transport_spec`.
     pub device: Option<String>,
     /// Write the encoded stream to this file instead of printing it.
     pub out: Option<String>,

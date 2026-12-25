@@ -470,8 +470,9 @@ closed contours so overlaps are cut once) and `layers` (cut by layer: per layer 
 `#rrggbb` line colour, `skip`, `holder` (alias `tool`) 1 or 2, `passes`, `force`,
 `speed`; an unknown layer or field, or a value outside the machine's limits, is an
 error). See
-[`machine.md`](machine.md) › Job options. There is deliberately **no** MCP method that sends
-to hardware; a real send is only `stencilcraft-cli cut --device …`, run by a person.
+[`machine.md`](machine.md) › Job options. None of the `machine_*` tools sends to hardware.
+The `hardware.cut` engine command does with `send: true` (see
+[Explicit hardware engine commands](#explicit-hardware-engine-commands)).
 
 ## Import and trace
 
@@ -527,8 +528,13 @@ paths; **true physically submits the cut**. These commands do not change documen
 history. USB requires the engine `usb` feature (enabled by the desktop).
 
 A network `location` needs no discovery and no build feature: `send: true` connects to that
-host and port and writes the job, giving up after five seconds without an answer. `force`
-and `speed` are not sent to a model that takes them from its panel.
+host and port and writes the job, giving up after five seconds without an answer. It is for
+GP-GL, HP-GL and DMPL models; others are refused. If the link fails while sending, part of
+the job may already be in the plotter: check it before sending again.
+
+`force` and `speed` are required but, on a model that takes them from its panel, they are
+not sent instead of being refused: the reply, for a dry run too, lists them as
+`"not_sent": ["force", "speed"]`.
 
 With a Bluetooth-enabled Linux desktop running `--control`, use the MCP bridge to that desktop. The standalone CLI lacks the Bluetooth backend. On the desktop, `hardware.bluetooth_classic_devices` lists recognized paired cutters with a serial port service. Each entry in `bluetooth_devices` contains `location`, `model` and `name`. Use the location as the Classic address. Discovery does not open a port or determine the RFCOMM channel.
 
