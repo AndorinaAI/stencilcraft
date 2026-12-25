@@ -266,9 +266,20 @@ impl StencilApp {
         };
     }
 
+    fn commit_live_pen_before_tab_change(&mut self) -> bool {
+        if self.pen_draft.is_none() {
+            return true;
+        }
+        let _ = self.finish_pen_draft(false, false);
+        self.pen_draft.is_none()
+    }
+
     /// Show tab `id`'s document.
     pub fn switch_tab(&mut self, id: u64) {
         if id == self.tabs.active {
+            return;
+        }
+        if !self.commit_live_pen_before_tab_change() {
             return;
         }
         let Some(at) = self.tabs.entries.iter().position(|e| e.id == id) else {
@@ -292,6 +303,9 @@ impl StencilApp {
     pub fn open_blank_tab(&mut self) -> bool {
         if self.tabs.entries.len() >= MAX_TABS {
             self.status = format!("at most {MAX_TABS} documents can be open; close one first");
+            return false;
+        }
+        if !self.commit_live_pen_before_tab_change() {
             return false;
         }
         let live = self.take_live();
