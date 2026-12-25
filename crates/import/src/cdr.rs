@@ -82,7 +82,7 @@ struct Mapper {
     unsized_page: bool,
     /// Shapes with neither fill nor outline.
     unpainted: usize,
-    /// Fills or records could not be read, so a shape without paint may have had some.
+    /// The reader may have missed paint, so a shape without any may have had some.
     keep_unpainted: bool,
 }
 
@@ -110,10 +110,15 @@ impl Mapper {
         // with y down. This is the one place that converts.
         let scale = Unit::Pt.mm_per_unit();
         let to_mm = Affine::new([scale, 0.0, 0.0, -scale, 0.0, 0.0]);
-        self.keep_unpainted = drawing
-            .warnings
-            .iter()
-            .any(|w| matches!(w, Warning::UnsupportedFills | Warning::Damaged));
+        // The reader reads the style tables of versions 7 to 15 only. Objects of versions 4 to 6
+        // and from 16 may take their paint from a style; `.cmx`, `WL` and version 3 files have it
+        // on the object.
+        let unread_styles = (400..700).contains(&drawing.version) || drawing.version >= 1600;
+        self.keep_unpainted = unread_styles
+            || drawing
+                .warnings
+                .iter()
+                .any(|w| matches!(w, Warning::UnsupportedFills | Warning::Damaged));
         let mut left = 0.0;
         for (index, page) in drawing.pages.iter().enumerate() {
             let first = self.doc.shapes.len();
@@ -346,7 +351,7 @@ impl Mapper {
             (
                 self.unpainted,
                 if self.keep_unpainted {
-                    "shape(s) without fill or outline kept: parts of the file could not be read"
+                    "shape(s) without fill or outline kept: their paint may not have been read"
                 } else {
                     "shape(s) without fill or outline left out"
                 },
