@@ -1976,6 +1976,7 @@ pub struct StencilApp {
     /// A Dry Run asked for the preview; report its result when the job lands.
     pub dry_run_waiting: bool,
     pub kerf_draft: Option<f64>,
+    kerf_draft_source: Option<KerfDraftSource>,
     pub pressure_before: Option<f64>,
     pub speed_before: Option<f64>,
     pub preview_dim_before: Option<f64>,
@@ -2280,6 +2281,12 @@ pub struct StencilApp {
     /// Nightly session-health handle (empty in stable builds).
     pub nightly_session: nightly_session::Shared,
     pub unclean_notice_shown: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum KerfDraftSource {
+    OptionsBar,
+    Inspector,
 }
 
 #[derive(Clone, Debug)]
@@ -2695,6 +2702,7 @@ impl StencilApp {
             gcode_preview_cache: preview_panel::GcodePreviewCache::default(),
             dry_run_waiting: false,
             kerf_draft: None,
+            kerf_draft_source: None,
             pressure_before: None,
             speed_before: None,
             preview_dim_before: None,
@@ -2975,6 +2983,8 @@ impl StencilApp {
             action,
             Some(ControlDocumentAction::New | ControlDocumentAction::Open(_))
         );
+        let prev_instance = self.engine.instance_id();
+        let prev_revision = self.engine.revision();
         let engine = if replaces {
             stencilcraft_engine::Engine::new(stencilcraft_doc::Document {
                 kerf: self.engine.doc.kerf.clone(),
@@ -3004,7 +3014,14 @@ impl StencilApp {
         }
         self.engine = engine;
         self.retain_valid_selection();
-        self.kerf_preview_cache = None;
+        if replaces
+            || self.engine.instance_id() != prev_instance
+            || self.engine.revision() != prev_revision
+        {
+            self.clear_kerf_preview_state();
+        } else {
+            self.kerf_preview_cache = None;
+        }
         // The G-code preview is keyed by engine instance and revision, so it follows a replaced
         // or edited document by itself and a read-only request leaves it alone.
         if succeeded {
@@ -3678,9 +3695,39 @@ impl StencilApp {
         self.startup_raster = false;
         self.view_initialized = false;
         self.last_board = None;
-        self.kerf_preview_cache = None;
+        self.clear_kerf_preview_state();
         self.gcode_preview_cache = Default::default();
         true
+    }
+
+    pub(crate) fn clear_kerf_preview_state(&mut self) {
+        self.kerf_preview_cache = None;
+        self.kerf_draft = None;
+        self.kerf_draft_source = None;
+    }
+
+    fn commit_pending_options_bar_kerf(&mut self) {
+        if self.kerf_draft_source != Some(KerfDraftSource::OptionsBar) {
+            return;
+        }
+        let pending = self.kerf_draft.take();
+        self.kerf_draft_source = None;
+        if let Some(k) = pending
+            && k.is_finite()
+            && k >= 0.0
+            && (k - self.engine.doc.kerf.width_mm).abs() > 1e-12
+        {
+            self.run_command(Command::KerfSet { width_mm: k });
+        }
+    }
+
+    fn kerf_ui_max_mm(&self) -> f64 {
+        let current = self.engine.doc.kerf.width_mm;
+        if current.is_finite() && current > panels::MAX_KERF_MM {
+            current
+        } else {
+            panels::MAX_KERF_MM
+        }
     }
 
     pub fn update_kerf_preview_cache(&mut self, doc: &stencilcraft_doc::Document) -> bool {
@@ -6472,6 +6519,7 @@ impl StencilApp {
         let mut link_aspect = self.prefs.link_aspect;
         let mut bound_edit = None;
         let kerf_val_init = self.kerf_draft.unwrap_or(self.engine.doc.kerf.width_mm);
+        let kerf_max_mm = self.kerf_ui_max_mm();
         let object_count = self.engine.doc.shape_count();
 
         let mut preview_kerf = self.kerf_preview;
@@ -6620,7 +6668,7 @@ impl StencilApp {
                         let kerf_val = kerf_val_init;
                         let _ = Text::new("Kerf:").show(ui);
                         let (shown, range, unit, per) =
-                            panels::in_display(kerf_val, 0.0..=2.0, "{n} mm");
+                            panels::in_display(kerf_val, 0.0..=kerf_max_mm, "{n} mm");
                         let edit = NumberField::new("Kerf", Bind::given(Some(shown)))
                             .id_salt("opt-kerf")
                             .range(range)
@@ -6628,12 +6676,15 @@ impl StencilApp {
                             .unit(panels::unit_text(unit))
                             .show(ui);
                         if let Some(val) = committed_number(&edit.events) {
-                            new_kerf = Some(val / per);
+                            new_kerf = Some((val / per).clamp(0.0, kerf_max_mm));
                             live_kerf_draft = Some(None);
                         } else if edit.events.cancel_reason().is_some() {
                             live_kerf_draft = Some(None);
-                        } else if let Some(val) = live_number(&edit.events) {
-                            live_kerf_draft = Some(Some(val / per));
+                        } else if let Some(raw) = edit.events.value() {
+                            live_kerf_draft = Some(
+                                raw.filter(|v| v.is_finite())
+                                    .map(|v| (v / per).clamp(0.0, kerf_max_mm)),
+                            );
                         }
                         let _ = ToggleButton::new("Preview Kerf", Bind::bound(&mut preview_kerf))
                             .id_salt("opt-preview-kerf")
@@ -6751,6 +6802,9 @@ impl StencilApp {
         self.kerf_preview = preview_kerf;
         if let Some(draft) = live_kerf_draft {
             self.kerf_draft = draft;
+            self.kerf_draft_source = draft.map(|_| KerfDraftSource::OptionsBar);
+        } else if count > 0 && new_kerf.is_none() {
+            self.commit_pending_options_bar_kerf();
         }
         if show_rulers != self.prefs.show_rulers || show_grid != self.prefs.show_grid {
             self.prefs.show_rulers = show_rulers;
@@ -6759,6 +6813,7 @@ impl StencilApp {
         }
         #[cfg(not(target_arch = "wasm32"))]
         if send_mode && !self.send_mode {
+            self.commit_pending_options_bar_kerf();
             self.show_send();
         } else {
             self.send_mode = send_mode;
@@ -7276,6 +7331,7 @@ impl StencilApp {
         }
 
         let kerf_width = self.kerf_draft.unwrap_or(self.engine.doc.kerf.width_mm);
+        let kerf_max_mm = self.kerf_ui_max_mm();
         let mut kerf_events = craft_behavior::EditEvents::new();
         let mut kerf_preview = self.kerf_preview;
         let _ = Section::new("Cut settings")
@@ -7288,7 +7344,7 @@ impl StencilApp {
                 .role(TypeRole::Label)
                 .shade(Shade::Muted)
                 .show(ui);
-                kerf_events = Slider::new(Bind::given(kerf_width), 0.0..=1.0)
+                kerf_events = Slider::new(Bind::given(kerf_width), 0.0..=kerf_max_mm)
                     .label("Kerf")
                     .id_salt("kerf")
                     .show(ui)
@@ -7301,10 +7357,17 @@ impl StencilApp {
         self.kerf_preview = kerf_preview;
         for event in kerf_events.iter() {
             match event {
-                EditEvent::Begin { .. } => self.kerf_draft = Some(kerf_width),
-                EditEvent::Update { value, .. } => self.kerf_draft = Some(*value),
+                EditEvent::Begin { .. } => {
+                    self.kerf_draft = Some(kerf_width);
+                    self.kerf_draft_source = Some(KerfDraftSource::Inspector);
+                }
+                EditEvent::Update { value, .. } => {
+                    self.kerf_draft = Some(*value);
+                    self.kerf_draft_source = Some(KerfDraftSource::Inspector);
+                }
                 EditEvent::Commit { before, after, .. } => {
                     self.kerf_draft = None;
+                    self.kerf_draft_source = None;
                     // The old Commit's `changed`: the value differs from the one the drag began with.
                     let changed = !matches!(before, craft_behavior::Mixed::Same(b) if b == after);
                     if changed {
@@ -7312,9 +7375,14 @@ impl StencilApp {
                     }
                 }
                 EditEvent::Set { after, .. } => {
+                    self.kerf_draft = None;
+                    self.kerf_draft_source = None;
                     self.run_command(Command::KerfSet { width_mm: *after })
                 }
-                EditEvent::Cancel { .. } => self.kerf_draft = None,
+                EditEvent::Cancel { .. } => {
+                    self.kerf_draft = None;
+                    self.kerf_draft_source = None;
+                }
                 _ => {}
             }
         }
@@ -8192,14 +8260,12 @@ impl StencilApp {
                 }
             }
             self.sync_image_textures(ui.ctx());
-            let paint_doc = if self.kerf_preview {
-                self.kerf_preview_cache
-                    .as_ref()
-                    .and_then(|cache| cache.preview.as_ref().ok())
-                    .unwrap_or(&doc)
-            } else {
-                &doc
-            };
+            let kerf_preview_doc = self
+                .kerf_preview
+                .then_some(self.kerf_preview_cache.as_ref())
+                .flatten()
+                .and_then(|cache| cache.preview.as_ref().ok());
+            let paint_doc = kerf_preview_doc.unwrap_or(&doc);
             let view = self.view;
             let env = craft_ui::runtime::env::Env::of(ui);
             let painter = craft_ui::primitives::ContentPainterCx::new(
@@ -8260,6 +8326,7 @@ impl StencilApp {
                 stencilcraft_ui_egui::CanvasLayers {
                     backdrop: backdrop.as_ref().filter(|_| self.prefs.mat_preview),
                     image_textures: &textures,
+                    kerf_source: kerf_preview_doc.is_some().then_some(&doc),
                 },
                 stencilcraft_ui_egui::CanvasOptions {
                     kerf_preview: self.kerf_preview,
@@ -9976,6 +10043,7 @@ impl StencilApp {
         use craft_ui::shell::{AppShell, Slot, SlotSize};
 
         if self.presentation_mode {
+            self.commit_pending_options_bar_kerf();
             AppShell::<Self>::new(WindowKey::main())
                 .title_bar(|_| None, |ui, _, app| app.top_panel(ui))
                 .options_bar(false, |_| None, |_, _, _| {})
@@ -15894,6 +15962,113 @@ profiles = [
             h.query_by_label("Auto Close").is_none(),
             "Auto Close should only show for freehand tools"
         );
+    }
+
+    #[test]
+    fn inspector_kerf_slider_supports_values_up_to_max_kerf_mm() {
+        let mut app = StencilApp::new(None);
+        app.run_command(Command::KerfSet { width_mm: 1.5 });
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        crate::framework::install_headless(&ctx).unwrap();
+        let out = frame(&ctx, &mut app, vec![], StencilApp::inspector);
+        assert!(
+            out.platform_output
+                .accesskit_update
+                .as_ref()
+                .is_some_and(|update| {
+                    update.nodes.iter().any(|(_, node)| {
+                        node.label() == Some("Kerf")
+                            && node.max_numeric_value() == Some(panels::MAX_KERF_MM)
+                            && node.numeric_value().is_some_and(|v| (v - 1.5).abs() < 1e-6)
+                    })
+                }),
+            "Inspector Kerf slider should use MAX_KERF_MM (2.0 mm) and keep 1.5 mm"
+        );
+
+        app.run_command(Command::KerfSet { width_mm: 3.0 });
+        let out = frame(&ctx, &mut app, vec![], StencilApp::inspector);
+        assert!(
+            out.platform_output
+                .accesskit_update
+                .as_ref()
+                .is_some_and(|update| {
+                    update.nodes.iter().any(|(_, node)| {
+                        node.label() == Some("Kerf")
+                            && node.max_numeric_value() == Some(3.0)
+                            && node.numeric_value().is_some_and(|v| (v - 3.0).abs() < 1e-6)
+                    })
+                }),
+            "Inspector Kerf slider should preserve loaded kerf values above MAX_KERF_MM"
+        );
+    }
+
+    #[test]
+    fn options_bar_kerf_draft_commits_on_selection_without_touching_inspector_draft() {
+        use egui_kittest::Harness;
+
+        let mut app = StencilApp::new(None);
+        app.run_command(Command::ShapeAddRect {
+            x: 10.0,
+            y: 10.0,
+            width: 30.0,
+            height: 20.0,
+        });
+        app.set_selection([1]);
+        app.kerf_draft = Some(0.6);
+        app.kerf_draft_source = Some(KerfDraftSource::OptionsBar);
+
+        let mut h = Harness::builder()
+            .with_size([1200.0, 120.0])
+            .with_context_setup(|ctx| {
+                crate::framework::install_headless(ctx).expect("install runtime");
+            })
+            .build_ui_state(
+                |ui, app: &mut StencilApp| {
+                    app.options_bar(ui);
+                },
+                app,
+            );
+        h.run();
+        assert_eq!(h.state().kerf_draft, None);
+        assert_eq!(h.state().kerf_draft_source, None);
+        assert!((h.state().engine.doc.kerf.width_mm - 0.6).abs() < 1e-9);
+        assert!(h.state_mut().engine.undo());
+        assert!((h.state().engine.doc.kerf.width_mm - 0.0).abs() < 1e-9);
+
+        // An active Inspector drag must stay untouched when options_bar renders with a selection.
+        h.state_mut().kerf_draft = Some(0.8);
+        h.state_mut().kerf_draft_source = Some(KerfDraftSource::Inspector);
+        h.run();
+        assert_eq!(h.state().kerf_draft, Some(0.8));
+        assert_eq!(
+            h.state().kerf_draft_source,
+            Some(KerfDraftSource::Inspector)
+        );
+
+        h.state_mut().clear_kerf_preview_state();
+        assert_eq!(h.state().kerf_draft, None);
+        assert_eq!(h.state().kerf_draft_source, None);
+    }
+
+    #[test]
+    fn read_only_control_request_preserves_kerf_draft_while_mutation_clears_it() {
+        let mut app = StencilApp::new(None);
+        app.kerf_draft = Some(0.75);
+        app.kerf_draft_source = Some(KerfDraftSource::Inspector);
+
+        let summary = app.handle_control_document_request(r#"{"id":1,"method":"doc.summary"}"#);
+        assert!(control_reply_succeeded(&summary), "{summary}");
+        assert_eq!(app.kerf_draft, Some(0.75));
+        assert_eq!(app.kerf_draft_source, Some(KerfDraftSource::Inspector));
+
+        let mutate = app.handle_control_document_request(
+            r#"{"id":2,"method":"kerf.apply","params":{"width_mm":0.4}}"#,
+        );
+        assert!(control_reply_succeeded(&mutate), "{mutate}");
+        assert_eq!(app.kerf_draft, None);
+        assert_eq!(app.kerf_draft_source, None);
+        assert!((app.engine.doc.kerf.width_mm - 0.4).abs() < 1e-9);
     }
 }
 

@@ -308,6 +308,9 @@ impl Default for PanelState {
     }
 }
 
+/// Greatest kerf exposed in UI controls (New Document, options bar, and Inspector), millimetres.
+pub(crate) const MAX_KERF_MM: f64 = 2.0;
+
 /// The selection bounds `[x, y, w, h]` after `value` is typed into options-bar field `field`
 /// (0 X, 1 Y, 2 W, 3 H). X and Y place the reference point `pivot`; W and H resize about it,
 /// the other side following in proportion when `linked`.
