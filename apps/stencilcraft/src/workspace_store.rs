@@ -50,52 +50,12 @@ pub fn load(
 }
 
 pub fn save(path: &Path, workspace: &Workspace<WorkspacePanel>) -> Result<(), String> {
-    use std::io::Write;
-
     let parent = path
         .parent()
         .ok_or_else(|| "workspace path has no parent directory".to_owned())?;
     std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
     let bytes = serde_json::to_vec_pretty(workspace).map_err(|error| error.to_string())?;
-
-    let pid = std::process::id();
-    let mut tmp_file = None;
-    let mut tmp_path = None;
-    for attempt in 0_u32..32 {
-        let candidate = parent.join(format!(".{FILE_NAME}.{pid}.{attempt}.tmp"));
-        match std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&candidate)
-        {
-            Ok(file) => {
-                tmp_file = Some(file);
-                tmp_path = Some(candidate);
-                break;
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(error) => return Err(error.to_string()),
-        }
-    }
-
-    let (mut file, tmp) = tmp_file
-        .zip(tmp_path)
-        .ok_or_else(|| "could not allocate temporary workspace file".to_owned())?;
-
-    let write_result = file
-        .write_all(&bytes)
-        .and_then(|()| file.sync_all())
-        .map_err(|error| error.to_string());
-    drop(file);
-    if let Err(error) = write_result {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(error);
-    }
-    if let Err(error) = std::fs::rename(&tmp, path) {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(error.to_string());
-    }
-    Ok(())
+    craft_atomic::atomic_write(path, &bytes).map_err(|error| error.to_string())
 }
 
 #[cfg(test)]
