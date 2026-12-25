@@ -606,37 +606,146 @@ fn segments_strictly_cross(a: Point, b: Point, c: Point, d: Point) -> bool {
     opposite_signs(o3, o4)
 }
 
+#[derive(Clone, Copy)]
+struct EdgeBox {
+    x0: f64,
+    x1: f64,
+    y0: f64,
+    y1: f64,
+    edge: usize,
+}
+
+impl EdgeBox {
+    fn from_edge(a: Point, b: Point, edge: usize) -> Self {
+        Self {
+            x0: a.x.min(b.x),
+            x1: a.x.max(b.x),
+            y0: a.y.min(b.y),
+            y1: a.y.max(b.y),
+            edge,
+        }
+    }
+
+    fn overlaps(self, other: Self) -> bool {
+        self.x0 <= other.x1 && other.x0 <= self.x1 && self.y0 <= other.y1 && other.y0 <= self.y1
+    }
+
+    fn cx(self) -> f64 {
+        self.x0 + 0.5 * (self.x1 - self.x0)
+    }
+
+    fn cy(self) -> f64 {
+        self.y0 + 0.5 * (self.y1 - self.y0)
+    }
+}
+
+struct BvhNode {
+    bounds: EdgeBox,
+    start: usize,
+    count: usize,
+    left: usize,
+    right: usize,
+}
+
+const BVH_LEAF_SIZE: usize = 8;
+
+fn union_bounds(edges: &[EdgeBox]) -> EdgeBox {
+    let mut x0 = f64::INFINITY;
+    let mut x1 = f64::NEG_INFINITY;
+    let mut y0 = f64::INFINITY;
+    let mut y1 = f64::NEG_INFINITY;
+    for e in edges {
+        x0 = x0.min(e.x0);
+        x1 = x1.max(e.x1);
+        y0 = y0.min(e.y0);
+        y1 = y1.max(e.y1);
+    }
+    EdgeBox {
+        x0,
+        x1,
+        y0,
+        y1,
+        edge: 0,
+    }
+}
+
+fn build_bvh(edges: &mut [EdgeBox], start: usize, nodes: &mut Vec<BvhNode>) -> usize {
+    let bounds = union_bounds(edges);
+    let node_idx = nodes.len();
+    nodes.push(BvhNode {
+        bounds,
+        start,
+        count: 0,
+        left: 0,
+        right: 0,
+    });
+    if edges.len() <= BVH_LEAF_SIZE {
+        nodes[node_idx].count = edges.len();
+        return node_idx;
+    }
+    let (mut cx0, mut cx1) = (f64::INFINITY, f64::NEG_INFINITY);
+    let (mut cy0, mut cy1) = (f64::INFINITY, f64::NEG_INFINITY);
+    for e in edges.iter() {
+        let (cx, cy) = (e.cx(), e.cy());
+        cx0 = cx0.min(cx);
+        cx1 = cx1.max(cx);
+        cy0 = cy0.min(cy);
+        cy1 = cy1.max(cy);
+    }
+    let mid = edges.len() / 2;
+    if (cx1 - cx0) >= (cy1 - cy0) {
+        edges.select_nth_unstable_by(mid, |a, b| a.cx().total_cmp(&b.cx()));
+    } else {
+        edges.select_nth_unstable_by(mid, |a, b| a.cy().total_cmp(&b.cy()));
+    }
+    let (left_edges, right_edges) = edges.split_at_mut(mid);
+    let left = build_bvh(left_edges, start, nodes);
+    let right = build_bvh(right_edges, start + mid, nodes);
+    nodes[node_idx].left = left;
+    nodes[node_idx].right = right;
+    node_idx
+}
+
 /// Return `true` if any two non-adjacent edges of the closed polygon strictly cross.
 fn has_strict_self_intersection(points: &[Point]) -> bool {
     let n = points.len();
-    if n < 4 {
+    if n < 4 || points.iter().any(|p| !p.x.is_finite() || !p.y.is_finite()) {
         return false;
     }
-    let mut edges: Vec<(f64, f64, f64, f64, usize)> = (0..n)
-        .map(|i| {
-            let a = points[i];
-            let b = points[(i + 1) % n];
-            (a.x.min(b.x), a.x.max(b.x), a.y.min(b.y), a.y.max(b.y), i)
-        })
+    let mut edges: Vec<EdgeBox> = (0..n)
+        .map(|i| EdgeBox::from_edge(points[i], points[(i + 1) % n], i))
         .collect();
-    edges.sort_by(|a, b| a.0.total_cmp(&b.0));
-    for (idx, &(_x0_a, x1_a, y0_a, y1_a, i)) in edges.iter().enumerate() {
-        let a = points[i];
+    let mut nodes = Vec::with_capacity((2 * n) / BVH_LEAF_SIZE + 1);
+    let root = build_bvh(&mut edges, 0, &mut nodes);
+    let mut stack = Vec::with_capacity(64);
+    for (i, &a) in points.iter().enumerate() {
         let b = points[(i + 1) % n];
-        for &(x0_b, _x1_b, y0_b, y1_b, j) in &edges[idx + 1..] {
-            if x0_b > x1_a {
-                break;
-            }
-            if y1_b < y0_a || y1_a < y0_b {
+        let query = EdgeBox::from_edge(a, b, i);
+        stack.clear();
+        stack.push(root);
+        while let Some(node_idx) = stack.pop() {
+            let node = &nodes[node_idx];
+            if !node.bounds.overlaps(query) {
                 continue;
             }
-            if (i + 1) % n == j || (j + 1) % n == i {
-                continue;
-            }
-            let c = points[j];
-            let d = points[(j + 1) % n];
-            if segments_strictly_cross(a, b, c, d) {
-                return true;
+            if node.count > 0 {
+                for &other in &edges[node.start..node.start + node.count] {
+                    let j = other.edge;
+                    if j <= i || !query.overlaps(other) {
+                        continue;
+                    }
+                    if (i + 1) % n == j || (j + 1) % n == i {
+                        continue;
+                    }
+                    let c = points[j];
+                    let d = points[(j + 1) % n];
+                    if segments_strictly_cross(a, b, c, d) {
+                        return true;
+                    }
+                }
+            } else {
+                stack.push(node.left);
+                stack.push(node.right);
             }
         }
     }
@@ -1259,5 +1368,35 @@ mod tests {
                 contour.points
             );
         }
+    }
+
+    #[test]
+    fn self_intersection_2d_broad_phase_handles_tall_and_wide_combs() {
+        let teeth = 500u32;
+        let mut vertical = Vec::with_capacity((teeth * 4 + 4) as usize);
+        vertical.push(Point::new(0.0, 0.0));
+        vertical.push(Point::new(3.0, 0.0));
+        for j in 1..=teeth {
+            let y0 = f64::from((j - 1) * 6 + 3);
+            let y1 = y0 + 3.0;
+            let depth = f64::from(3 * (2 + j.trailing_zeros()));
+            vertical.push(Point::new(3.0, y0));
+            vertical.push(Point::new(3.0 + depth, y0));
+            vertical.push(Point::new(3.0 + depth, y1));
+            vertical.push(Point::new(3.0, y1));
+        }
+        let max_y = f64::from(teeth * 6 + 3);
+        vertical.push(Point::new(3.0, max_y));
+        vertical.push(Point::new(0.0, max_y));
+
+        assert!(!has_strict_self_intersection(&vertical));
+
+        let horizontal: Vec<Point> = vertical.iter().map(|p| Point::new(p.y, p.x)).collect();
+        assert!(!has_strict_self_intersection(&horizontal));
+
+        let mut crossing = vertical;
+        crossing[3].y += 10.0;
+        crossing[4].y += 10.0;
+        assert!(has_strict_self_intersection(&crossing));
     }
 }
