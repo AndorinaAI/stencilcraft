@@ -1184,6 +1184,10 @@ impl Engine {
                         })?;
                 }
                 if rebuild_session {
+                    // These commands edit the document directly. A shape they used up must not stay
+                    // in a layer or an operation: `validate` rejects that, so every export would
+                    // fail. Groups keep it, because Uncombine and Unflatten bring it back.
+                    self.doc.prune_members();
                     self.sync_session_from_doc();
                     self.history.rebase_to_snapshots();
                 }
@@ -7861,5 +7865,74 @@ mod tests {
         assert!(engine.undo());
         assert!(engine.doc.get_shape(id).is_some());
         assert!(engine.doc.get_shape(cells[0]).is_none());
+    }
+
+    #[test]
+    fn a_shape_a_command_uses_up_is_gone_from_layers_and_operations() {
+        for command in [
+            Command::ShapesMakeCompound { ids: vec![1, 2] },
+            Command::ShapesErase {
+                ids: vec![2],
+                points: vec![[15.0, 15.0]],
+                size_mm: 60.0,
+                brush: cut_tools::BrushShape::Round,
+                mode: cut_tools::CutMode::Solid,
+            },
+        ] {
+            let name = format!("{command:?}");
+            let mut engine = Engine::default();
+            for (at, size) in [(0.0, 30.0), (10.0, 10.0)] {
+                engine
+                    .run(Command::ShapeAddRect {
+                        x: at,
+                        y: at,
+                        width: size,
+                        height: size,
+                    })
+                    .unwrap();
+            }
+            let before = engine.doc.clone();
+
+            engine.run(command).unwrap();
+            assert!(engine.doc.get_shape(2).is_none(), "{name}");
+            assert!(engine.doc.validate().is_ok(), "{name}: exports need this");
+
+            assert!(engine.undo());
+            assert_eq!(engine.doc.layers, before.layers, "{name}");
+            assert_eq!(engine.doc.operations, before.operations, "{name}");
+        }
+    }
+
+    #[test]
+    fn combine_and_uncombine_keep_shapes_in_their_group() {
+        let mut engine = Engine::default();
+        for x in [0.0, 5.0] {
+            engine
+                .run(Command::ShapeAddRect {
+                    x,
+                    y: 0.0,
+                    width: 10.0,
+                    height: 10.0,
+                })
+                .unwrap();
+        }
+        let group = document::DocumentCommand::GroupCreate {
+            ids: vec![1, 2],
+            groups: Vec::new(),
+            name: "pair".to_string(),
+        };
+        engine.run(Command::Document(group)).unwrap();
+        let groups = engine.doc.groups.clone();
+        let combine = ProductionCommand::Combine {
+            ids: vec![1, 2],
+            operation: stencilcraft_doc::CombineOp::Unite,
+        };
+        let Effect::ShapeAdded { id } = engine.run(Command::Production(combine)).unwrap() else {
+            panic!("combine adds one shape");
+        };
+        engine
+            .run(Command::Production(ProductionCommand::Uncombine { id }))
+            .unwrap();
+        assert_eq!(engine.doc.groups, groups);
     }
 }
