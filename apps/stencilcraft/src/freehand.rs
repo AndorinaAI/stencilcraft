@@ -55,6 +55,77 @@ fn max_distance_from_first(points: &[Point], extra: Option<Point>) -> f64 {
         .fold(0.0_f64, f64::max)
 }
 
+fn point_at(points: &[Point], live_end: Option<Point>, index: usize) -> Option<Point> {
+    if index < points.len() {
+        points.get(index).copied()
+    } else if index == points.len() {
+        live_end
+    } else {
+        None
+    }
+}
+
+fn trimmed_len_for_close(
+    points: &[Point],
+    live_end: Option<Point>,
+    base_tolerance: f64,
+    close_radius: f64,
+    max_dist: f64,
+) -> Option<usize> {
+    let n = points.len() + usize::from(live_end.is_some());
+    if close_radius <= 0.0 || n < 4 || max_dist <= close_radius * 0.25 {
+        return None;
+    }
+    let first = point_at(points, live_end, 0)?;
+    let last = point_at(points, live_end, n.checked_sub(1)?)?;
+    if (last - first).hypot() > close_radius.min(max_dist * 0.5) {
+        return None;
+    }
+    // Only trim tiny trailing hooks right on top of the start so a larger close radius
+    // does not chew off the final closing arc.
+    let hook_radius = close_radius
+        .min(max_dist * 0.25)
+        .min((base_tolerance * 4.0).max(close_radius * 0.25));
+    let mut trimmed_len = n;
+    while trimmed_len > 3
+        && point_at(points, live_end, trimmed_len - 1)
+            .is_some_and(|p| (p - first).hypot() <= hook_radius)
+    {
+        trimmed_len -= 1;
+    }
+    Some(trimmed_len)
+}
+
+fn closes_after_trimming(
+    points: &[Point],
+    live_end: Option<Point>,
+    smooth: bool,
+    base_tolerance: f64,
+    close_radius: f64,
+    max_dist: f64,
+) -> bool {
+    let Some(trimmed_len) =
+        trimmed_len_for_close(points, live_end, base_tolerance, close_radius, max_dist)
+    else {
+        return false;
+    };
+    let (Some(first), Some(last)) = (
+        point_at(points, live_end, 0),
+        point_at(points, live_end, trimmed_len - 1),
+    ) else {
+        return false;
+    };
+    let tolerance = if smooth {
+        base_tolerance * 8.0
+    } else {
+        base_tolerance
+    };
+    (1..trimmed_len - 1).any(|i| {
+        point_at(points, live_end, i)
+            .is_some_and(|p| distance_to_segment(p, first, last) > tolerance)
+    })
+}
+
 fn finalize_points(
     points: &[Point],
     smooth: bool,
@@ -62,32 +133,15 @@ fn finalize_points(
     close_radius: f64,
     max_dist: f64,
 ) -> Option<(Vec<Point>, bool)> {
-    let (first, last) = (points.first()?, points.last()?);
-    let closed_candidate = close_radius > 0.0
-        && points.len() >= 4
-        && max_dist > close_radius * 0.25
-        && (*last - *first).hypot() <= close_radius.min(max_dist * 0.5);
-    let mut pts = points.to_vec();
-    if closed_candidate {
-        // Only trim tiny trailing hooks right on top of the start so a larger close radius
-        // does not chew off the final closing arc.
-        let hook_radius = close_radius
-            .min(max_dist * 0.25)
-            .min((base_tolerance * 4.0).max(close_radius * 0.25));
-        while pts.len() > 3
-            && pts
-                .last()
-                .is_some_and(|p| (*p - *first).hypot() <= hook_radius)
-        {
-            pts.pop();
-        }
-    }
+    let trimmed_len = trimmed_len_for_close(points, None, base_tolerance, close_radius, max_dist);
+    let closed_candidate = trimmed_len.is_some();
+    let pts = trimmed_len.map_or(points, |len| points.get(..len).unwrap_or(points));
     let tolerance = if smooth {
         base_tolerance * 8.0
     } else {
         base_tolerance
     };
-    let mut kept = simplify(&pts, tolerance);
+    let mut kept = simplify(pts, tolerance);
     // Simplifying always keeps the first sample; on a closed loop that start is just a
     // seam, so drop it when the loop passes close enough without it.
     if closed_candidate
@@ -160,18 +214,17 @@ impl Stroke {
                     .is_some_and(|e| (e - first).hypot() <= close_radius.min(max_dist * 0.5));
             if !in_range {
                 CloseState::Armed
+            } else if closes_after_trimming(
+                &self.points,
+                live_end,
+                smooth,
+                base_tolerance,
+                close_radius,
+                max_dist,
+            ) {
+                CloseState::Ready
             } else {
-                let mut prospective = self.points.clone();
-                if let Some(end) = live_end {
-                    prospective.push(end);
-                }
-                if finalize_points(&prospective, smooth, base_tolerance, close_radius, max_dist)
-                    .is_some_and(|(_, closed)| closed)
-                {
-                    CloseState::Ready
-                } else {
-                    CloseState::Armed
-                }
+                CloseState::Armed
             }
         };
         let path = if close_state == CloseState::Ready {
@@ -525,6 +578,14 @@ mod tests {
             true,
             AUTO_CLOSE_RADIUS_PX,
         );
+        // Smooth Freehand closed circle (interior point exceeds 8x tolerance).
+        let circle: Vec<(f64, f64)> = (0..24)
+            .map(|i| {
+                let a = std::f64::consts::TAU * 0.94 * f64::from(i) / 24.0;
+                (20.0 * a.cos(), 20.0 * a.sin())
+            })
+            .collect();
+        check(&circle, Some((20.0, 0.0)), true, AUTO_CLOSE_RADIUS_PX);
         // Auto-close disabled.
         check(
             &[(0.0, 0.0), (20.0, 0.0), (20.0, 20.0), (0.0, 20.0)],
