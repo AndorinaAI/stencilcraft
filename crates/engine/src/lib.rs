@@ -160,6 +160,9 @@ pub enum Command {
     /// Replace a shape's vector path in-place (e.g. from interactive node editing).
     #[serde(rename = "shape.set-path")]
     ShapeSetPath { id: u64, path: BezPath },
+    /// Remove one subpath from a compound shape and remap `hidden_contours` in one undo step.
+    #[serde(rename = "shape.remove-subpath")]
+    ShapeRemoveSubpath { id: u64, subpath: usize },
     /// Change the production style (Cut / Engrave) of one or more shapes.
     #[serde(rename = "shapes.set-style")]
     ShapesSetStyle { ids: Vec<u64>, style: CutStyle },
@@ -1092,6 +1095,7 @@ impl Engine {
             Command::DocumentNew { .. }
                 | Command::DocumentSetBoard { .. }
                 | Command::ShapeSetPath { .. }
+                | Command::ShapeRemoveSubpath { .. }
                 // A result with holes is one shape here, but a compound path in the session.
                 | Command::ShapeBoolean { .. }
                 | Command::ShapePathfinder { .. }
@@ -1502,6 +1506,64 @@ impl Engine {
                     )));
                 };
                 shape.path = path;
+                Ok(Effect::ShapeTransformed { id })
+            }
+            Command::ShapeRemoveSubpath { id, subpath } => {
+                let Some(shape) = self.doc.get_shape_mut(id) else {
+                    return Err(EngineError::Invalid(format!(
+                        "shape.remove-subpath: no shape has id {id}"
+                    )));
+                };
+                let elements = shape.path.elements();
+                let mut subpaths: Vec<&[kurbo::PathEl]> = Vec::new();
+                let mut start = None;
+                for (i, el) in elements.iter().enumerate() {
+                    if matches!(el, kurbo::PathEl::MoveTo(_))
+                        && let Some(s) = start.replace(i)
+                    {
+                        subpaths.push(&elements[s..i]);
+                    }
+                }
+                if let Some(s) = start {
+                    subpaths.push(&elements[s..]);
+                }
+                if subpaths.len() <= 1 {
+                    return Err(EngineError::Invalid(
+                        "shape.remove-subpath: shape must have more than one subpath".to_string(),
+                    ));
+                }
+                if subpath >= subpaths.len() {
+                    return Err(EngineError::Invalid(format!(
+                        "shape.remove-subpath: shape {id} has {} subpaths, no subpath {subpath}",
+                        subpaths.len()
+                    )));
+                }
+                let mut new_path = BezPath::new();
+                for (i, slice) in subpaths.into_iter().enumerate() {
+                    if i != subpath {
+                        for el in slice {
+                            if !path_element_is_finite(el) {
+                                return Err(EngineError::Invalid(
+                                    "shape.remove-subpath: path must contain finite geometry"
+                                        .to_string(),
+                                ));
+                            }
+                            new_path.push(*el);
+                        }
+                    }
+                }
+                shape.path = new_path;
+                shape.production.hidden_contours = shape
+                    .production
+                    .hidden_contours
+                    .iter()
+                    .copied()
+                    .filter_map(|idx| match idx.cmp(&subpath) {
+                        std::cmp::Ordering::Less => Some(idx),
+                        std::cmp::Ordering::Equal => None,
+                        std::cmp::Ordering::Greater => Some(idx - 1),
+                    })
+                    .collect();
                 Ok(Effect::ShapeTransformed { id })
             }
             Command::ShapesSetStyle { ids, style } => {
@@ -4474,6 +4536,7 @@ fn edit_targets(command: &Command) -> Vec<u64> {
         | Command::ShapeScale { id, .. }
         | Command::ShapeSetBounds { id, .. }
         | Command::ShapeSetPath { id, .. }
+        | Command::ShapeRemoveSubpath { id, .. }
         | Command::PathBreak { id, .. }
         | Command::PathClose { id, .. }
         | Command::PathAverageNodes { id, .. }
@@ -8033,5 +8096,67 @@ mod tests {
             .run(Command::Production(ProductionCommand::Uncombine { id }))
             .unwrap();
         assert_eq!(engine.doc.groups, groups);
+    }
+
+    #[test]
+    fn shape_remove_subpath_remaps_hidden_contours_in_one_undo_step() {
+        let mut engine = Engine::default();
+        let mut compound = BezPath::new();
+        // Subpath 0: open A
+        compound.move_to((0.0, 0.0));
+        compound.line_to((20.0, 0.0));
+        // Subpath 1: closed B (hidden)
+        compound.move_to((30.0, 0.0));
+        compound.line_to((50.0, 0.0));
+        compound.line_to((50.0, 20.0));
+        compound.close_path();
+        // Subpath 2: closed C (visible)
+        compound.move_to((60.0, 0.0));
+        compound.line_to((80.0, 0.0));
+        compound.line_to((80.0, 20.0));
+        compound.close_path();
+        let Effect::ShapeAdded { id } = engine
+            .run(Command::ShapeAddPath {
+                path: compound.clone(),
+                style: CutStyle::Cut,
+            })
+            .unwrap()
+        else {
+            panic!("expected added shape");
+        };
+        engine
+            .doc
+            .get_shape_mut(id)
+            .unwrap()
+            .production
+            .hidden_contours = vec![1];
+
+        engine
+            .run(Command::ShapeRemoveSubpath { id, subpath: 0 })
+            .unwrap();
+        let after = engine.doc.get_shape(id).unwrap();
+        let move_count = after
+            .path
+            .elements()
+            .iter()
+            .filter(|el| matches!(el, kurbo::PathEl::MoveTo(_)))
+            .count();
+        assert_eq!(move_count, 2);
+        assert_eq!(after.production.hidden_contours, vec![0]);
+
+        // Locked shape refuses removal.
+        engine.doc.get_shape_mut(id).unwrap().locked = true;
+        assert!(
+            engine
+                .run(Command::ShapeRemoveSubpath { id, subpath: 0 })
+                .is_err()
+        );
+        engine.doc.get_shape_mut(id).unwrap().locked = false;
+
+        // One undo restores all 3 subpaths and original hidden_contours.
+        assert!(engine.undo());
+        let restored = engine.doc.get_shape(id).unwrap();
+        assert_eq!(restored.path, compound);
+        assert_eq!(restored.production.hidden_contours, vec![1]);
     }
 }

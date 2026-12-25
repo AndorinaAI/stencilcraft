@@ -502,6 +502,33 @@ pub struct DragMods {
     pub from_centre: bool,
 }
 
+/// Adjusts `kept` when `PenTool` inserts or removes a single anchor (e.g. via Auto Add/Delete).
+fn adjust_resumed_kept(kept: usize, prev: &EditSubpath, next: &EditSubpath) -> usize {
+    if next.knots.len() == prev.knots.len() + 1 {
+        let idx = prev
+            .knots
+            .iter()
+            .zip(next.knots.iter())
+            .position(|(a, b)| a.anchor != b.anchor)
+            .unwrap_or(prev.knots.len());
+        if idx < kept { kept + 1 } else { kept }
+    } else if next.knots.len() + 1 == prev.knots.len() {
+        let idx = prev
+            .knots
+            .iter()
+            .zip(next.knots.iter())
+            .position(|(a, b)| a.anchor != b.anchor)
+            .unwrap_or(next.knots.len());
+        if idx < kept {
+            kept.saturating_sub(1)
+        } else {
+            kept
+        }
+    } else {
+        kept.min(next.knots.len())
+    }
+}
+
 /// Returns a `PathSelection` highlighting the first open path endpoint within `reach` screen
 /// points of `pointer`, matching `PenTool::continues` and `PenTool::press_target`.
 fn hovered_open_pen_end(
@@ -1983,6 +2010,7 @@ struct PenResumedPath {
     shape_id: u64,
     subpath_index: usize,
     subpaths: Vec<EditSubpath>,
+    original_path: stencilcraft_geom::BezPath,
     kept: usize,
 }
 
@@ -3489,7 +3517,9 @@ impl StencilApp {
     pub fn show_send(&mut self) -> bool {
         use craft_behavior::dock::Action;
         if self.pen_draft.is_some() || self.pen_was_active || self.pen_undo_requested {
-            self.finish_pen_draft(false, false);
+            if !self.finish_pen_draft(false, false) {
+                return false;
+            }
             self.reset_pen_tool();
         }
         self.send_mode = true;
@@ -5777,20 +5807,28 @@ impl StencilApp {
     }
 
     pub fn commit_pen_draft(&mut self) {
-        self.finish_pen_draft(false, true);
+        let _ = self.finish_pen_draft(false, true);
     }
 
-    fn finish_pen_draft(&mut self, force_close: bool, allow_tool_switch: bool) {
+    fn finish_pen_draft(&mut self, force_close: bool, allow_tool_switch: bool) -> bool {
+        let resumed = self.pen_resumed.take();
+        let Some(original_draft) = self.pen_draft.take() else {
+            self.pen_undo_requested = false;
+            self.pen_delete_selected_requested = false;
+            self.pen_draft_selection = PathSelection::default();
+            self.pen_draft_edit_base = None;
+            self.pen_draft_live = None;
+            self.pen_draft_overlay_held = false;
+            return true;
+        };
+        let mut draft = original_draft.clone();
         self.pen_undo_requested = false;
         self.pen_delete_selected_requested = false;
         self.pen_draft_selection = PathSelection::default();
         self.pen_draft_edit_base = None;
         self.pen_draft_live = None;
         self.pen_draft_overlay_held = false;
-        let resumed = self.pen_resumed.take();
-        let Some(mut draft) = self.pen_draft.take() else {
-            return;
-        };
+
         let kept = resumed.as_ref().map_or(0, |r| r.kept);
         let close_min = if self.panels.pen_curvature { 3 } else { 2 };
         if force_close && draft.knots.len() >= close_min {
@@ -5799,42 +5837,67 @@ impl StencilApp {
                 draft.reflow_kept(kept);
             }
         }
-        if let Some(mut resumed) = resumed
-            && let Some(existing) = self.engine.doc.get_shape(resumed.shape_id)
-        {
+        if let Some(resumed) = resumed {
+            let Some(existing) = self.engine.doc.get_shape(resumed.shape_id) else {
+                self.status = "resumed path was removed; cancelled pen edit".to_string();
+                return true;
+            };
             let existing_path = existing.path.clone();
-            if draft.knots.len() < 2 {
-                if resumed.subpath_index < resumed.subpaths.len() {
-                    resumed.subpaths.remove(resumed.subpath_index);
-                }
-                let new_path = stencilcraft_ui_egui::edit_subpaths_to_bezpath(&resumed.subpaths);
-                if new_path.elements().is_empty() {
-                    self.run_command(Command::ShapeRemove {
-                        id: resumed.shape_id,
-                    });
-                    self.set_selection([]);
-                } else if new_path != existing_path {
-                    self.run_command(Command::ShapeSetPath {
-                        id: resumed.shape_id,
-                        path: new_path,
-                    });
-                    self.set_selection([resumed.shape_id]);
-                }
-                return;
+            if existing_path != resumed.original_path {
+                self.status = "resumed path changed; cancelled pen edit".to_string();
+                return true;
             }
-            if let Some(slot) = resumed.subpaths.get_mut(resumed.subpath_index) {
+            if draft.knots.len() < 2 {
+                let res = if resumed.subpaths.len() <= 1 {
+                    self.run_command_result(Command::ShapeRemove {
+                        id: resumed.shape_id,
+                    })
+                } else {
+                    self.run_command_result(Command::ShapeRemoveSubpath {
+                        id: resumed.shape_id,
+                        subpath: resumed.subpath_index,
+                    })
+                };
+                if res.is_ok() {
+                    if resumed.subpaths.len() <= 1 {
+                        self.set_selection([]);
+                    } else {
+                        self.set_selection([resumed.shape_id]);
+                    }
+                    return true;
+                }
+                let kept = resumed.kept;
+                self.pen_resumed = Some(resumed);
+                self.pen_draft = Some(original_draft);
+                self.pen_tool
+                    .kept(kept)
+                    .draft(self.pen_draft.as_ref().map(PenDraft::Own));
+                return false;
+            }
+            let mut next_subs = resumed.subpaths.clone();
+            if let Some(slot) = next_subs.get_mut(resumed.subpath_index) {
                 *slot = draft;
             }
-            let closed = resumed
-                .subpaths
+            let closed = next_subs
                 .get(resumed.subpath_index)
                 .is_some_and(|s| s.closed);
-            let new_path = stencilcraft_ui_egui::edit_subpaths_to_bezpath(&resumed.subpaths);
+            let new_path = stencilcraft_ui_egui::edit_subpaths_to_bezpath(&next_subs);
             if !new_path.elements().is_empty() && new_path != existing_path {
-                self.run_command(Command::ShapeSetPath {
-                    id: resumed.shape_id,
-                    path: new_path,
-                });
+                if self
+                    .run_command_result(Command::ShapeSetPath {
+                        id: resumed.shape_id,
+                        path: new_path,
+                    })
+                    .is_err()
+                {
+                    let kept = resumed.kept;
+                    self.pen_resumed = Some(resumed);
+                    self.pen_draft = Some(original_draft);
+                    self.pen_tool
+                        .kept(kept)
+                        .draft(self.pen_draft.as_ref().map(PenDraft::Own));
+                    return false;
+                }
                 self.set_selection([resumed.shape_id]);
                 self.status = if closed {
                     "closed cut path with pen tool"
@@ -5846,18 +5909,27 @@ impl StencilApp {
                     self.active_tool = ActiveTool::Select;
                 }
             }
-            return;
+            return true;
         }
         if draft.knots.len() < 2 {
-            return;
+            return true;
         }
         let closed = draft.closed;
         let path = stencilcraft_ui_egui::edit_subpaths_to_bezpath(&[draft]);
         if !path.elements().is_empty() {
-            self.run_command(Command::ShapeAddPath {
-                path,
-                style: CutStyle::Cut,
-            });
+            if self
+                .run_command_result(Command::ShapeAddPath {
+                    path,
+                    style: CutStyle::Cut,
+                })
+                .is_err()
+            {
+                self.pen_draft = Some(original_draft);
+                self.pen_tool
+                    .kept(0)
+                    .draft(self.pen_draft.as_ref().map(PenDraft::Own));
+                return false;
+            }
             self.select_latest_shape();
             self.status = if closed {
                 "created closed cut path with pen tool"
@@ -5869,12 +5941,14 @@ impl StencilApp {
                 self.active_tool = ActiveTool::Select;
             }
         }
+        true
     }
 
     pub(crate) fn commit_pen_draft_from_ui(&mut self, force_close: bool) {
-        self.finish_pen_draft(force_close, true);
-        self.pen_tool.draft(None);
-        let _ = self.pen_tool.take_events();
+        if self.finish_pen_draft(force_close, true) {
+            self.pen_tool.draft(None);
+            let _ = self.pen_tool.take_events();
+        }
     }
 
     pub(crate) fn reset_pen_tool(&mut self) {
@@ -5976,7 +6050,8 @@ impl StencilApp {
         else {
             return;
         };
-        let mut subpaths = stencilcraft_ui_egui::bezpath_to_edit_subpaths(&shape.path);
+        let original_path = shape.path.clone();
+        let mut subpaths = stencilcraft_ui_egui::bezpath_to_edit_subpaths(&original_path);
         let Some(sub) = subpaths.get_mut(knot_ref.subpath) else {
             return;
         };
@@ -5995,6 +6070,7 @@ impl StencilApp {
             shape_id,
             subpath_index: knot_ref.subpath,
             subpaths,
+            original_path,
             kept,
         });
         self.pen_draft = Some(resumed_draft);
@@ -6006,6 +6082,8 @@ impl StencilApp {
     }
 
     pub(crate) fn delete_pen_draft_knots(&mut self, knots: &[craft_draw::ui::pen::KnotRef]) {
+        let prev_draft = self.pen_draft.clone();
+        let prev_kept = self.pen_resumed.as_ref().map(|r| r.kept);
         let Some(mut draft) = self
             .pen_draft_live
             .take()
@@ -6043,8 +6121,18 @@ impl StencilApp {
         if draft.knots.is_empty() {
             if self.pen_resumed.is_some() {
                 self.pen_draft = Some(draft);
-                self.finish_pen_draft(false, false);
-                self.reset_pen_tool();
+                if self.finish_pen_draft(false, false) {
+                    self.reset_pen_tool();
+                } else {
+                    if let (Some(resumed), Some(kept)) = (self.pen_resumed.as_mut(), prev_kept) {
+                        resumed.kept = kept;
+                    }
+                    self.pen_draft = prev_draft;
+                    let restored_kept = self.pen_resumed.as_ref().map_or(0, |r| r.kept);
+                    self.pen_tool
+                        .kept(restored_kept)
+                        .draft(self.pen_draft.as_ref().map(PenDraft::Own));
+                }
             } else {
                 let _ = self.pen_tool.discard();
                 let _ = self.pen_tool.take_events();
@@ -6146,19 +6234,28 @@ impl StencilApp {
         }
     }
 
-    fn apply_pen_events_with_switch(&mut self, allow_tool_switch: bool) {
+    fn apply_pen_events_with_switch(&mut self, allow_tool_switch: bool) -> bool {
         use craft_draw::ui::pen::{PenEnd, PenEvent};
+        let mut ok = true;
         for event in self.pen_tool.take_events() {
             match event {
                 PenEvent::Edit(EditEvent::Update { value, .. }) => {
-                    if self.pen_draft.as_ref().map(|d| d.knots.len()) != Some(value.knots.len()) {
+                    if let Some(prev) = self.pen_draft.as_ref()
+                        && prev.knots.len() != value.knots.len()
+                    {
                         self.pen_draft_selection = PathSelection::default();
+                        if let Some(resumed) = self.pen_resumed.as_mut() {
+                            resumed.kept = adjust_resumed_kept(resumed.kept, prev, &value);
+                            self.pen_tool.kept(resumed.kept);
+                        }
                     }
                     self.pen_draft = Some(value);
                 }
                 PenEvent::Edit(EditEvent::Commit { after, .. } | EditEvent::Set { after, .. }) => {
                     self.pen_draft = Some(after);
-                    self.finish_pen_draft(false, allow_tool_switch);
+                    if !self.finish_pen_draft(false, allow_tool_switch) {
+                        ok = false;
+                    }
                 }
                 PenEvent::Edit(EditEvent::Cancel { .. })
                 | PenEvent::Finished(PenEnd::Removed | PenEnd::Discarded) => {
@@ -6169,7 +6266,9 @@ impl StencilApp {
                     self.pen_draft_live = None;
                 }
                 PenEvent::Finished(_) if self.pen_draft.is_some() => {
-                    self.finish_pen_draft(false, allow_tool_switch);
+                    if !self.finish_pen_draft(false, allow_tool_switch) {
+                        ok = false;
+                    }
                 }
                 PenEvent::Resumed(shape_id, knot_ref) => {
                     self.resume_pen_open_path(shape_id, knot_ref);
@@ -6177,6 +6276,7 @@ impl StencilApp {
                 _ => {}
             }
         }
+        ok
     }
 
     pub fn commit_dragged_shape(
@@ -7346,9 +7446,30 @@ impl StencilApp {
             self.save_prefs();
         }
         if let Some((from, field, value)) = bound_edit {
-            let to = panels::edit_bounds(from, pivot, field, value, link_aspect);
-            if let Some(command) = panels::bounds_command(self.selected_shapes.clone(), from, to) {
-                self.run_command(command);
+            let mut active_from = Some(from);
+            if self
+                .pen_resumed
+                .as_ref()
+                .is_some_and(|r| self.selected_shapes.contains(&r.shape_id))
+            {
+                if self.finish_pen_draft(false, false) {
+                    self.reset_pen_tool();
+                    active_from = stencilcraft_ui_egui::selected_world_bounds(
+                        &self.engine.doc,
+                        &self.selected_shapes,
+                    )
+                    .map(|b| [b.x0, b.y0, b.width(), b.height()]);
+                } else {
+                    active_from = None;
+                }
+            }
+            if let Some(current_from) = active_from {
+                let to = panels::edit_bounds(current_from, pivot, field, value, link_aspect);
+                if let Some(command) =
+                    panels::bounds_command(self.selected_shapes.clone(), current_from, to)
+                {
+                    self.run_command(command);
+                }
             }
         }
         self.kerf_preview = preview_kerf;
@@ -8668,7 +8789,9 @@ impl StencilApp {
             if let Some(slot) = subs.get_mut(resumed.subpath_index) {
                 *slot = shown_draft.clone();
             }
-            if let Some(shape) = doc.get_shape_mut(resumed.shape_id) {
+            if let Some(shape) = doc.get_shape_mut(resumed.shape_id)
+                && shape.path == resumed.original_path
+            {
                 shape.path = stencilcraft_ui_egui::edit_subpaths_to_bezpath(&subs);
             }
         }
@@ -9550,16 +9673,19 @@ impl StencilApp {
                 let pen_active =
                     pen_resp.gesture.is_some() || ToolHost::in_gesture(ui.ctx(), pass.id);
                 overlay_claimed = overlay_claimed || pen_active;
-                self.apply_pen_events_with_switch(true);
+                let _ = self.apply_pen_events_with_switch(true);
             } else if self.pen_was_active || self.pen_draft.is_some() || self.pen_undo_requested {
                 self.pen_was_active = false;
                 self.pen_ignore_held_press = false;
                 let _ = ToolHost::new().switch_from(ui.ctx(), pass.id, &mut self.pen_tool);
-                self.apply_pen_events_with_switch(false);
-                if self.pen_draft.is_some() {
-                    self.finish_pen_draft(false, false);
+                let events_ok = self.apply_pen_events_with_switch(false);
+                if !events_ok || (self.pen_draft.is_some() && !self.finish_pen_draft(false, false))
+                {
+                    self.active_tool = ActiveTool::Pen;
+                    self.pen_was_active = true;
+                } else {
+                    self.reset_pen_tool();
                 }
-                self.reset_pen_tool();
             }
 
             // The selection box: corner handles scale in proportion and edge handles stretch (as in
@@ -18142,6 +18268,206 @@ profiles = [
                 .iter()
                 .any(|el| matches!(el, kurbo::PathEl::ClosePath)),
             "clicking the opposite end must close the resumed path with preview active"
+        );
+    }
+
+    #[test]
+    fn pen_resumed_deleted_target_does_not_recreate_shape() {
+        let (ctx, mut app) = pen_harness();
+        let mut initial = stencilcraft_geom::BezPath::new();
+        initial.move_to((100.0, 120.0));
+        initial.line_to((180.0, 120.0));
+        app.run_command(Command::ShapeAddPath {
+            path: initial,
+            style: CutStyle::Cut,
+        });
+        frame(&ctx, &mut app, vec![], StencilApp::canvas_body);
+        let p_end = app
+            .view
+            .world_to_screen(stencilcraft_geom::Point::new(180.0, 120.0));
+        let p_new = app
+            .view
+            .world_to_screen(stencilcraft_geom::Point::new(220.0, 160.0));
+        pen_click(&ctx, &mut app, p_end);
+        pen_click(&ctx, &mut app, p_new);
+        assert!(app.pen_resumed.is_some());
+
+        app.delete_selection();
+        assert_eq!(app.engine.doc.shape_count(), 0);
+        app.commit_pen_draft_from_ui(false);
+        assert_eq!(app.engine.doc.shape_count(), 0);
+        assert!(app.pen_draft.is_none());
+        assert!(app.pen_resumed.is_none());
+    }
+
+    #[test]
+    fn pen_resumed_stale_target_geometry_does_not_overwrite_later_edit() {
+        let (ctx, mut app) = pen_harness();
+        let mut initial = stencilcraft_geom::BezPath::new();
+        initial.move_to((100.0, 120.0));
+        initial.line_to((180.0, 120.0));
+        app.run_command(Command::ShapeAddPath {
+            path: initial,
+            style: CutStyle::Cut,
+        });
+        frame(&ctx, &mut app, vec![], StencilApp::canvas_body);
+        let p_end = app
+            .view
+            .world_to_screen(stencilcraft_geom::Point::new(180.0, 120.0));
+        let p_new = app
+            .view
+            .world_to_screen(stencilcraft_geom::Point::new(220.0, 160.0));
+        pen_click(&ctx, &mut app, p_end);
+        pen_click(&ctx, &mut app, p_new);
+        assert!(app.pen_resumed.is_some());
+
+        app.run_command(Command::ShapeMove {
+            id: 1,
+            dx_mm: 40.0,
+            dy_mm: 20.0,
+        });
+        let moved_path = app
+            .engine
+            .doc
+            .get_shape(1)
+            .expect("moved shape")
+            .path
+            .clone();
+        app.commit_pen_draft_from_ui(false);
+        assert_eq!(app.engine.doc.get_shape(1).expect("shape").path, moved_path);
+        assert!(app.pen_draft.is_none());
+        assert!(app.pen_resumed.is_none());
+    }
+
+    #[test]
+    fn pen_resumed_removing_subpath_remaps_hidden_contours_in_one_undo_step() {
+        use craft_draw::ui::pen::KnotRef;
+
+        let (ctx, mut app) = pen_harness();
+        let mut compound = stencilcraft_geom::BezPath::new();
+        // Subpath 0: open A
+        compound.move_to((20.0, 20.0));
+        compound.line_to((60.0, 20.0));
+        // Subpath 1: closed B (hidden)
+        compound.move_to((80.0, 20.0));
+        compound.line_to((110.0, 20.0));
+        compound.line_to((110.0, 50.0));
+        compound.close_path();
+        // Subpath 2: closed C (visible)
+        compound.move_to((130.0, 20.0));
+        compound.line_to((160.0, 20.0));
+        compound.line_to((160.0, 50.0));
+        compound.close_path();
+        app.run_command(Command::ShapeAddPath {
+            path: compound.clone(),
+            style: CutStyle::Cut,
+        });
+        app.engine
+            .doc
+            .get_shape_mut(1)
+            .expect("compound")
+            .production
+            .hidden_contours = vec![1];
+        frame(&ctx, &mut app, vec![], StencilApp::canvas_body);
+
+        let p_end = app
+            .view
+            .world_to_screen(stencilcraft_geom::Point::new(60.0, 20.0));
+        pen_click(&ctx, &mut app, p_end);
+        assert!(app.pen_resumed.is_some());
+
+        app.delete_pen_draft_knots(&[KnotRef::new(0, 0), KnotRef::new(0, 1)]);
+        let after = app.engine.doc.get_shape(1).expect("updated compound");
+        assert_eq!(after.production.hidden_contours, vec![0]);
+        assert_eq!(
+            after
+                .path
+                .elements()
+                .iter()
+                .filter(|el| matches!(el, kurbo::PathEl::MoveTo(_)))
+                .count(),
+            2
+        );
+
+        assert!(app.engine.undo());
+        let restored = app.engine.doc.get_shape(1).expect("restored compound");
+        assert_eq!(restored.path, compound);
+        assert_eq!(restored.production.hidden_contours, vec![1]);
+    }
+
+    #[test]
+    fn pen_resumed_auto_add_delete_keeps_kept_count_in_sync() {
+        use craft_draw::ui::pen::Knot;
+
+        let make = |pts: &[(f64, f64)]| {
+            let mut sub = EditSubpath::default();
+            sub.knots = pts
+                .iter()
+                .map(|&(x, y)| Knot::corner(stencilcraft_geom::Point::new(x, y)))
+                .collect();
+            sub
+        };
+        // Insert X inside retained prefix [A, B, C] -> [A, X, B, C], kept 3 -> 4.
+        let prev = make(&[(0.0, 0.0), (50.0, 0.0), (100.0, 0.0)]);
+        let inserted = make(&[(0.0, 0.0), (25.0, 0.0), (50.0, 0.0), (100.0, 0.0)]);
+        assert_eq!(adjust_resumed_kept(3, &prev, &inserted), 4);
+
+        // Append new anchor D after retained prefix -> kept stays 3.
+        let appended = make(&[(0.0, 0.0), (50.0, 0.0), (100.0, 0.0), (150.0, 0.0)]);
+        assert_eq!(adjust_resumed_kept(3, &prev, &appended), 3);
+
+        // Delete retained anchor B from [A, B, C, D] -> [A, C, D], kept 3 -> 2.
+        let deleted = make(&[(0.0, 0.0), (100.0, 0.0), (150.0, 0.0)]);
+        assert_eq!(adjust_resumed_kept(3, &appended, &deleted), 2);
+
+        // Undo new anchor D from [A, B, C, D] -> [A, B, C], kept stays 3.
+        assert_eq!(adjust_resumed_kept(3, &appended, &prev), 3);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn pen_resumed_locked_target_retains_draft_and_blocks_show_send() {
+        let (ctx, mut app) = pen_harness();
+        let mut initial = stencilcraft_geom::BezPath::new();
+        initial.move_to((100.0, 120.0));
+        initial.line_to((180.0, 120.0));
+        app.run_command(Command::ShapeAddPath {
+            path: initial,
+            style: CutStyle::Cut,
+        });
+        frame(&ctx, &mut app, vec![], StencilApp::canvas_body);
+        let p_end = app
+            .view
+            .world_to_screen(stencilcraft_geom::Point::new(180.0, 120.0));
+        let p_new = app
+            .view
+            .world_to_screen(stencilcraft_geom::Point::new(220.0, 160.0));
+        pen_click(&ctx, &mut app, p_end);
+        pen_click(&ctx, &mut app, p_new);
+        assert_eq!(app.pen_draft.as_ref().map(|d| d.knots.len()), Some(3));
+        assert!(app.pen_resumed.is_some());
+
+        app.engine.doc.get_shape_mut(1).expect("shape").locked = true;
+        assert!(!app.show_send());
+        assert!(!app.send_mode);
+        assert_eq!(app.pen_draft.as_ref().map(|d| d.knots.len()), Some(3));
+        assert!(app.pen_resumed.is_some());
+        assert!(app.status.contains("locked"), "status={}", app.status);
+
+        app.engine.doc.get_shape_mut(1).expect("shape").locked = false;
+        assert!(app.show_send());
+        assert!(app.send_mode);
+        assert!(app.pen_draft.is_none());
+        assert!(app.pen_resumed.is_none());
+        assert_eq!(
+            app.engine
+                .doc
+                .get_shape(1)
+                .expect("shape")
+                .path
+                .elements()
+                .len(),
+            3
         );
     }
 }
