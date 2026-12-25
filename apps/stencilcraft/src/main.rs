@@ -5410,8 +5410,9 @@ impl StencilApp {
             self.handle_menu_action(TopMenuAction::TogglePrintBorder);
         } else if take_shortcut(ctx, CMD_SHIFT, Key::L) {
             self.handle_menu_action(TopMenuAction::ToggleCutBorder);
-        } else if let Some((dx, dy, shift)) =
-            (!self.editing_points()).then(|| arrow_step(ctx)).flatten()
+        } else if let Some((dx, dy, shift)) = (!self.editing_points() && !self.pen_drawing())
+            .then(|| arrow_step(ctx))
+            .flatten()
         {
             self.apply_arrow_step(dx, dy, shift);
         } else if let Some(side) = {
@@ -18468,6 +18469,52 @@ profiles = [
                 .elements()
                 .len(),
             3
+        );
+    }
+
+    #[test]
+    fn pen_resumed_arrow_key_does_not_nudge_target_shape() {
+        let (ctx, mut app) = pen_harness();
+        let mut initial = stencilcraft_geom::BezPath::new();
+        initial.move_to((100.0, 120.0));
+        initial.line_to((180.0, 120.0));
+        app.run_command(Command::ShapeAddPath {
+            path: initial.clone(),
+            style: CutStyle::Cut,
+        });
+        frame(&ctx, &mut app, vec![], StencilApp::canvas_body);
+        let p_end = app
+            .view
+            .world_to_screen(stencilcraft_geom::Point::new(180.0, 120.0));
+        let p_new = app
+            .view
+            .world_to_screen(stencilcraft_geom::Point::new(220.0, 160.0));
+        pen_click(&ctx, &mut app, p_end);
+        pen_click(&ctx, &mut app, p_new);
+        assert_eq!(app.pen_draft.as_ref().map(|d| d.knots.len()), Some(3));
+        assert!(app.pen_resumed.is_some());
+
+        pen_frame_with_shortcuts(
+            &ctx,
+            &mut app,
+            vec![pen_key_event(egui::Key::ArrowRight, true)],
+        );
+        assert_eq!(
+            app.engine.doc.get_shape(1).expect("shape").path,
+            initial,
+            "arrow key must not nudge the underlying resumed shape"
+        );
+        app.commit_pen_draft_from_ui(false);
+        assert_eq!(
+            app.engine
+                .doc
+                .get_shape(1)
+                .expect("shape")
+                .path
+                .elements()
+                .len(),
+            3,
+            "committing after arrow key must keep the newly added anchor"
         );
     }
 }

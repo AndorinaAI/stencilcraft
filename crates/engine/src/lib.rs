@@ -1517,11 +1517,32 @@ impl Engine {
                 let elements = shape.path.elements();
                 let mut subpaths: Vec<&[kurbo::PathEl]> = Vec::new();
                 let mut start = None;
+                let mut closed_subpath = false;
                 for (i, el) in elements.iter().enumerate() {
-                    if matches!(el, kurbo::PathEl::MoveTo(_))
-                        && let Some(s) = start.replace(i)
-                    {
-                        subpaths.push(&elements[s..i]);
+                    match el {
+                        kurbo::PathEl::MoveTo(_) => {
+                            if let Some(s) = start.replace(i) {
+                                subpaths.push(&elements[s..i]);
+                            }
+                            closed_subpath = false;
+                        }
+                        kurbo::PathEl::ClosePath => {
+                            if start.is_none() || closed_subpath {
+                                return Err(EngineError::Invalid(
+                                    "shape.remove-subpath: every subpath must start with MoveTo"
+                                        .to_string(),
+                                ));
+                            }
+                            closed_subpath = true;
+                        }
+                        _ => {
+                            if start.is_none() || closed_subpath {
+                                return Err(EngineError::Invalid(
+                                    "shape.remove-subpath: every subpath must start with MoveTo"
+                                        .to_string(),
+                                ));
+                            }
+                        }
                     }
                 }
                 if let Some(s) = start {
@@ -8158,5 +8179,37 @@ mod tests {
         let restored = engine.doc.get_shape(id).unwrap();
         assert_eq!(restored.path, compound);
         assert_eq!(restored.production.hidden_contours, vec![1]);
+    }
+
+    #[test]
+    fn shape_remove_subpath_rejects_non_moveto_after_close_path() {
+        let mut engine = Engine::default();
+        let mut malformed = BezPath::new();
+        malformed.move_to((0.0, 0.0));
+        malformed.line_to((10.0, 0.0));
+        malformed.line_to((10.0, 10.0));
+        malformed.close_path();
+        malformed.line_to((20.0, 20.0));
+        malformed.move_to((30.0, 0.0));
+        malformed.line_to((40.0, 0.0));
+        let Effect::ShapeAdded { id } = engine
+            .run(Command::ShapeAddPath {
+                path: malformed.clone(),
+                style: CutStyle::Cut,
+            })
+            .unwrap()
+        else {
+            panic!("expected added shape");
+        };
+
+        for subpath in [0, 1, 2] {
+            assert!(
+                engine
+                    .run(Command::ShapeRemoveSubpath { id, subpath })
+                    .is_err(),
+                "subpath {subpath} must be rejected on ambiguous path"
+            );
+        }
+        assert_eq!(engine.doc.get_shape(id).unwrap().path, malformed);
     }
 }
