@@ -1,7 +1,7 @@
 //! Print Then Cut / Print & Cut sheets: the page a home printer prints, with registration marks
 //! and bleed, as PDF or PNG.
 
-use kurbo::{BezPath, PathEl, Rect};
+use kurbo::{BezPath, PathEl, Point, Rect, Shape as _};
 use serde::{Deserialize, Serialize};
 use stencilcraft_doc::{Document, GroupKind, Shape};
 use stencilcraft_kerf::{JoinStyle, OffsetOptions};
@@ -180,6 +180,104 @@ fn artwork(shape: &Shape) -> Vec<Shape> {
     }
 }
 
+fn segment_intersects_rect(a: Point, b: Point, r: Rect) -> bool {
+    let dx = b.x - a.x;
+    let dy = b.y - a.y;
+    let (mut t0, mut t1) = (0.0_f64, 1.0_f64);
+    for (p, q) in [
+        (-dx, a.x - r.x0),
+        (dx, r.x1 - a.x),
+        (-dy, a.y - r.y0),
+        (dy, r.y1 - a.y),
+    ] {
+        if p == 0.0 {
+            if q <= 0.0 {
+                return false;
+            }
+        } else {
+            let t = q / p;
+            if p < 0.0 {
+                if t > t1 {
+                    return false;
+                }
+                if t > t0 {
+                    t0 = t;
+                }
+            } else {
+                if t < t0 {
+                    return false;
+                }
+                if t < t1 {
+                    t1 = t;
+                }
+            }
+        }
+    }
+    t0 < t1 - 1e-12
+}
+
+/// Return `true` if `path` overlaps the interior of `rect` (beyond `EPS` tangency).
+fn path_intersects_rect(path: &BezPath, rect: Rect) -> bool {
+    const EPS: f64 = 1e-6;
+    if rect.width() <= 2.0 * EPS || rect.height() <= 2.0 * EPS {
+        return false;
+    }
+    let bb = path.bounding_box();
+    if bb.x1 <= rect.x0 + EPS
+        || bb.x0 >= rect.x1 - EPS
+        || bb.y1 <= rect.y0 + EPS
+        || bb.y0 >= rect.y1 - EPS
+    {
+        return false;
+    }
+    let inner = Rect::new(rect.x0 + EPS, rect.y0 + EPS, rect.x1 - EPS, rect.y1 - EPS);
+    let probes = [
+        Point::new(inner.x0, inner.y0),
+        Point::new(inner.x1, inner.y0),
+        Point::new(inner.x1, inner.y1),
+        Point::new(inner.x0, inner.y1),
+        inner.center(),
+    ];
+    if probes.into_iter().any(|pt| path.winding(pt) != 0) {
+        return true;
+    }
+    let mut start: Option<Point> = None;
+    let mut cur: Option<Point> = None;
+    let mut hit = false;
+    kurbo::flatten(path.iter(), 0.05, |el| {
+        if hit {
+            return;
+        }
+        match el {
+            PathEl::MoveTo(p) => {
+                if inner.contains(p) {
+                    hit = true;
+                }
+                start = Some(p);
+                cur = Some(p);
+            }
+            PathEl::LineTo(p) => {
+                if let Some(c) = cur
+                    && (inner.contains(p) || segment_intersects_rect(c, p, inner))
+                {
+                    hit = true;
+                }
+                cur = Some(p);
+            }
+            PathEl::ClosePath => {
+                if let (Some(c), Some(s)) = (cur, start)
+                    && segment_intersects_rect(c, s, inner)
+                {
+                    hit = true;
+                }
+                cur = start;
+            }
+            PathEl::QuadTo(..) | PathEl::CurveTo(..) => {}
+        }
+    });
+    hit
+}
+
 /// One sheet per Print Then Cut mat of the layout.
 pub fn print_sheets(doc: &Document, options: &PrintOptions) -> Result<Vec<PrintSheet>> {
     check_range(options.bleed_mm, 0.0, 10.0, "bleed_mm")?;
@@ -232,12 +330,23 @@ pub fn print_sheets(doc: &Document, options: &PrintOptions) -> Result<Vec<PrintS
                 }
             }
         }
+        let marks = mat_marks(page, profile, style, &mat.placements)?;
+        if options.bleed && options.bleed_mm > 0.0 {
+            for item in items.iter().filter(|i| i.bleed) {
+                for m in &marks {
+                    let mark = Rect::new(m[0], m[1], m[0] + m[2], m[1] + m[3]);
+                    if path_intersects_rect(&item.path, mark) {
+                        return invalid("bleed overlaps a registration mark; lower bleed_mm");
+                    }
+                }
+            }
+        }
         sheets.push(PrintSheet {
             mat: mat.index,
             width_mm: page.width_mm,
             height_mm: page.height_mm,
             style,
-            marks: mat_marks(page, profile, style, &mat.placements)?,
+            marks,
             art_area: [area.x0, area.y0, area.x1, area.y1],
             items,
         });
@@ -620,5 +729,49 @@ mod tests {
         let four_area = art_area(&four_page, silhouette);
         assert!((four_area.x0 - (inset + four_page.mark_thickness_mm + ART_GAP_MM)).abs() < 1e-9);
         assert!((four_area.y0 - (inset + four_page.mark_thickness_mm + ART_GAP_MM)).abs() < 1e-9);
+    }
+
+    #[test]
+    fn bleed_colliding_with_registration_mark_is_rejected() {
+        let doc = ptc_doc();
+        assert!(print_sheets(&doc, &PrintOptions::default()).is_ok());
+
+        let ok_rounded = PrintOptions {
+            bleed: true,
+            bleed_mm: 2.5,
+            ..PrintOptions::default()
+        };
+        assert!(
+            print_sheets(&doc, &ok_rounded).is_ok(),
+            "2.5 mm rounded bleed stays clear of the 5 mm square (< sqrt(8))"
+        );
+
+        let colliding = PrintOptions {
+            bleed: true,
+            bleed_mm: 3.2,
+            ..PrintOptions::default()
+        };
+        assert!(
+            print_sheets(&doc, &colliding).is_err(),
+            "3.2 mm rounded bleed crosses into the 5 mm square (> sqrt(8))"
+        );
+
+        let disabled = PrintOptions {
+            bleed: false,
+            bleed_mm: 5.0,
+            ..PrintOptions::default()
+        };
+        assert!(print_sheets(&doc, &disabled).is_ok());
+
+        let mut four_colliding = PrintOptions {
+            bleed: true,
+            bleed_mm: 3.2,
+            ..PrintOptions::default()
+        };
+        four_colliding.mats.page.marks = Some(MarkStyle::FourCorner);
+        assert!(
+            print_sheets(&doc, &four_colliding).is_err(),
+            "3.2 mm bleed overlaps the top-left L bracket"
+        );
     }
 }
