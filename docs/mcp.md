@@ -490,7 +490,9 @@ imports without those parts; what was skipped is printed to the server's stderr 
 `import-svg` prints the same warnings). Convert text to paths first to keep it.
 
 `.cdr` drawings (versions 1 to 27, and `.cdt` templates) and `.cmx` files come in at their
-physical size, with the pages side by side. Opened as a new document (desktop Open, CLI
+physical size, with the pages side by side. Above 100 pages the importer keeps the artwork
+and warns that only the first 100 frames fit. Fit to page combines the artwork on one page.
+Opened as a new document (desktop Open, CLI
 `import`), the first page is the board, layers split by outline colour (fill colour for a
 shape without an outline) with one operation each, and groups and both colours are kept. One
 exception: with `join` on (the default), an open single-contour path outside a group is

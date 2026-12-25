@@ -61,7 +61,13 @@ pub(crate) fn import(
     .map_err(|error| bad(name, error))?;
     let mut mapper = Mapper::new();
     mapper.pages(&drawing).map_err(|error| bad(name, error))?;
-    let warnings = mapper.warnings(&drawing);
+    let mut warnings = mapper.warnings(&drawing);
+    if !options.fit_to_page && drawing.pages.len() > MAX_PAGES {
+        warnings.push(format!(
+            "only the first {MAX_PAGES} of {} page frames are kept; artwork from later pages is still imported",
+            drawing.pages.len()
+        ));
+    }
     let mut doc = apply_vector_options(mapper.doc, name, options)?;
     if options.fit_to_page {
         // All the art is fitted onto one page, so the other page frames no longer match it.
@@ -496,8 +502,7 @@ mod tests {
     use craft_cdr::model;
     use kurbo::Shape as _;
 
-    #[test]
-    fn a_written_drawing_comes_in_at_physical_size_and_says_what_it_leaves_out() {
+    fn sample_drawing() -> model::Drawing {
         // A 720 × 360 pt page with a 72 pt square up and right of its centre, a hidden one and
         // one that shows nothing.
         let square = |fill, hidden| {
@@ -515,7 +520,7 @@ mod tests {
             model::Object::Shape(Box::new(shape))
         };
         let red = Some(model::Color::Rgb([1.0, 0.0, 0.0]));
-        let drawing = model::Drawing {
+        model::Drawing {
             version: 0,
             page_size: Some((720.0, 360.0)),
             pages: vec![model::Page {
@@ -536,7 +541,33 @@ mod tests {
             guides: Vec::new(),
             warnings: Vec::new(),
             left_out: Default::default(),
+        }
+    }
+
+    #[test]
+    fn excess_pages_keep_their_art_and_report_missing_frames() {
+        let mut drawing = sample_drawing();
+        let limit = super::MAX_PAGES;
+        drawing.pages.resize(limit + 1, drawing.pages[0].clone());
+        let bytes = craft_cdr::write(&drawing, craft_cdr::Limits::default()).unwrap();
+        let (doc, warnings) =
+            crate::import_bytes_with_warnings(&bytes, "pages.cdr", &Default::default()).unwrap();
+        assert_eq!(doc.pages.len() + 1, limit);
+        assert_eq!(doc.shape_count(), limit + 1);
+        assert!(warnings.iter().any(|w| w.contains("page frames")));
+        let fit = crate::ImportOptions {
+            fit_to_page: true,
+            ..Default::default()
         };
+        let (fitted, warnings) =
+            crate::import_bytes_with_warnings(&bytes, "pages.cdr", &fit).unwrap();
+        assert!(fitted.pages.is_empty());
+        assert!(!warnings.iter().any(|w| w.contains("page frames")));
+    }
+
+    #[test]
+    fn a_written_drawing_comes_in_at_physical_size_and_says_what_it_leaves_out() {
+        let drawing = sample_drawing();
         let bytes = craft_cdr::write(&drawing, craft_cdr::Limits::default()).unwrap();
 
         let (doc, warnings) =
