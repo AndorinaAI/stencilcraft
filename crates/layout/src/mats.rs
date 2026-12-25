@@ -53,14 +53,11 @@ impl PageOptions {
     pub(crate) fn validate(&self) -> Result<()> {
         check_range(self.width_mm, 50.0, 1500.0, "page width_mm")?;
         check_range(self.height_mm, 50.0, 1500.0, "page height_mm")?;
-        check_range(self.mark_length_mm, 2.0, 100.0, "mark_length_mm")?;
+        let min_side = self.width_mm.min(self.height_mm);
         check_range(self.mark_thickness_mm, 0.1, 5.0, "mark_thickness_mm")?;
-        check_range(
-            self.mark_inset_mm,
-            self.mark_length_mm / 2.0,
-            self.width_mm.min(self.height_mm) / 3.0,
-            "mark_inset_mm (at least half the mark length, so the corner square fits)",
-        )?;
+        check_range(self.mark_inset_mm, 0.0, min_side / 3.0, "mark_inset_mm")?;
+        let max_len = 100.0_f64.min((min_side - 2.0 * self.mark_inset_mm) / 2.0);
+        check_range(self.mark_length_mm, 2.0, max_len, "mark_length_mm")?;
         Ok(())
     }
 }
