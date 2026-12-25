@@ -1697,7 +1697,7 @@ fn mcp_tools() -> Vec<serde_json::Value> {
         ),
         (
             "import_file",
-            "Import a file into the current document: SVG, DXF, CDR/CDT/CMX, PDF, EPS/PS/AI vector paths (added as cut shapes; what a CDR or CMX import leaves out is listed in warnings), or a PNG/JPEG/BMP/GIF/TIFF/WebP image (placed as an image object to trace). fit_to_page scales vectors to the board (else 1:1); join (default true) joins open paths whose ends meet within join_tolerance mm (default 0.05); dpi sizes images (default 96).",
+            "Import a file into the current document: SVG, DXF, CDR/CDT/CMX, HP-GL (.plt, .hpgl), PDF, EPS/PS/AI vector paths (added as cut shapes; what a CDR, CMX or HP-GL import leaves out is listed in warnings), or a PNG/JPEG/BMP/GIF/TIFF/WebP image (placed as an image object to trace). fit_to_page scales vectors to the board (else 1:1); join (default true) joins open paths whose ends meet within join_tolerance mm (default 0.05); dpi sizes images (default 96).",
             json!({"path": path, "fit_to_page": json!({"type": "boolean"}), "join": json!({"type": "boolean"}), "join_tolerance": number, "dpi": number}),
             json!(["path"]),
         ),
@@ -1852,8 +1852,8 @@ fn machine_capabilities(params: &serde_json::Value) -> Result<serde_json::Value,
 /// Longest transcript a dry run returns inline.
 const DRY_RUN_LINES: usize = 5000;
 
-/// `machine.dry_run`: validate and encode the document for a model. Never
-/// sends: real sends are only `stencilcraft-cli cut --device`.
+/// `machine.dry_run`: validate and encode the document for a model. Like every
+/// `machine.*` method it never sends; `hardware.cut` and `stencilcraft-cli cut --device` do.
 fn machine_dry_run(
     doc: &stencilcraft_doc::Document,
     params: &serde_json::Value,

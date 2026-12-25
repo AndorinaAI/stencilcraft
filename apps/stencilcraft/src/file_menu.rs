@@ -1,4 +1,4 @@
-//! File-menu actions beyond open/save: import of the other vector formats (DXF, CDR/CMX, PDF,
+//! File-menu actions beyond open/save: import of the other vector formats (DXF, CDR/CMX, HP-GL, PDF,
 //! AI/EPS),
 //! export to PDF/PNG/JPEG, Save Selection As and Close Tab.
 
@@ -9,6 +9,7 @@ use crate::StencilApp;
 pub enum ImportKind {
     Dxf,
     Cdr,
+    HpGl,
     Pdf,
     AiEps,
 }
@@ -18,6 +19,7 @@ impl ImportKind {
         match self {
             Self::Dxf => ("DXF", &["dxf"]),
             Self::Cdr => ("CDR / CMX", &["cdr", "cdt", "cmx"]),
+            Self::HpGl => ("PLT / HP-GL", &["plt", "hpgl"]),
             Self::Pdf => ("PDF", &["pdf"]),
             Self::AiEps => ("Illustrator or EPS", &["ai", "eps", "ps"]),
         }

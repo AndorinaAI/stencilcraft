@@ -1,4 +1,4 @@
-//! File import into a StencilCraft document: SVG/SVGZ, DXF, `.cdr`/`.cmx`, PDF, EPS/PS,
+//! File import into a StencilCraft document: SVG/SVGZ, DXF, HP-GL, `.cdr`/`.cmx`, PDF, EPS/PS,
 //! Illustrator `.ai`, and raster images placed as an image object to trace. Detection, reader
 //! selection, codecs, and vector parsing come from craft-libs; this crate maps their neutral
 //! results into Stencil data.
@@ -12,6 +12,7 @@
 
 mod cdr;
 mod handlers;
+mod plt;
 mod render;
 
 use std::collections::HashMap;
@@ -106,7 +107,7 @@ pub fn import_file(path: &str, options: &ImportOptions) -> Result<Document, Impo
     import_bytes(&read_bounded(path)?, path, options)
 }
 
-/// [`import_file`], also returning what was left out of a `.cdr` or `.cmx` drawing, to show
+/// [`import_file`], also returning what was left out of a CDR, CMX or HP-GL drawing, to show
 /// the user.
 pub fn import_file_with_warnings(
     path: &str,
@@ -147,6 +148,9 @@ pub fn import_bytes_with_warnings(
     }
     if let Some(kind) = cdr::detect(name, bytes) {
         return cdr::import(kind, bytes, name, options);
+    }
+    if let Some(plot) = plt::import(bytes, name, options) {
+        return plot;
     }
     let format = craft_file_import::format_for(name, bytes)
         .ok_or_else(|| bad(name, "unrecognised or unsupported import format"))?;

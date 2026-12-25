@@ -106,6 +106,15 @@ Completed items should be marked here only when behavior is usable end-to-end.
   File › Import › CDR / CMX…, `import` and `import.file` bring curves, shapes, groups and
   colours in at physical size and report what they leave out. Text and bitmaps are not
   imported. Hosted validation pending.
+- 2026-12-25 — Send to a plotter over the network (#351): the Send tab has a Network plotter
+  section for GP-GL, HP-GL and DMPL models, and `hardware.cut` and `cut --device` take
+  `tcp://HOST:PORT`. Measured by a unit test against a local listener; not tried on a
+  plotter.
+- 2026-12-25 — HP-GL and HP-GL/2 plot files (`.plt`, `.hpgl`) open and import at their real
+  size (#190) through the shared `craft-plotter` reader, in the desktop, `stencilcraft-cli
+  import` and `import.file`. A filled and edged area is cut once, and what the reader leaves
+  out is reported. Not confirmed with the requester's own plot files. Unit test added;
+  hosted validation pending.
 - 2026-12-22 — Tiled export no longer leaves geometry out silently (#334): tiling covers
   the page, so shapes that extend past it are on no sheet, and the desktop status line,
   `run --tile-sheet`, `tile-preview`, `tile.run` and `tile.preview` now warn with the number

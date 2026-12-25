@@ -119,6 +119,7 @@ mod pickers;
 mod pixscan;
 mod print_marks;
 mod send_modes;
+mod send_network;
 mod sizing_templates;
 mod text_tool;
 mod tool_rail;
@@ -1190,7 +1191,7 @@ pub enum TopMenuAction {
     ToggleKerfPreview,
     /// Window › G-code Preview: open or close the live preview panel and its overlay.
     ToggleGcodePreview,
-    /// File › Import › DXF/PDF/AI-EPS.
+    /// File › Import › DXF/CDR/CMX/PLT/PDF/AI-EPS.
     ImportVector(file_menu::ImportKind),
     /// File › Export › PDF/PNG/JPEG.
     Export(file_menu::ExportKind),
@@ -1659,6 +1660,14 @@ fn main() -> Result<(), String> {
     };
     if nightly {
         options.persistence_path = profile::config_dir().map(|dir| dir.join("eframe.ron"));
+    }
+    // Windows: DirectX 12 alone when a graphics card supports it, so no Vulkan driver is loaded
+    // (some Intel ones crash on load, #364). Without such a card craft-gpu keeps OpenGL in play,
+    // and `WGPU_BACKEND` still wins.
+    if cfg!(windows)
+        && let eframe::egui_wgpu::WgpuSetup::CreateNew(setup) = &mut options.wgpu_options.wgpu_setup
+    {
+        craft_gpu::configure(setup);
     }
     let exit_session = session;
     let app_id = if nightly {
@@ -2243,6 +2252,8 @@ pub struct SendTab {
     pub manual_classic: bool,
     pub bluetooth_address: String,
     pub bluetooth_channel: u8,
+    /// The `HOST:PORT` typed for a network plotter.
+    pub network_address: String,
     pub hardware_result: HardwareResult,
     pub busy: bool,
     /// Stop waiting for completion and skip subsequent rows. This does not stop motion.
@@ -2293,6 +2304,7 @@ impl Default for SendTab {
             manual_classic: false,
             bluetooth_address: String::new(),
             bluetooth_channel: 1,
+            network_address: String::new(),
             hardware_result: Default::default(),
             busy: false,
             cancel: Default::default(),
@@ -2382,15 +2394,16 @@ struct OpenedDocument {
     doc: stencilcraft_doc::Document,
     writable: bool,
     source_kind: Option<&'static str>,
-    /// What the import left out, as the tail of the status line.
-    left_out: String,
+    /// What the reader left out or changed, for the status line.
+    warnings: Vec<String>,
 }
 
-fn left_out_status(warnings: &[String]) -> String {
+/// `status` followed by what an import left out or changed.
+fn with_warnings(status: String, warnings: &[String]) -> String {
     if warnings.is_empty() {
-        String::new()
+        status
     } else {
-        format!("; {}", warnings.join("; "))
+        format!("{status}. Note: {}", warnings.join("; "))
     }
 }
 
@@ -2416,7 +2429,7 @@ fn load_document_from_path(
                 doc: imported.doc,
                 writable: false,
                 source_kind: Some("Silhouette Studio"),
-                left_out: String::new(),
+                warnings: Vec::new(),
             });
         }
         Ok(None) => {}
@@ -2431,7 +2444,7 @@ fn load_document_from_path(
                 doc,
                 writable: true,
                 source_kind: None,
-                left_out: String::new(),
+                warnings: Vec::new(),
             })
             .map_err(|e| e.to_string());
     }
@@ -2450,7 +2463,7 @@ fn load_document_from_path(
                 doc,
                 writable: false,
                 source_kind: Some(label),
-                left_out: left_out_status(&warnings),
+                warnings,
             })
         }
         Err(import_error) => {
@@ -2469,7 +2482,7 @@ fn load_document_from_path(
                     doc,
                     writable: true,
                     source_kind: None,
-                    left_out: String::new(),
+                    warnings: Vec::new(),
                 })
                 .map_err(|_| import_error.to_string())
         }
@@ -2506,7 +2519,7 @@ impl StencilApp {
                         }
                         None => format!("opened {path}"),
                     };
-                    status.push_str(&opened.left_out);
+                    status = with_warnings(std::mem::take(&mut status), &opened.warnings);
                     opened.writable.then(|| path.to_string())
                 }
                 Err(e) => {
@@ -3050,6 +3063,7 @@ impl StencilApp {
             self.mat_before_unload = None;
             self.send.device.clear();
             self.send.bluetooth_address.clear();
+            self.send.network_address.clear();
             self.send.manual_classic = false;
             self.send.firmware = None;
             self.send.summary = None;
@@ -3319,7 +3333,7 @@ impl StencilApp {
                     }
                     None => format!("opened {path}"),
                 };
-                self.status.push_str(&opened.left_out);
+                self.status = with_warnings(std::mem::take(&mut self.status), &opened.warnings);
             }
             Err(error) => self.status = format!("open: {error}"),
         }
@@ -5051,7 +5065,7 @@ impl StencilApp {
         match result {
             Ok((document, warnings)) => {
                 self.add_imported_shapes(document, &name);
-                self.status.push_str(&left_out_status(&warnings));
+                self.status = with_warnings(std::mem::take(&mut self.status), &warnings);
             }
             Err(error) => self.status = error,
         }
@@ -5435,6 +5449,8 @@ impl StencilApp {
                             "cdr",
                             "cdt",
                             "cmx",
+                            "plt",
+                            "hpgl",
                             "pdf",
                             "ai",
                             "eps",
@@ -5454,6 +5470,7 @@ impl StencilApp {
                     ("SVG", &["svg", "svgz"]),
                     ("DXF / PDF / AI / EPS", &["dxf", "pdf", "ai", "eps", "ps"]),
                     ("CDR / CMX", &["cdr", "cdt", "cmx"]),
+                    ("PLT / HP-GL", &["plt", "hpgl"]),
                 ]) {
                     self.open_document(&path.to_string_lossy());
                 }
@@ -7127,6 +7144,9 @@ impl StencilApp {
         let profile = machine_catalog::caps(model);
         if !profile.is_some_and(machine_catalog::direct) {
             self.offline_make_ui(ui, profile);
+            if let Some(profile) = profile.filter(|c| send_network::network_capable(c)) {
+                self.network_send_ui(ui, profile);
+            }
             return;
         }
         #[cfg(all(

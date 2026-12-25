@@ -1514,6 +1514,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-gpu"
+version = "0.1.0"
+source = "git+https://github.com/storytold/craft-libs?rev=875531c29b68d98190d976ccb577536f03c908c8#875531c29b68d98190d976ccb577536f03c908c8"
+dependencies = [
+ "craft-atomic",
+ "eframe",
+ "egui-wgpu",
+ "log",
+ "pollster",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "windows-registry",
+]
+
+[[package]]
 name = "craft-host"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=875531c29b68d98190d976ccb577536f03c908c8#875531c29b68d98190d976ccb577536f03c908c8"
@@ -6844,6 +6860,7 @@ dependencies = [
  "craft-file-import",
  "craft-font-manager",
  "craft-geom",
+ "craft-gpu",
  "craft-host",
  "craft-i18n",
  "craft-jsonrpc",
@@ -7009,6 +7026,7 @@ dependencies = [
  "craft-cdr",
  "craft-dxf",
  "craft-file-import",
+ "craft-plotter",
  "craft-raster-codecs",
  "kurbo",
  "stencilcraft-doc",

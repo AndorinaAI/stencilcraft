@@ -470,15 +470,17 @@ closed contours so overlaps are cut once) and `layers` (cut by layer: per layer 
 `#rrggbb` line colour, `skip`, `holder` (alias `tool`) 1 or 2, `passes`, `force`,
 `speed`; an unknown layer or field, or a value outside the machine's limits, is an
 error). See
-[`machine.md`](machine.md) › Job options. There is deliberately **no** MCP method that sends
-to hardware; a real send is only `stencilcraft-cli cut --device …`, run by a person.
+[`machine.md`](machine.md) › Job options. None of the `machine_*` tools sends to hardware.
+The `hardware.cut` engine command does with `send: true` (see
+[Explicit hardware engine commands](#explicit-hardware-engine-commands)).
 
 ## Import and trace
 
-`import_file` adds a file to the **current** document (undoable): SVG/SVGZ, DXF, PDF, EPS/PS
-and Illustrator `.ai` vector paths become cut shapes (as is, 1:1, unless `fit_to_page`
-scales them to the board), with open paths whose ends meet within `join_tolerance` mm
-(default 0.05) joined into polylines unless `join: false`. Raster files (PNG, JPEG, BMP,
+`import_file` adds a file to the **current** document (undoable): SVG/SVGZ, DXF, HP-GL and
+HP-GL/2 plot files (`.plt`, `.hpgl`), PDF, EPS/PS and Illustrator `.ai` vector paths become
+cut shapes (as is, 1:1, unless `fit_to_page` scales them to the board), with open paths
+whose ends meet within `join_tolerance` mm (default 0.05) joined into polylines unless
+`join: false`. Raster files (PNG, JPEG, BMP,
 GIF first frame, TIFF, WebP) are placed as an image object sized at `dpi` (default 96) to
 trace; HEIC/HEIF is refused with a message. Files over 64 MiB, images over 10,000 px a
 side or 16 million pixels, and more than 200,000 paths are errors, never crashes. Only
@@ -501,6 +503,14 @@ applied. Shapes with neither fill nor outline are left out too. They are kept if
 may not have been read: in files of versions 4 to 6 and from 16, where styles may not be
 read, and when some fills or records could not be read. `import_file` lists what was left out in
 `warnings`; the desktop shows it in the status line and the CLI prints it to stderr.
+
+A `.plt` or `.hpgl` file is read as HP-GL or HP-GL/2 (40 plotter units per mm). `import_file`
+keeps each pen's colour as the line colour of its cut shapes. The CLI `import` without
+`--into` writes one layer and cut operation per pen and colour; with `--into` the pen colours
+are not kept. Filled areas come in as outlines and dashed lines as solid ones. What was left
+out or changed (labels, for example) is returned in `warnings`
+and printed to stderr by the CLI. A `.plt` file that holds another supported format, such as PostScript
+or PDF, is read as that format; other content that is not HP-GL is an error.
 
 `image_trace` turns a placed image into closed paths. `options` (all optional):
 
@@ -536,10 +546,19 @@ On the desktop control socket, send each hardware command as a standalone reques
 The editor must accept a job before the frame timeout. A request that times out before acceptance cannot start later. An accepted job uses the document as it appeared at acceptance and runs on the connection thread. Wait for its final reply, which can take longer than the frame timeout. The editor checks for cancellation before dispatch and again before submitting the job to the driver. Once submitted, cancellation can stop the wait but cannot guarantee that the cutter will stop moving. If the client disconnects, check the cutter before retrying. Linux paired-device inventory needs no editor frame.
 
 `hardware.devices` enumerates connected cutter-vendor USB descriptors.
-`hardware.cut` takes `model` (catalog id), `location` (from discovery), `mat`,
+`hardware.cut` takes `model` (catalog id), `location` (from discovery, or `tcp://HOST:PORT` for a network plotter), `mat`,
 `force`, `speed`, optional AutoBlade `depth` (0–10), `tool`, `draw`, `holder`, `passes`, `mirror`, optional `bluetooth` ({`address`, `channel`, `ble`}, BLE on Linux and macOS, or experimental Classic RFCOMM on Linux), and `send` (defaults false). Matless jobs are bounded by the document board size. False validates visible document
 paths; **true physically submits the cut**. These commands do not change document
 history. USB requires the engine `usb` feature (enabled by the desktop).
+
+A network `location` needs no discovery and no build feature: `send: true` connects to that
+host and port and writes the job, giving up after five seconds without an answer. It is for
+GP-GL, HP-GL and DMPL models; others are refused. If the link fails while sending, part of
+the job may already be in the plotter: check it before sending again.
+
+`force` and `speed` are required but, on a model that takes them from its panel, they are
+not sent instead of being refused: the reply, for a dry run too, lists them as
+`"not_sent": ["force", "speed"]`.
 
 With a Bluetooth-enabled Linux desktop running `--control`, use the MCP bridge to that desktop. The standalone CLI lacks the Bluetooth backend. On the desktop, `hardware.bluetooth_classic_devices` lists recognized paired cutters with a serial port service. Each entry in `bluetooth_devices` contains `location`, `model` and `name`. Use the location as the Classic address. Discovery does not open a port or determine the RFCOMM channel.
 

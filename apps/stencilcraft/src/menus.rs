@@ -387,6 +387,11 @@ fn file(app: &StencilApp) -> Vec<MenuEntry<A>> {
                     A::ImportVector(crate::file_menu::ImportKind::Cdr),
                 )
                 .into(),
+                item(
+                    "PLT / HP-GL…",
+                    A::ImportVector(crate::file_menu::ImportKind::HpGl),
+                )
+                .into(),
                 item("PDF…", A::ImportVector(crate::file_menu::ImportKind::Pdf)).into(),
                 item(
                     "AI / EPS…",
