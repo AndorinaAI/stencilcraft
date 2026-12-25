@@ -102,6 +102,11 @@ Completed items should be marked here only when behavior is usable end-to-end.
 
 ## Progress log
 
+- 2026-12-25 — A shape stays in the operations it was put in when another one is drawn, moved or
+  deleted (#375). Before, every edit in the drawing engine added all shapes to a plain cut or
+  engrave operation as well, so score lines were cut through. Pieces from Knife, Eraser, Release
+  Compound, Detach Lines and text ungroup, and pasted copies, take the operations of their
+  original; a paste never adds to a locked operation. Measured by unit tests and a CLI run.
 - 2026-12-25 — Pathfinder keeps holes (#376): a shape subtracted from inside another gives one ring,
   not two solid shapes, for Minus Front, Exclude, Divide, Trim and `shape.boolean`. Measured by a
   unit test of Minus Front, Exclude and `shape.boolean`, and a CLI run of each mode.

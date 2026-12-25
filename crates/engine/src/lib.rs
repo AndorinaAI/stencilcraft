@@ -3136,6 +3136,7 @@ impl Engine {
         if let Some(layer) = self.doc.layers.get_mut(layer) {
             layer.members.splice(si + 1..si + 1, extra_members);
         }
+        document::share_operations(&mut self.doc, id, ids.get(1..).unwrap_or_default());
         self.doc.next_shape_id = next_id;
         Ok(ids)
     }
@@ -4199,23 +4200,28 @@ impl Engine {
             let production = source_shape
                 .map(|shape| shape.production.clone())
                 .unwrap_or_default();
-            let style = source_shape
-                .map(|shape| document::style_of_shape(&self.doc, shape.id))
-                .unwrap_or(inferred_style);
-            let operation = document::op_of_style(style);
-            let shape_id =
-                if let Some(id) = existing_shape_id.filter(|id| old_shapes.contains_key(id)) {
-                    id
-                } else {
-                    let id = updated.next_shape_id;
-                    updated.next_shape_id = updated
-                        .next_shape_id
-                        .checked_add(1)
-                        .ok_or_else(|| EngineError::Internal("shape ids exhausted".to_string()))?;
-                    id
-                };
-            // Geometry lands on the VectorCraft layer it was drawn on; production
-            // membership is rebuilt from the style below.
+            let known_id = existing_shape_id.filter(|id| old_shapes.contains_key(id));
+            // A shape the document knows stays in the operations the user put it in, whatever
+            // their kind and number. Only a new one needs an operation.
+            let operation = if known_id.is_some() {
+                None
+            } else {
+                let style = source_shape
+                    .map(|shape| document::style_of_shape(&self.doc, shape.id))
+                    .unwrap_or(inferred_style);
+                document::op_of_style(style)
+            };
+            let shape_id = if let Some(id) = known_id {
+                id
+            } else {
+                let id = updated.next_shape_id;
+                updated.next_shape_id = updated
+                    .next_shape_id
+                    .checked_add(1)
+                    .ok_or_else(|| EngineError::Internal("shape ids exhausted".to_string()))?;
+                id
+            };
+            // Geometry lands on the VectorCraft layer it was drawn on.
             let target_layer = layer_index.min(updated.layers.len().saturating_sub(1));
             new_shapes.push((
                 target_layer,
