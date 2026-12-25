@@ -52,22 +52,27 @@ The panel offers Type 2 only for a cutter that reads it.
 
 **Fit Marks to Design** (`page.compact` in the sheet options) moves the right and
 bottom marks in to the artwork, so the rest of the sheet stays free. Put the
-design at the top left of the safe area to save the most. The square and the
-other top and left marks stay where the cutter starts its search, the marks keep
-their length and thickness, and the box never gets narrower or shorter than three
-mark lengths, so the brackets of one edge do not run into each other. Silhouette allows marks
+design at the top left of the safe area to save the most. Only the square (Type 1)
+or the top-left bracket (Type 2) stays where it was. The marks keep their length
+and thickness, and the box never gets narrower or shorter than three mark
+lengths, so the brackets of one edge do not run into each other. Silhouette allows marks
 [at any inset as long as they do not cross](https://www.silhouetteamerica.com/software/release-notes/id/3)
 (Studio 4.4.895). The panel offers it only for a cutter StencilCraft can have
 read marks, or with no cutter chosen. Cricut marks have a fixed layout, so Cricut
 machines refuse it in the sheet options, where the bleed must also be 2 mm or
 less.
 
-The desktop **Send** tab does not make the cutter read marks. Cut a sheet from
-the panel with `stencilcraft-cli cut --regmarks W,L,X,Y` (see
-[`machine.md`](machine.md)); the panel shows the four numbers for the current
-marks. `cut` tells the cutter the default 20 mm by 0.5 mm marks, which are
+The desktop **Send** tab does not make the cutter read marks. For Type 2 the panel
+shows the `stencilcraft-cli cut --regmarks W,L,X,Y --regmark-quad` command with
+the numbers for the current marks (see [`machine.md`](machine.md)). `cut` tells
+the cutter 20 mm by 0.5 mm marks, which are
 [Silhouette's defaults](https://silhouetteamerica.freshdesk.com/support/solutions/articles/35000273900-troubleshooting-silhouette-go),
-so keep length and thickness there. None of this has been verified on hardware.
+so keep length and thickness there. For Type 1 the panel shows no command: the
+app draws the square outside the mark box, while
+[inkscape-silhouette](https://github.com/fablabnbg/inkscape-silhouette/blob/main/render_silhouette_regmarks.py)
+draws it inside, with its outer corner on the first position, so which position to
+give the cutter for these marks is not confirmed. None of this has been verified
+on hardware.
 
 Intermediate or segment marks for long jobs are not offered: StencilCraft has no
 published command that makes a supported cutter read them.

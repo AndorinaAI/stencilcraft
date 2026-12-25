@@ -83,6 +83,7 @@ pub fn with_bleed(doc: &Document, bleed_mm: f64) -> Document {
         ..stencilcraft_kerf::OffsetOptions::default()
     };
     let mut next_id = out.next_shape_id;
+    let mut bands = std::collections::HashMap::new();
     for index in 0..out.layers.len() {
         let members = out.layers[index].members.clone();
         let mut kept = Vec::with_capacity(members.len() * 2);
@@ -100,6 +101,7 @@ pub fn with_bleed(doc: &Document, bleed_mm: f64) -> Document {
                 band.production.line_color = Some(fill);
                 band.text = None;
                 kept.push(band.id);
+                bands.insert(shape.id, band.id);
                 out.shapes.push(band);
             }
             kept.push(shape.id);
@@ -107,6 +109,13 @@ pub fn with_bleed(doc: &Document, bleed_mm: f64) -> Document {
         out.layers[index].members = kept;
     }
     out.next_shape_id = next_id;
+    // The print sheet draws the operations' members, so each band goes before its shape there.
+    for operation in &mut out.operations {
+        operation.members = std::mem::take(&mut operation.members)
+            .into_iter()
+            .flat_map(|id| bands.get(&id).copied().into_iter().chain([id]))
+            .collect();
+    }
     out
 }
 
@@ -146,8 +155,8 @@ impl StencilApp {
         marks
     }
 
-    /// What compact marks are fitted to: the shapes that print (with their bleed) and the
-    /// placed images. `None` when the marks are not compact or nothing prints.
+    /// What compact marks are fitted to: the shapes that print (with their bleed and printed
+    /// line) and the placed images. `None` when the marks are not compact or nothing prints.
     pub fn compact_art(&self) -> Option<stencilcraft_geom::Rect> {
         let marks = self.shown_marks();
         if !marks.compact {
@@ -159,15 +168,30 @@ impl StencilApp {
             0.0
         };
         let doc = &self.engine.doc;
-        let guides: std::collections::HashSet<u64> = doc
+        // A shape that is also in an output operation still prints and cuts.
+        let mut guides: std::collections::HashSet<u64> = doc
             .operations
             .iter()
             .filter(|o| o.kind.is_guide())
             .flat_map(|o| o.members.iter().copied())
             .collect();
+        for operation in doc.operations.iter().filter(|o| !o.kind.is_guide()) {
+            for id in &operation.members {
+                guides.remove(id);
+            }
+        }
         doc.shapes()
             .filter(|s| !s.hidden && !guides.contains(&s.id))
-            .map(|s| s.path.bounding_box().inflate(bleed, bleed))
+            .map(|s| {
+                let line = if s.production.line_color.is_some() || marks.print_cut_lines {
+                    s.production.stroke_width_mm.unwrap_or(0.0).max(0.0) / 2.0
+                } else {
+                    0.0
+                };
+                s.cut_path()
+                    .bounding_box()
+                    .inflate(bleed + line, bleed + line)
+            })
             .chain(doc.images.iter().map(stencilcraft_doc::RasterImage::bounds))
             .reduce(|a, b| a.union(b))
     }
@@ -227,22 +251,28 @@ impl StencilApp {
         let readable = self.reads_marks();
         let shown_compact = marks.compact && readable;
         let mut compact = shown_compact;
-        let how_to_cut = if readable {
-            let flag = if shown_four {
-                "--regmark-quad"
-            } else {
-                "--regmark-search"
-            };
-            crate::i18n::fill(
-                "Print the page at 100 % (no fit to page) and load it with the marks at the top \
-                 left. Send does not read the marks yet: cut with stencilcraft-cli cut \
-                 --regmarks {marks} {flag}",
-                &[("marks", &self.regmarks_value()), ("flag", flag)],
-            )
-        } else {
+        let how_to_cut = if !readable {
             crate::i18n::t(
                 "Print the page at 100 % (no fit to page). StencilCraft cannot have this cutter \
                  read the marks, so line the print up by hand.",
+            )
+        } else if shown_four {
+            let model = if self.send.model == machine_catalog::DESIGN_ONLY {
+                "<model>"
+            } else {
+                self.send.model
+            };
+            crate::i18n::fill(
+                "Print the page at 100 % (no fit to page) and load it with the marks at the top \
+                 left. Send does not read the marks yet: cut with stencilcraft-cli cut --in <file> \
+                 --model {model} --regmarks {marks} --regmark-quad. Keep Length and Thickness at \
+                 their defaults, which cut assumes. Not tried on a cutter.",
+                &[("model", model), ("marks", &self.regmarks_value())],
+            )
+        } else {
+            crate::i18n::t(
+                "Print the page at 100 % (no fit to page) and load it with the marks at the top \
+                 left. Send does not read the marks yet.",
             )
         };
         let (mut print, mut defaults) = (false, false);
@@ -389,8 +419,14 @@ mod tests {
             .expect("band");
         let b = band.path.bounding_box();
         assert!((b.width() - 12.0).abs() < 1e-6, "grown by the bleed: {b:?}");
+        let plain = app.print_sheet_svg().expect("sheet");
         app.prefs.marks.bleed = true;
         let svg = app.print_sheet_svg().expect("sheet");
+        assert_eq!(
+            svg.matches("<path").count(),
+            plain.matches("<path").count() + 1,
+            "the bleed band prints"
+        );
         assert!(svg.contains("registration-marks"));
         assert_eq!(
             svg.matches("<rect").count(),
