@@ -15336,7 +15336,9 @@ profiles = [
         }
 
         check_selector(false, "Cutting mat");
-        check_selector(true, "Loaded mat");
+        if machine_catalog::caps("cameo-4").is_some_and(machine_catalog::direct) {
+            check_selector(true, "Loaded mat");
+        }
     }
 }
 
