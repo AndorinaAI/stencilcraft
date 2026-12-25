@@ -36,13 +36,25 @@ pub(crate) fn import(bytes: &[u8], name: &str, options: &ImportOptions) -> Optio
     })
 }
 
-/// Drops each filled area whose outline the same pen also draws (`RA` then `EA`, `FP` then
-/// `EP`), so it is not cut twice.
+fn pen_color(shape: &Shape) -> Option<[u8; 3]> {
+    shape
+        .stroke
+        .as_ref()
+        .map(|stroke| stroke.color)
+        .or_else(|| shape.fill.map(|(rgb, _)| rgb))
+}
+
+/// A fill followed by its edge is one cut only when the pen and colour match.
+/// HP-GL's PC command can reassign a pen between the two commands.
 fn drop_edged_fills(shapes: &mut Vec<Shape>) {
     // Equal outlines have equal bounds, so only those are compared.
     let key = |shape: &Shape| {
         let b = shape.path.bounding_box();
-        (shape.pen, [b.x0, b.y0, b.x1, b.y1].map(f64::to_bits))
+        (
+            shape.pen,
+            pen_color(shape),
+            [b.x0, b.y0, b.x1, b.y1].map(f64::to_bits),
+        )
     };
     let mut edges = HashMap::<_, Vec<usize>>::new();
     for (index, shape) in shapes.iter().enumerate() {
@@ -112,12 +124,8 @@ fn document(mut drawing: hpgl::Drawing, name: &str, options: &ImportOptions) -> 
     };
     let mut pens = HashMap::<(i64, Option<String>), (usize, u64)>::new();
     for source in drawing.shapes {
-        let color = source
-            .stroke
-            .as_ref()
-            .map(|stroke| stroke.color)
-            .or(source.fill.map(|(rgb, _)| rgb))
-            .map(|[red, green, blue]| format!("#{red:02x}{green:02x}{blue:02x}"));
+        let color =
+            pen_color(&source).map(|[red, green, blue]| format!("#{red:02x}{green:02x}{blue:02x}"));
         let key = (source.pen, color.clone());
         let (layer, operation) = if let Some(entry) = pens.get(&key) {
             *entry
@@ -178,5 +186,19 @@ mod tests {
         let polygon = b"IN;SP1;PU0,0;PM0;PD400,0,400,400;PM2;FP;EP;";
         let doc = crate::import_bytes(polygon, "polygon.plt", &Default::default()).unwrap();
         assert_eq!(doc.shape_count(), 1);
+    }
+
+    #[test]
+    fn a_redefined_pen_keeps_both_colours_of_the_same_outline() {
+        let plot = b"IN;SP1;PC1,255,0,0;PU0,0;RA400,400;PC1,0,0,255;EA400,400;";
+        let doc = crate::import_bytes(plot, "colours.plt", &Default::default()).unwrap();
+        let mut colours: Vec<_> = doc
+            .operations
+            .iter()
+            .filter(|op| !op.members.is_empty())
+            .filter_map(|op| op.color.as_deref())
+            .collect();
+        colours.sort_unstable();
+        assert_eq!(colours, ["#0000ff", "#ff0000"]);
     }
 }
