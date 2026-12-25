@@ -320,7 +320,7 @@ produces a response with `id: null`. No request may abort the session on a bad p
 | `machine.dry_run` | `{model, media?, force?, speed?, tool?, holder?, depth?, passes?, overcut?, mat?, media_size?: [w, l], pen?, track_enhancing?, bbox?, regmarks?: {width, length, x, y, search?, quad?}, order?: "none"\|"speed"\|"roller", interior_first?, closed_overcut?, mirror?, weld?, layers?: [{layer, skip?, holder?, passes?, force?, speed?}], path?}` | `{model, protocol, commands, bytes, bbox_mm, registration_wait, order, interior_first, closed_overcut_mm, mirror, weld, operations: [{layer, holder, passes, force, speed, paths}], truncated, transcript: [..], path}` |
 | `export.pdf` | `{path}` | `{path}` |
 | `export.image` | `{path, dpi?}` (`.png`, `.jpg`/`.jpeg`; dpi default 300, up to 4800) | `{path, dpi}` |
-| `import.file` | `{path, fit_to_page?, join?, join_tolerance?, dpi?}` | `{shapes: [id], images: [id]}` |
+| `import.file` | `{path, fit_to_page?, join?, join_tolerance?, dpi?}` | `{shapes: [id], images: [id], warnings: [text]}` |
 | `image.trace` | `{id, options?, style?}` | `{ShapesAdded: {ids}}` |
 | `image.remove-background` | `{id, tolerance}` | `{ImageChanged: {id}}` |
 | `objects.remove` | `{shape_ids?, image_ids?}` | `{ObjectsRemoved: {shape_ids, image_ids}}`; one undo step for the whole set |
@@ -488,13 +488,15 @@ imports without those parts; what was skipped is printed to the server's stderr 
 `import-svg` prints the same warnings). Convert text to paths first to keep it.
 
 `.cdr` drawings (versions 1 to 27, and `.cdt` templates) and `.cmx` files come in at their
-physical size. Pages sit side by side, the first one as the board (`import_file` into an
-open document adds their shapes, not the page frames). Layers split by outline colour (fill
-colour for a shape without an outline), one operation each, and groups and fill colours are
-kept. Outline widths, text, bitmaps, blend, contour and brush groups, hidden objects,
-objects beside the pages and guidelines are not imported, and clipping is not applied. What
-was left out is returned in `warnings`; the desktop shows it in the status line and the CLI
-prints it to stderr.
+physical size, with the pages side by side. Opened as a new document (desktop Open, CLI
+`import`), the first page is the board, layers split by outline colour (fill colour for a
+shape without an outline) with one operation each, and groups and both colours are kept.
+Importing into an open document (`import_file`, desktop Import) adds the shapes with their
+groups and colours, without those layers, operations or page frames; CLI `import --into`
+adds the paths only. Outline widths, text, bitmaps, blend, contour and brush groups, hidden
+objects, objects beside the pages and guidelines are not imported, and clipping is not
+applied. `import_file` lists what was left out in `warnings`; the desktop shows it in the
+status line and the CLI prints it to stderr.
 
 `image_trace` turns a placed image into closed paths. `options` (all optional):
 
