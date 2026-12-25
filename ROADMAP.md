@@ -102,6 +102,10 @@ Completed items should be marked here only when behavior is usable end-to-end.
 
 ## Progress log
 
+- 2026-12-25 — Pieces keep the right way up on the mat (#365): the mat layout turned every
+  piece over, so Print Then Cut text printed upside down and `production.job` described it
+  that way. Pieces now only move and turn, plus Mirror. Measured by unit tests of the three
+  layouts, the print sheets and the job, and a CLI print of the issue's case.
 - 2026-12-25 — The app's UI tests run as Linux on every machine (#371), so `cargo xtask ci`
   can pass on macOS. Measured by the app test suite on macOS.
 - 2026-12-25 — `.cdr` and `.cdt` drawings and `.cmx` files open and import (#349): File › Open,
