@@ -8,9 +8,11 @@
 //! 3. boundary following along pixel edges with the foreground on the right, turning
 //!    right first at diagonal touches (foreground is 4-connected, the same rule the
 //!    despeckle labelling uses), so every contour closes;
-//! 4. collinear and Douglas–Peucker simplification at `smoothing` pixels;
+//! 4. corner-preserving lattice smoothing (when `smoothing > 0`) followed by collinear
+//!    and Douglas–Peucker simplification at `smoothing` pixels;
 //! 5. [`contour_path`] keeps vertices that turn at least `corner_threshold` degrees as
-//!    corners and rounds the rest with quadratic curves through edge midpoints.
+//!    corners and rounds the rest with quadratic curves whose deviation from the
+//!    vertex is bounded so long straight edges do not bow.
 //!
 //! Orientation: with y down (document coordinates), outer contours have positive
 //! shoelace area and holes negative.
@@ -418,8 +420,92 @@ fn follow_boundaries(mask: &[bool], w: usize, h: usize) -> Result<Vec<Vec<Point>
     Ok(contours)
 }
 
-/// Drop collinear lattice vertices, then Douglas–Peucker on the closed loop.
+/// Passes of box-clamped Taubin smoothing applied to pixel staircases before simplification.
+const RELAX_PASSES: usize = 8;
+const TAUBIN_LAMBDA: f64 = 0.5;
+const TAUBIN_MU: f64 = -0.52;
+/// Maximum coordinate displacement from the original pixel lattice point (pixels).
+const MAX_RELAX_DRIFT_PX: f64 = 0.5;
+
+/// Return `true` when `step_dir` repeats for at least `min_steps` consecutive edges from `idx`
+/// moving backwards (`back = true`) or forwards (`back = false`).
+fn has_straight_run(
+    points: &[Point],
+    idx: usize,
+    step_dir: stencilcraft_geom::Vec2,
+    back: bool,
+    min_steps: usize,
+) -> bool {
+    let n = points.len();
+    if n <= min_steps {
+        return false;
+    }
+    for k in 1..min_steps {
+        let (a, b) = if back {
+            ((idx + n - k - 1) % n, (idx + n - k) % n)
+        } else {
+            ((idx + k) % n, (idx + k + 1) % n)
+        };
+        if (points[b] - points[a]) != step_dir {
+            return false;
+        }
+    }
+    true
+}
+
+/// Smooth pixel-lattice staircases with box-clamped Taubin passes while locking true
+/// axis-aligned corners (90-degree turns flanked by straight runs of at least 3 px on each side).
+fn relax_lattice(points: &[Point]) -> Vec<Point> {
+    let n = points.len();
+    if n < 8 {
+        return points.to_vec();
+    }
+    let mut locked = vec![false; n];
+    for i in 0..n {
+        let d1 = points[i] - points[(i + n - 1) % n];
+        let d2 = points[(i + 1) % n] - points[i];
+        if d1.cross(d2) != 0.0
+            && has_straight_run(points, i, d1, true, 3)
+            && has_straight_run(points, i, d2, false, 3)
+        {
+            locked[i] = true;
+        }
+    }
+    let mut cur = points.to_vec();
+    let mut next = cur.clone();
+    for _ in 0..RELAX_PASSES {
+        for factor in [TAUBIN_LAMBDA, TAUBIN_MU] {
+            for i in 0..n {
+                if locked[i] {
+                    next[i] = cur[i];
+                    continue;
+                }
+                let prev = cur[(i + n - 1) % n];
+                let curr = cur[i];
+                let after = cur[(i + 1) % n];
+                let lap_x = 0.5 * (prev.x + after.x) - curr.x;
+                let lap_y = 0.5 * (prev.y + after.y) - curr.y;
+                let orig = points[i];
+                let x = (curr.x + factor * lap_x)
+                    .clamp(orig.x - MAX_RELAX_DRIFT_PX, orig.x + MAX_RELAX_DRIFT_PX);
+                let y = (curr.y + factor * lap_y)
+                    .clamp(orig.y - MAX_RELAX_DRIFT_PX, orig.y + MAX_RELAX_DRIFT_PX);
+                next[i] = Point::new(x, y);
+            }
+            std::mem::swap(&mut cur, &mut next);
+        }
+    }
+    cur
+}
+
+/// Relax staircases when `tolerance > 0`, drop collinear vertices, then Douglas–Peucker on the
+/// closed loop.
 fn simplify(points: Vec<Point>, tolerance: f64) -> Vec<Point> {
+    let points = if tolerance > 0.0 {
+        relax_lattice(&points)
+    } else {
+        points
+    };
     let n = points.len();
     let mut corners: Vec<Point> = (0..n)
         .filter_map(|i| {
@@ -427,20 +513,33 @@ fn simplify(points: Vec<Point>, tolerance: f64) -> Vec<Point> {
             let cur = points[i];
             let next = points[(i + 1) % n];
             let cross = (cur - prev).cross(next - cur);
-            (cross != 0.0).then_some(cur)
+            (cross.abs() > 1e-9).then_some(cur)
         })
         .collect();
     if tolerance <= 0.0 || corners.len() <= 4 {
         return corners;
     }
-    // Split the loop at its first point and the point farthest from it.
-    let far = (0..corners.len())
+    // Two-pass farthest-point split picks true diameter endpoints instead of the scan start.
+    let far1 = (0..corners.len())
         .max_by(|&a, &b| {
             let da = corners[a].distance_squared(corners[0]);
             let db = corners[b].distance_squared(corners[0]);
             da.total_cmp(&db)
         })
         .unwrap_or(0);
+    let far2 = (0..corners.len())
+        .max_by(|&a, &b| {
+            let da = corners[a].distance_squared(corners[far1]);
+            let db = corners[b].distance_squared(corners[far1]);
+            da.total_cmp(&db)
+        })
+        .unwrap_or(0);
+    corners.rotate_left(far1);
+    let corner_count = corners.len();
+    let mut far = (far2 + corner_count - far1) % corner_count;
+    if far == 0 {
+        far = corner_count / 2;
+    }
     corners.push(corners[0]);
     let mut keep = vec![false; corners.len()];
     keep[0] = true;
@@ -485,8 +584,15 @@ fn segment_distance(p: Point, a: Point, b: Point) -> f64 {
     p.distance(a + ab * t)
 }
 
+/// Maximum distance (in pixels) that a rounded non-corner vertex may pull away from the
+/// simplified contour vertex. Smooth curves naturally stay below this at edge midpoints,
+/// while long straight polygon sides meeting at moderate angles (below `corner_threshold`)
+/// stay straight instead of bowing deeply across the shape.
+const MAX_ROUND_DEV_PX: f64 = 1.0;
+
 /// A contour as a closed path through `map` (pixel → document), with corners kept
-/// sharp and gentler vertices rounded by quadratic curves through edge midpoints.
+/// sharp and gentler vertices rounded by quadratic curves whose deviation from the
+/// vertex is bounded by [`MAX_ROUND_DEV_PX`] so long straight edges do not bow.
 pub fn contour_path(
     contour: &Contour,
     corner_threshold: f64,
@@ -498,14 +604,31 @@ pub fn contour_path(
     if n < 3 {
         return path;
     }
-    let corner = |i: usize| -> bool {
-        let a = p[i] - p[(i + n - 1) % n];
-        let b = p[(i + 1) % n] - p[i];
-        let turn = a.cross(b).atan2(a.dot(b)).abs().to_degrees();
-        turn >= corner_threshold
-    };
-    let corners: Vec<bool> = (0..n).map(corner).collect();
-    if corners.iter().all(|c| *c) {
+    let info: Vec<(bool, f64, f64)> = (0..n)
+        .map(|i| {
+            let a = p[i] - p[(i + n - 1) % n];
+            let b = p[(i + 1) % n] - p[i];
+            let la = a.hypot();
+            let lb = b.hypot();
+            if !(la.is_finite() && lb.is_finite()) || la <= 1e-12 || lb <= 1e-12 {
+                return (true, 0.0, 0.0);
+            }
+            let turn_rad = a.cross(b).atan2(a.dot(b)).abs();
+            let sharp = !turn_rad.is_finite() || turn_rad.to_degrees() >= corner_threshold;
+            if sharp {
+                (true, 0.0, 0.0)
+            } else {
+                let sin_half = (turn_rad * 0.5).sin();
+                let d_cap = if sin_half > 1e-6 {
+                    2.0 * MAX_ROUND_DEV_PX / sin_half
+                } else {
+                    f64::INFINITY
+                };
+                (false, (0.5 * la).min(d_cap), (0.5 * lb).min(d_cap))
+            }
+        })
+        .collect();
+    if info.iter().all(|(sharp, _, _)| *sharp) {
         path.move_to(map(p[0]));
         for q in &p[1..] {
             path.line_to(map(*q));
@@ -513,15 +636,53 @@ pub fn contour_path(
         path.close_path();
         return path;
     }
-    let mid = |i: usize| map(p[i].midpoint(p[(i + 1) % n]));
-    path.move_to(mid(n - 1));
-    for (i, &sharp) in corners.iter().enumerate() {
-        if sharp {
-            path.line_to(map(p[i]));
-            path.line_to(mid(i));
+    let pt_before = |i: usize, d: f64| -> Point {
+        let prev = p[(i + n - 1) % n];
+        let cur = p[i];
+        let v = cur - prev;
+        let len = v.hypot();
+        if len <= 1e-12 || d <= 0.0 {
+            cur
         } else {
-            path.quad_to(map(p[i]), mid(i));
+            cur - v * (d / len)
         }
+    };
+    let pt_after = |i: usize, d: f64| -> Point {
+        let cur = p[i];
+        let next = p[(i + 1) % n];
+        let v = next - cur;
+        let len = v.hypot();
+        if len <= 1e-12 || d <= 0.0 {
+            cur
+        } else {
+            cur + v * (d / len)
+        }
+    };
+    let start_px = if info[n - 1].0 {
+        p[n - 1]
+    } else {
+        pt_after(n - 1, info[n - 1].2)
+    };
+    path.move_to(map(start_px));
+    let mut cur_px = start_px;
+    for (i, &(sharp, d_in, d_out)) in info.iter().enumerate() {
+        if sharp {
+            if p[i].distance(cur_px) > 1e-9 {
+                path.line_to(map(p[i]));
+            }
+            cur_px = p[i];
+        } else {
+            let p_in = pt_before(i, d_in);
+            let p_out = pt_after(i, d_out);
+            if p_in.distance(cur_px) > 1e-9 {
+                path.line_to(map(p_in));
+            }
+            path.quad_to(map(p[i]), map(p_out));
+            cur_px = p_out;
+        }
+    }
+    if start_px.distance(cur_px) > 1e-9 {
+        path.line_to(map(start_px));
     }
     path.close_path();
     path
@@ -785,5 +946,236 @@ mod tests {
         );
         let all = trace(&image(3, 3, |_, _| true), &TraceOptions::default()).unwrap();
         assert_eq!(all.contours.len(), 1);
+    }
+
+    fn aa_image(w: u32, h: u32, inside: impl Fn(f64, f64) -> bool) -> RgbaImage {
+        RgbaImage::from_fn(w, h, |x, y| {
+            let mut hits = 0_u32;
+            for sy in 0..4 {
+                for sx in 0..4 {
+                    if inside(
+                        f64::from(x) + (f64::from(sx) + 0.5) / 4.0,
+                        f64::from(y) + (f64::from(sy) + 0.5) / 4.0,
+                    ) {
+                        hits += 1;
+                    }
+                }
+            }
+            let v = (255 - hits * 255 / 16) as u8;
+            Pixel([v, v, v, 255])
+        })
+    }
+
+    fn sharp_corner_count(points: &[Point], threshold_deg: f64) -> usize {
+        let n = points.len();
+        (0..n)
+            .filter(|&i| {
+                let a = points[i] - points[(i + n - 1) % n];
+                let b = points[(i + 1) % n] - points[i];
+                a.cross(b).atan2(a.dot(b)).abs().to_degrees() >= threshold_deg
+            })
+            .count()
+    }
+
+    fn star_inside(x: f64, y: f64) -> bool {
+        let (cx, cy) = (x - 100.0, y - 100.0);
+        let r = cx.hypot(cy);
+        let ang = cy.atan2(cx) + std::f64::consts::FRAC_PI_2;
+        let sector = 2.0 * std::f64::consts::PI / 5.0;
+        let mut a = ang.rem_euclid(sector);
+        if a > sector / 2.0 {
+            a = sector - a;
+        }
+        let (outer, inner) = (80.0_f64, 32.0_f64);
+        let (x1, y1) = (outer, 0.0);
+        let (x2, y2) = (inner * (sector / 2.0).cos(), inner * (sector / 2.0).sin());
+        let (px, py) = (r * a.cos(), r * a.sin());
+        (x2 - x1) * (py - y1) - (y2 - y1) * (px - x1) >= 0.0
+    }
+
+    #[test]
+    fn circle_has_no_staircase_spikes_at_high_quality() {
+        let circles = [
+            (
+                "r60",
+                aa_image(200, 200, |x, y| (x - 100.0).hypot(y - 100.0) <= 60.0),
+            ),
+            (
+                "r180",
+                aa_image(400, 400, |x, y| (x - 200.0).hypot(y - 200.0) <= 180.0),
+            ),
+        ];
+        for (name, img) in &circles {
+            for smoothing in [1.0, 0.5, 0.25] {
+                let out = trace(
+                    img,
+                    &TraceOptions {
+                        smoothing,
+                        ..TraceOptions::default()
+                    },
+                )
+                .unwrap();
+                assert_eq!(out.contours.len(), 1, "{name} smoothing={smoothing}");
+                let contour = &out.contours[0];
+                let sharp = sharp_corner_count(&contour.points, 60.0);
+                assert_eq!(
+                    sharp, 0,
+                    "{name} smoothing={smoothing} produced {sharp} sharp corners"
+                );
+                let path = contour_path(contour, 60.0, |p| p);
+                let quads = path
+                    .elements()
+                    .iter()
+                    .filter(|e| matches!(e, kurbo::PathEl::QuadTo(..)))
+                    .count();
+                let lines = path
+                    .elements()
+                    .iter()
+                    .filter(|e| matches!(e, kurbo::PathEl::LineTo(..)))
+                    .count();
+                assert!(quads > 0, "{name} smoothing={smoothing} expected QuadTo");
+                assert_eq!(
+                    lines, 0,
+                    "{name} smoothing={smoothing} expected no LineTo, got {lines}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn rotated_diamond_stays_four_sharp_corners_through_quality_four() {
+        let diamond = aa_image(200, 200, |x, y| {
+            (x - 100.0).abs() + (y - 100.0).abs() <= 70.0
+        });
+        for smoothing in [2.0, 1.5, 1.0, 0.5] {
+            let out = trace(
+                &diamond,
+                &TraceOptions {
+                    smoothing,
+                    ..TraceOptions::default()
+                },
+            )
+            .unwrap();
+            assert_eq!(out.contours.len(), 1, "smoothing={smoothing}");
+            let c = &out.contours[0];
+            assert_eq!(c.points.len(), 4, "smoothing={smoothing}: {:?}", c.points);
+            assert_eq!(
+                sharp_corner_count(&c.points, 60.0),
+                4,
+                "smoothing={smoothing}: {:?}",
+                c.points
+            );
+        }
+    }
+
+    #[test]
+    fn zero_smoothing_still_keeps_pixel_staircase() {
+        let diamond = image(40, 40, |x, y| {
+            (x as i32 - 20).abs() + (y as i32 - 20).abs() <= 10
+        });
+        let out = trace(
+            &diamond,
+            &TraceOptions {
+                smoothing: 0.0,
+                ..TraceOptions::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(out.contours.len(), 1);
+        let pts = &out.contours[0].points;
+        assert!(
+            pts.len() > 4,
+            "expected staircase, got {} points",
+            pts.len()
+        );
+        assert!(
+            pts.iter()
+                .all(|p| (p.x - p.x.round()).abs() < 1e-12 && (p.y - p.y.round()).abs() < 1e-12),
+            "expected integer lattice coordinates: {pts:?}"
+        );
+    }
+
+    #[test]
+    fn five_point_star_stays_clean_at_high_quality() {
+        let star = aa_image(200, 200, star_inside);
+        let q3 = trace(
+            &star,
+            &TraceOptions {
+                smoothing: 1.0,
+                ..TraceOptions::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(q3.contours.len(), 1);
+        let p3 = &q3.contours[0].points;
+        assert!(p3.len() <= 20, "q3 verts={}", p3.len());
+        assert_eq!(
+            sharp_corner_count(p3, 60.0),
+            10,
+            "q3 sharp corners: {:?}",
+            p3
+        );
+
+        let q4 = trace(
+            &star,
+            &TraceOptions {
+                smoothing: 0.5,
+                ..TraceOptions::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(q4.contours.len(), 1);
+        let p4 = &q4.contours[0].points;
+        assert!(p4.len() <= 60, "q4 verts={}", p4.len());
+        let sharp4 = sharp_corner_count(p4, 60.0);
+        assert!(sharp4 <= 12, "q4 sharp={sharp4}");
+    }
+
+    #[test]
+    fn contour_path_does_not_bow_long_straight_edges() {
+        let radius = 200.0;
+        let points: Vec<Point> = (0..8)
+            .map(|i| {
+                let angle = f64::from(i) * std::f64::consts::FRAC_PI_4;
+                Point::new(radius * angle.cos(), radius * angle.sin())
+            })
+            .collect();
+        let contour = Contour {
+            points: points.clone(),
+            hole: false,
+        };
+        let path = contour_path(&contour, 60.0, |p| p);
+        let polylines = stencilcraft_geom::path_to_polylines(&path, 8);
+        assert_eq!(polylines.len(), 1);
+        let sampled = &polylines[0].points;
+        for vertex in &points {
+            let min_dist = sampled
+                .iter()
+                .map(|p| p.distance(*vertex))
+                .fold(f64::INFINITY, f64::min);
+            assert!(
+                min_dist <= 1.5,
+                "octagon vertex {vertex:?} deviated by {min_dist:.2} px"
+            );
+        }
+    }
+
+    #[test]
+    fn contour_path_handles_duplicate_vertices_without_degenerate_quads() {
+        let contour = Contour {
+            points: vec![
+                Point::new(0.0, 0.0),
+                Point::new(10.0, 0.0),
+                Point::new(10.0, 0.0),
+                Point::new(20.0, 5.0),
+                Point::new(10.0, 15.0),
+            ],
+            hole: false,
+        };
+        let path = contour_path(&contour, 60.0, |p| p);
+        assert!(path.elements().iter().all(|el| match el {
+            kurbo::PathEl::QuadTo(c, p) => c.distance(*p) > 1e-12,
+            _ => true,
+        }));
     }
 }
