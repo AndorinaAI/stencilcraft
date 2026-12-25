@@ -1199,6 +1199,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-cdr"
+version = "0.1.0"
+source = "git+https://github.com/storytold/craft-libs?rev=5e5c55bd307bb2446c19c4a10037e222a72655af#5e5c55bd307bb2446c19c4a10037e222a72655af"
+dependencies = [
+ "craft-codepage",
+ "crc32fast",
+ "flate2",
+]
+
+[[package]]
 name = "craft-cloud-ui"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=5e5c55bd307bb2446c19c4a10037e222a72655af#5e5c55bd307bb2446c19c4a10037e222a72655af"
@@ -7134,8 +7144,10 @@ dependencies = [
 name = "stencilcraft-import"
 version = "0.1.1"
 dependencies = [
+ "craft-cdr",
  "craft-dxf",
  "craft-file-import",
+ "craft-plotter",
  "craft-raster-codecs",
  "kurbo",
  "stencilcraft-doc",

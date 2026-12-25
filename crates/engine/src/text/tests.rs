@@ -518,6 +518,13 @@ fn ungroup_to_letters_and_lines_keeps_everything_in_place() {
         for (a, b) in p.iter().zip(&q) {
             assert!(a.distance(*b) < 1e-3, "{a:?} {b:?}");
         }
+        // All of it stays in the operations the text was in.
+        let op = engine.doc.operation_of_shape(id).unwrap();
+        assert!(
+            all.iter().all(|i| op.members.contains(i)),
+            "{:?}",
+            op.members
+        );
         // Each letter is live text of its own.
         let one = engine
             .doc

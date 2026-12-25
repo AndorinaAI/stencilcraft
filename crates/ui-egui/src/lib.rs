@@ -64,15 +64,18 @@ pub fn mark_rects(width: f64, height: f64, geometry: [f64; 3]) -> Vec<[f64; 4]> 
         height,
         geometry,
         stencilcraft_layout::MarkStyle::Silhouette,
+        None,
     )
 }
 
-/// [`mark_rects`] in `style`: Silhouette's three marks, or a bracket at every corner.
+/// [`mark_rects`] in `style`: Silhouette's three marks, or a bracket at every corner. With
+/// `compact_art` (the bounds of what prints) the right and bottom marks move in to it.
 pub fn styled_mark_rects(
     width: f64,
     height: f64,
     geometry: [f64; 3],
     style: stencilcraft_layout::MarkStyle,
+    compact_art: Option<kurbo::Rect>,
 ) -> Vec<[f64; 4]> {
     let [length, thickness, inset] = geometry;
     let page = stencilcraft_layout::PageOptions {
@@ -82,8 +85,9 @@ pub fn styled_mark_rects(
         mark_length_mm: length,
         mark_thickness_mm: thickness,
         mark_inset_mm: inset,
+        compact: compact_art.is_some(),
     };
-    stencilcraft_layout::registration_marks(&page, style)
+    stencilcraft_layout::registration_marks(&page, style, compact_art)
 }
 
 /// The unit lengths are shown in (Preferences › Units). The document is always millimetres;
@@ -203,6 +207,8 @@ pub struct CanvasOptions {
     pub mark_geometry: [f64; 3],
     /// Four corner brackets instead of Silhouette's three marks.
     pub four_marks: bool,
+    /// Compact marks: the bounds of what prints, which the right and bottom marks move in to.
+    pub compact_art: Option<kurbo::Rect>,
     pub show_selection_bounds: bool,
     pub theme: ColorTheme,
     /// View › Outline View: every line a hairline, whatever its weight.
@@ -248,6 +254,7 @@ impl Default for CanvasOptions {
             print_cut_marks: false,
             mark_geometry: DEFAULT_MARK_GEOMETRY,
             four_marks: false,
+            compact_art: None,
             show_selection_bounds: true,
             theme: ColorTheme::Dark,
             outline_view: false,
@@ -948,6 +955,7 @@ pub fn paint_document(
             palette,
             options.mark_geometry,
             options.four_marks,
+            options.compact_art,
         );
     }
 
@@ -1300,6 +1308,7 @@ fn paint_registration_marks(
     palette: Palette,
     geometry: [f64; 3],
     four: bool,
+    compact_art: Option<kurbo::Rect>,
 ) {
     let mark_color = match palette.board {
         c if c.r() > 140 => egui::Color32::from_gray(24),
@@ -1310,8 +1319,13 @@ fn paint_registration_marks(
     } else {
         stencilcraft_layout::MarkStyle::Silhouette
     };
-    for [x, y, w, h] in styled_mark_rects(doc.board.width_mm, doc.board.height_mm, geometry, style)
-    {
+    for [x, y, w, h] in styled_mark_rects(
+        doc.board.width_mm,
+        doc.board.height_mm,
+        geometry,
+        style,
+        compact_art,
+    ) {
         if ![x, y, w, h].iter().all(|v| v.is_finite()) {
             continue;
         }

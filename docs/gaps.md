@@ -186,7 +186,10 @@ clean-room posture for studying Silhouette Studio and Cricut Design Space.
     discovery and status queries; USB and registration-mark sessions need real hardware
     validation. Desktop USB and BLE discovery and submission are available (paired cutters on Linux, a scan for advertising cutters on macOS); live status, active Bluetooth scanning on Linux, interactive mat preview,
     multi-cutter output and batch jobs remain open. Cricut hardware control is out of
-    scope without a public protocol.
+    scope without a public protocol. A GP-GL, HP-GL or DMPL plotter can be reached at a
+    typed `tcp://HOST:PORT`; missing: a desktop entry for Grbl and Silhouette models, send
+    modes, the job queue, Test Cut and status over the network, discovery, and any try on a
+    real plotter.
 23. **Path editing tools**: the desktop now has Silhouette's drawing set — Line, Polyline,
     Curve, Arc, Freehand, Smooth Freehand, Knife and Eraser — with Shift/Alt modifiers,
     polygon/star/corner options, and point editing with click-to-add, a right-click point
@@ -217,10 +220,13 @@ clean-room posture for studying Silhouette Studio and Cricut Design Space.
     Panels › Print & Cut sets the marks' length, thickness and inset, bleed, and warns
     about shapes over the marks. Missing: other mark styles, gradients, reading the marks
     with the cutter's sensor, and calibration. Scan-to-cut (PixScan) is low priority.
-26. **Formats**: DXF, PDF and EPS/AI vector import (File › Import), PDF/PNG/JPEG export
+26. **Formats**: DXF, CDR/CMX, HP-GL (`.plt`), PDF and EPS/AI vector import (File › Import; HP-GL
+    labels, symbols, tick marks and raster data are left out and reported), PDF/PNG/JPEG export
     (File › Export) and placed raster images are available with the fidelity limits in
     items 5, 11 and 12. The `.studio`/`.studio3` reader imports a limited, lossy subset;
-    writing, GSD and CDR remain unsupported. The desktop snapshots unsaved work every
+    writing and GSD remain unsupported. CDR/CMX import leaves out text, bitmaps, blend,
+    contour and brush groups and outline widths, and does not apply clipping; there is no
+    CDR export. The desktop snapshots unsaved work every
     30 s and offers earlier sessions' snapshots (File › Open Recovered…).
 27. **Documents and preferences**: one board per document and one document per window,
     with no tabs (Close Tab starts a new document). File › New opens a New Document dialog
@@ -261,7 +267,7 @@ clean-room posture for studying Silhouette Studio and Cricut Design Space.
 34. **More cutters and formats** (see the Cutters and File formats tables in
     [`reference-apps.md`](reference-apps.md)): the model catalog and USB transport have
     expanded but need hardware validation, and not every model is supported. The readers
-    and exporters in items 5, 11, 12 and 26 cover subsets; HEIC, GSD and CDR remain
+    and exporters in items 5, 11, 12 and 26 cover subsets; HEIC and GSD remain
     unsupported. Cricut hardware control lacks a public protocol.
 35. **Multiple boards**: the document model supports extra pages and the command
     layer can create a document from templates. Desktop multi-page editing and a fully
