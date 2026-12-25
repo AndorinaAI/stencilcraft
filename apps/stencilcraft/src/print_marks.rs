@@ -67,7 +67,14 @@ impl MarkSettings {
     /// The area the design must stay in: inside the marks with a small gap.
     pub fn safe_area(&self, width: f64, height: f64) -> stencilcraft_geom::Rect {
         let edge = self.inset_mm + self.thickness_mm + MARK_GAP_MM;
-        stencilcraft_geom::Rect::new(edge, edge, width - edge, height - edge)
+        let top_left = if !self.four_marks {
+            self.inset_mm
+                + stencilcraft_layout::mark_square_mm(self.length_mm).max(self.thickness_mm)
+                + MARK_GAP_MM
+        } else {
+            edge
+        };
+        stencilcraft_geom::Rect::new(top_left, top_left, width - edge, height - edge)
     }
 }
 
@@ -247,8 +254,7 @@ impl StencilApp {
     pub fn shapes_over_marks(&self) -> usize {
         let doc = &self.engine.doc;
         let safe = self
-            .prefs
-            .marks
+            .shown_marks()
             .safe_area(doc.board.width_mm, doc.board.height_mm);
         self.print_bounds()
             .filter(|b| b.x0 < safe.x0 || b.y0 < safe.y0 || b.x1 > safe.x1 || b.y1 > safe.y1)
@@ -339,7 +345,7 @@ impl StencilApp {
                         &mut marks.bleed_mm,
                         0.0..=10.0,
                         "{n} mm",
-                        on,
+                        on && marks.bleed,
                     );
                 });
                 let _ = Checkbox::new(Bind::bound(&mut marks.print_cut_lines))
@@ -487,5 +493,79 @@ mod tests {
             "more marks than Type 1: {four}"
         );
         assert!(four.contains("stroke: #000000"));
+    }
+
+    #[test]
+    fn square_clearance_and_bleed_field_enablement() {
+        use egui_kittest::{
+            Harness,
+            kittest::{NodeT as _, Queryable as _},
+        };
+
+        let mut app = StencilApp::new(None);
+        app.prefs.print_cut_marks = true;
+        app.prefs.marks = MarkSettings::default();
+        let inset = app.prefs.marks.inset_mm;
+        let thickness = app.prefs.marks.thickness_mm;
+
+        // Inside the top-left 5x5 mm square area.
+        app.run_command(Command::ShapeAddRect {
+            x: inset + 3.0,
+            y: inset + 3.0,
+            width: 4.0,
+            height: 4.0,
+        });
+        app.send.model = "cameo-4";
+        assert_eq!(app.shapes_over_marks(), 1);
+        app.prefs.marks.four_marks = true;
+        assert_eq!(
+            app.shapes_over_marks(),
+            1,
+            "cameo-4 falls back to Type 1 with the top-left square"
+        );
+
+        app.send.model = "cameo-5-alpha";
+        let first_id = app.engine.doc.shapes().next().unwrap().id;
+        app.run_command(Command::ShapeRemove { id: first_id });
+        app.run_command(Command::ShapeAddRect {
+            x: inset + thickness + 2.5,
+            y: inset + thickness + 2.5,
+            width: 4.0,
+            height: 4.0,
+        });
+        assert_eq!(
+            app.shapes_over_marks(),
+            0,
+            "Type 2 has no solid square in the top-left corner"
+        );
+
+        app.prefs.marks.bleed = false;
+        let mut h = Harness::builder()
+            .with_size([520.0, 900.0])
+            .with_context_setup(|ctx| {
+                crate::framework::install_headless(ctx).expect("install runtime");
+            })
+            .build_ui_state(|ui, app: &mut StencilApp| app.print_cut_panel(ui), app);
+        h.run();
+        let bleed_input_disabled = |h: &Harness<'_, StencilApp>| {
+            h.query_all_by_label("Bleed")
+                .find(|n| {
+                    let role = n.accesskit_node().role();
+                    role != egui::accesskit::Role::CheckBox && role != egui::accesskit::Role::Label
+                })
+                .expect("bleed numeric field")
+                .accesskit_node()
+                .is_disabled()
+        };
+        assert!(
+            bleed_input_disabled(&h),
+            "bleed field must be disabled when Bleed is unchecked"
+        );
+        h.state_mut().prefs.marks.bleed = true;
+        h.run();
+        assert!(
+            !bleed_input_disabled(&h),
+            "bleed field must be enabled when Bleed is checked"
+        );
     }
 }
