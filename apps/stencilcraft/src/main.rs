@@ -3692,11 +3692,14 @@ impl StencilApp {
             next_shape_id: source.next_shape_id,
             ..Default::default()
         };
-        let selected: std::collections::BTreeSet<_> =
-            self.selected_shapes.iter().copied().collect();
-        for shape in source
-            .shapes()
-            .filter(|s| selected.contains(&s.id) && !s.hidden)
+        let selected = stencilcraft_engine::document::back_to_front(
+            source,
+            self.selected_shapes.iter().copied(),
+        );
+        for shape in selected
+            .into_iter()
+            .filter_map(|id| source.get_shape(id))
+            .filter(|s| !s.hidden)
         {
             let path = shape.cut_path();
             if path.segments().next().is_none() {
