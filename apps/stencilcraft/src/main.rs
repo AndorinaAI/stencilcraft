@@ -1660,6 +1660,15 @@ fn main() -> Result<(), String> {
     if nightly {
         options.persistence_path = profile::config_dir().map(|dir| dir.join("eframe.ron"));
     }
+    // Windows: DirectX 12 alone when a graphics card supports it, so no Vulkan driver is loaded
+    // (some Intel ones crash on load, #364). Without such a card craft-gpu keeps OpenGL in play,
+    // and `WGPU_BACKEND` still wins.
+    if cfg!(windows)
+        && let eframe::egui_wgpu::WgpuSetup::CreateNew(setup) =
+            &mut options.wgpu_options.wgpu_setup
+    {
+        craft_gpu::configure(setup);
+    }
     let exit_session = session;
     let app_id = if nightly {
         "stencilcraft-nightly"
