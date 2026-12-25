@@ -18,6 +18,19 @@ pub fn caps(id: &str) -> Option<&'static Capabilities> {
     DeviceRegistry::builtin().by_id(id)
 }
 
+/// Why the selected machine cannot use an operation's focus offset, or `None` when it can.
+///
+/// Focus moves the head in Z, and no catalog profile declares a Z axis: an undocumented
+/// capability is refused, never guessed. When `Capabilities` gains that axis, this is the one
+/// place to read it.
+pub fn focus_unsupported(id: &str) -> Option<String> {
+    Some(if caps(id).is_some() {
+        i18n::t("The current machine does not support this setting.")
+    } else {
+        i18n::t("No machine is selected, so this setting has no effect.")
+    })
+}
+
 pub fn entries() -> Vec<Entry<&'static str>> {
     std::iter::once(Entry::new(DESIGN_ONLY, i18n::t("Design only")))
         .chain(
