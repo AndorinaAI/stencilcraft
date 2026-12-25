@@ -286,6 +286,11 @@ fn execute(
     let program = machine::dry_run(caps, &job)?;
     // The address and the model are checked in a dry run too; only a send connects.
     let network = machine::network_address(location)?;
+    if network.is_some() && bluetooth.is_some() {
+        return Err(machine::MachineError::Config(
+            "Give a network address or a Bluetooth target, not both".into(),
+        ));
+    }
     if network.is_some() && !machine::network_capable(caps) {
         return Err(machine::MachineError::Config(
             "Network sends are for GP-GL, HP-GL and DMPL plotters".into(),
@@ -298,11 +303,6 @@ fn execute(
         return Ok(reply);
     }
     if let Some(address) = network {
-        if bluetooth.is_some() {
-            return Err(machine::MachineError::Config(
-                "Give a network address or a Bluetooth target, not both".into(),
-            ));
-        }
         send_network(caps, address, &job, cancel)
     } else if let Some(target) = bluetooth {
         send_bluetooth(caps, target, &job, cancel)
@@ -1161,6 +1161,31 @@ mod tests {
             r#"{"command":"hardware.cut","params":{"model":"cameo-4-pro","location":"1-2","mat":"none","force":10,"speed":5}}"#,
         )?;
         assert!(matches!(command, HardwareCommand::Cut { send: false, .. }));
+        Ok(())
+    }
+
+    #[test]
+    fn network_and_bluetooth_conflict_even_during_validation()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut engine = crate::Engine::new(stencilcraft_doc::Document::default());
+        engine.run(crate::Command::ShapeAddRect {
+            x: 10.,
+            y: 10.,
+            width: 10.,
+            height: 10.,
+        })?;
+        for send in [false, true] {
+            let command: HardwareCommand = serde_json::from_value(serde_json::json!({
+                "command":"hardware.cut",
+                "params":{"model":"generic-hpgl", "location":"tcp://127.0.0.1:9100",
+                    "mat":"none", "force":10, "speed":5, "send":send,
+                    "bluetooth":{"address":"00:11:22:33:44:55"}}
+            }))?;
+            let result = execute(&engine.doc, &command, &AtomicBool::new(false));
+            assert!(
+                matches!(result, Err(machine::MachineError::Config(reason)) if reason.contains("Bluetooth"))
+            );
+        }
         Ok(())
     }
 
