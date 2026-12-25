@@ -162,6 +162,12 @@ impl StencilApp {
         if !marks.compact {
             return None;
         }
+        self.print_bounds().reduce(|a, b| a.union(b))
+    }
+
+    /// Use the same painted extents for compact marks and the clearance warning.
+    fn print_bounds(&self) -> impl Iterator<Item = stencilcraft_geom::Rect> + '_ {
+        let marks = self.prefs.marks;
         let bleed = if marks.bleed && marks.bleed_mm.is_finite() {
             marks.bleed_mm.max(0.0)
         } else {
@@ -181,19 +187,30 @@ impl StencilApp {
             }
         }
         doc.shapes()
-            .filter(|s| !s.hidden && !guides.contains(&s.id))
-            .map(|s| {
-                let line = if s.production.line_color.is_some() || marks.print_cut_lines {
-                    s.production.stroke_width_mm.unwrap_or(0.0).max(0.0) / 2.0
+            .filter(move |s| !s.hidden && !guides.contains(&s.id))
+            .map(move |s| {
+                let band = if s.production.fill_color.is_some() {
+                    bleed
                 } else {
                     0.0
                 };
+                // The bleed copy has its own stroke, even if the original has no line.
+                let line =
+                    if band > 0.0 || s.production.line_color.is_some() || marks.print_cut_lines {
+                        let default_width = if marks.print_cut_lines { 0.25 } else { 1.0 };
+                        s.production
+                            .stroke_width_mm
+                            .filter(|w| *w > 0.0)
+                            .unwrap_or(default_width)
+                            / 2.0
+                    } else {
+                        0.0
+                    };
                 s.cut_path()
                     .bounding_box()
-                    .inflate(bleed + line, bleed + line)
+                    .inflate(band + line, band + line)
             })
             .chain(doc.images.iter().map(stencilcraft_doc::RasterImage::bounds))
-            .reduce(|a, b| a.union(b))
     }
 
     /// The registration marks of a `width` × `height` page, as drawn and printed.
@@ -233,10 +250,7 @@ impl StencilApp {
             .prefs
             .marks
             .safe_area(doc.board.width_mm, doc.board.height_mm);
-        doc.shapes()
-            .filter(|s| !s.hidden)
-            .map(|s| s.path.bounding_box())
-            .chain(doc.images.iter().map(stencilcraft_doc::RasterImage::bounds))
+        self.print_bounds()
             .filter(|b| b.x0 < safe.x0 || b.y0 < safe.y0 || b.x1 > safe.x1 || b.y1 > safe.y1)
             .count()
     }
@@ -383,6 +397,32 @@ impl StencilApp {
 mod tests {
     use super::*;
     use stencilcraft_engine::Command;
+
+    #[test]
+    fn clearance_includes_bleed_only_for_filled_shapes() {
+        let mut app = StencilApp::new(None);
+        app.prefs.print_cut_marks = true;
+        app.prefs.marks = MarkSettings::default();
+        let edge = app.prefs.marks.safe_area(100., 100.).x0;
+        app.run_command(Command::ShapeAddRect {
+            x: edge + 1.,
+            y: edge + 1.,
+            width: 10.,
+            height: 10.,
+        });
+        let id = app.engine.doc.shapes().last().unwrap().id;
+        app.prefs.marks.bleed = true;
+        app.prefs.marks.bleed_mm = 4.;
+        assert_eq!(app.shapes_over_marks(), 0);
+        app.set_selection([id]);
+        app.set_selection_colour(
+            crate::colour_panels::ColourTarget::Fill,
+            Some("#ff0000".into()),
+        );
+        assert_eq!(app.shapes_over_marks(), 1);
+        app.prefs.marks.bleed = false;
+        assert_eq!(app.shapes_over_marks(), 0);
+    }
 
     #[test]
     fn marks_bleed_and_the_safe_area() {
