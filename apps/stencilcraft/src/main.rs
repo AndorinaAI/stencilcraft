@@ -2382,6 +2382,16 @@ struct OpenedDocument {
     doc: stencilcraft_doc::Document,
     writable: bool,
     source_kind: Option<&'static str>,
+    /// What the import left out, as the tail of the status line.
+    left_out: String,
+}
+
+fn left_out_status(warnings: &[String]) -> String {
+    if warnings.is_empty() {
+        String::new()
+    } else {
+        format!("; {}", warnings.join("; "))
+    }
 }
 
 fn file_stem_title(path: &str) -> Option<String> {
@@ -2406,6 +2416,7 @@ fn load_document_from_path(
                 doc: imported.doc,
                 writable: false,
                 source_kind: Some("Silhouette Studio"),
+                left_out: String::new(),
             });
         }
         Ok(None) => {}
@@ -2420,14 +2431,17 @@ fn load_document_from_path(
                 doc,
                 writable: true,
                 source_kind: None,
+                left_out: String::new(),
             })
             .map_err(|e| e.to_string());
     }
-    match stencilcraft_import::import_file(path, options) {
-        Ok(doc) => {
+    match stencilcraft_import::import_file_with_warnings(path, options) {
+        Ok((doc, warnings)) => {
             let label = match ext.map(str::to_ascii_lowercase).as_deref() {
                 Some("svg" | "svgz") => "SVG",
                 Some("dxf") => "DXF",
+                Some("cdr" | "cdt") => "CDR",
+                Some("cmx") => "CMX",
                 Some("pdf") => "PDF",
                 Some("eps" | "ps" | "ai") => "Vector",
                 _ => "Imported",
@@ -2436,6 +2450,7 @@ fn load_document_from_path(
                 doc,
                 writable: false,
                 source_kind: Some(label),
+                left_out: left_out_status(&warnings),
             })
         }
         Err(import_error) => {
@@ -2454,6 +2469,7 @@ fn load_document_from_path(
                     doc,
                     writable: true,
                     source_kind: None,
+                    left_out: String::new(),
                 })
                 .map_err(|_| import_error.to_string())
         }
@@ -2490,6 +2506,7 @@ impl StencilApp {
                         }
                         None => format!("opened {path}"),
                     };
+                    status.push_str(&opened.left_out);
                     opened.writable.then(|| path.to_string())
                 }
                 Err(e) => {
@@ -3302,6 +3319,7 @@ impl StencilApp {
                     }
                     None => format!("opened {path}"),
                 };
+                self.status.push_str(&opened.left_out);
             }
             Err(error) => self.status = format!("open: {error}"),
         }
@@ -5028,10 +5046,13 @@ impl StencilApp {
     pub fn import_svg(&mut self, path: std::path::PathBuf) {
         let options = self.import_options_for(&path);
         let name = path.to_string_lossy();
-        let result =
-            stencilcraft_import::import_file(&name, &options).map_err(|error| error.to_string());
+        let result = stencilcraft_import::import_file_with_warnings(&name, &options)
+            .map_err(|error| error.to_string());
         match result {
-            Ok(document) => self.add_imported_shapes(document, &name),
+            Ok((document, warnings)) => {
+                self.add_imported_shapes(document, &name);
+                self.status.push_str(&left_out_status(&warnings));
+            }
             Err(error) => self.status = error,
         }
     }
@@ -5411,6 +5432,9 @@ impl StencilApp {
                             "svg",
                             "svgz",
                             "dxf",
+                            "cdr",
+                            "cdt",
+                            "cmx",
                             "pdf",
                             "ai",
                             "eps",
@@ -5429,6 +5453,7 @@ impl StencilApp {
                     ("Silhouette Studio", &["studio3", "studio"]),
                     ("SVG", &["svg", "svgz"]),
                     ("DXF / PDF / AI / EPS", &["dxf", "pdf", "ai", "eps", "ps"]),
+                    ("CDR / CMX", &["cdr", "cdt", "cmx"]),
                 ]) {
                     self.open_document(&path.to_string_lossy());
                 }

@@ -487,6 +487,15 @@ instances are dropped. An SVG with text, a mask, a filter or CSS the importer ig
 imports without those parts; what was skipped is printed to the server's stderr (the CLI
 `import-svg` prints the same warnings). Convert text to paths first to keep it.
 
+`.cdr` drawings (versions 1 to 27, and `.cdt` templates) and `.cmx` files come in at their
+physical size. Pages sit side by side, the first one as the board (`import_file` into an
+open document adds their shapes, not the page frames). Layers split by outline colour (fill
+colour for a shape without an outline), one operation each, and groups and fill colours are
+kept. Outline widths, text, bitmaps, blend, contour and brush groups, hidden objects,
+objects beside the pages and guidelines are not imported, and clipping is not applied. What
+was left out is returned in `warnings`; the desktop shows it in the status line and the CLI
+prints it to stderr.
+
 `image_trace` turns a placed image into closed paths. `options` (all optional):
 
 | Option | Range | Default | Meaning |
