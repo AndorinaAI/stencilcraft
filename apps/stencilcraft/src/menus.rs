@@ -369,7 +369,7 @@ fn file(app: &StencilApp) -> Vec<MenuEntry<A>> {
         when(
             "Revert",
             A::RevertDoc,
-            app.open_path.is_some() && app.is_modified(),
+            app.open_path.is_some() && app.active_tab_has_unsaved_work(),
         ),
         SEP,
         item("Merge…", A::ImportSvg)
@@ -478,7 +478,7 @@ fn edit_menu(app: &StencilApp) -> Vec<MenuEntry<A>> {
             .into(),
         item("Redo", A::Redo)
             .shortcut(Chord::new(CMD_SHIFT, Key::Z))
-            .enabled(app.engine.can_redo())
+            .enabled(app.can_redo_action())
             .into(),
         SEP,
         item("Cut", A::Cut)

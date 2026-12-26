@@ -127,6 +127,32 @@ impl StencilApp {
         active + background
     }
 
+    /// Whether closing, reverting, or quitting the active tab would discard unsaved work.
+    pub(crate) fn active_tab_has_unsaved_work(&self) -> bool {
+        self.is_modified() || self.has_unsaved_pen_draft()
+    }
+
+    /// How many open document tabs have unsaved work that Close All or Quit would discard.
+    pub(crate) fn unsaved_work_tab_count(&self) -> usize {
+        let active = usize::from(self.active_tab_has_unsaved_work());
+        let background = self
+            .tabs
+            .entries
+            .iter()
+            .filter(|e| {
+                e.slot
+                    .as_ref()
+                    .is_some_and(|s| s.engine.doc != s.saved_document)
+            })
+            .count();
+        active + background
+    }
+
+    /// Whether any open tab has unsaved work that Close All or Quit would discard.
+    pub(crate) fn any_tab_has_unsaved_work(&self) -> bool {
+        self.unsaved_work_tab_count() > 0
+    }
+
     /// Write recovery snapshots for all modified open documents (defense-in-depth on exit).
     pub fn flush_all_recovery_snapshots(&mut self) {
         let Some(recovery) = self.stores.recovery.as_ref() else {
@@ -272,13 +298,11 @@ impl StencilApp {
         if self.pen_draft.is_none() {
             return true;
         }
-        let _ = self.finish_pen_draft(false, false);
+        let ok = self.finish_pen_draft(false, false);
         if self.pen_draft.is_none() {
             self.reset_pen_tool();
-            true
-        } else {
-            false
         }
+        ok
     }
 
     /// Show tab `id`'s document.
@@ -406,7 +430,7 @@ impl StencilApp {
     /// File › Close Tab (Ctrl+W) on tab `id`: asks first when it has unsaved changes.
     pub fn request_close_tab(&mut self, id: u64) {
         let modified = if id == self.tabs.active {
-            self.is_modified()
+            self.active_tab_has_unsaved_work()
         } else {
             self.tabs
                 .entries
@@ -471,7 +495,7 @@ impl StencilApp {
 
     /// File › Close All: closes every open tab, asking once when any tab has unsaved changes.
     pub fn request_close_all_tabs(&mut self) {
-        if self.any_tab_modified() {
+        if self.any_tab_has_unsaved_work() {
             self.tabs.pending_close_all = true;
         } else {
             self.close_all_tabs();
@@ -619,7 +643,7 @@ impl StencilApp {
         if !self.tabs.pending_close_all {
             return;
         }
-        let dirty_count = self.modified_tab_count();
+        let dirty_count = self.unsaved_work_tab_count();
         let mut open = true;
         let shown = Dialog::new("Discard unsaved changes?")
             .id_salt("discard-before-close-all")
@@ -651,7 +675,7 @@ impl StencilApp {
         if !self.pending_quit {
             return;
         }
-        let dirty_count = self.modified_tab_count();
+        let dirty_count = self.unsaved_work_tab_count();
         let mut open = true;
         let shown = Dialog::new("Discard unsaved changes?")
             .id_salt("discard-before-quit")

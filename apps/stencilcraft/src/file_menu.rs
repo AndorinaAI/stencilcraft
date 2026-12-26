@@ -241,7 +241,7 @@ impl StencilApp {
         if self.open_path.is_none() {
             return;
         }
-        if self.is_modified() {
+        if self.active_tab_has_unsaved_work() {
             self.pending_revert = true;
         } else {
             self.revert_document_now();

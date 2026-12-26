@@ -2011,6 +2011,7 @@ struct PenResumedPath {
     subpath_index: usize,
     subpaths: Vec<EditSubpath>,
     original_path: stencilcraft_geom::BezPath,
+    initial_draft: EditSubpath,
     kept: usize,
 }
 
@@ -3777,6 +3778,12 @@ impl StencilApp {
         source_path: Option<&str>,
     ) -> bool {
         if !self.tab_for_new_document() {
+            if let Some(source) = source_path.or(writable_path) {
+                self.status = format!(
+                    "could not open {source}: {}; open it again after resolving",
+                    self.status
+                );
+            }
             return false;
         }
         self.end_live_drafts();
@@ -4695,7 +4702,7 @@ impl StencilApp {
                 }
             };
         item(ui, "Undo", self.can_undo_action(), TopMenuAction::Undo);
-        item(ui, "Redo", self.engine.can_redo(), TopMenuAction::Redo);
+        item(ui, "Redo", self.can_redo_action(), TopMenuAction::Redo);
         Divider::horizontal().show(ui);
         if any {
             item(ui, "Cut", true, TopMenuAction::Cut);
@@ -5092,6 +5099,26 @@ impl StencilApp {
         self.engine.can_undo() || self.pen_drawing() || self.click_draft.is_some()
     }
 
+    /// Whether Redo can advance document history (disabled while a Pen draft is open).
+    pub(crate) fn can_redo_action(&self) -> bool {
+        !self.pen_drawing() && self.engine.can_redo()
+    }
+
+    /// Whether the live Pen tool holds uncommitted anchor edits that closing, reverting, or
+    /// quitting without committing would lose.
+    pub(crate) fn has_unsaved_pen_draft(&self) -> bool {
+        let Some(draft) = self.pen_draft.as_ref() else {
+            return false;
+        };
+        let Some(resumed) = self.pen_resumed.as_ref() else {
+            return draft.knots.len() >= 2;
+        };
+        let Some(existing) = self.engine.doc.get_shape(resumed.shape_id) else {
+            return false;
+        };
+        existing.path == resumed.original_path && *draft != resumed.initial_draft
+    }
+
     fn command_availability(&self) -> framework::CommandAvailability {
         let active = !self.send_mode && !self.modal_open() && !self.home.shown;
         let has_selection = !self.selected_shapes.is_empty()
@@ -5099,7 +5126,7 @@ impl StencilApp {
             || !self.selected_images.is_empty();
         framework::CommandAvailability {
             can_undo: active && self.can_undo_action(),
-            can_redo: active && self.engine.can_redo(),
+            can_redo: active && self.can_redo_action(),
             can_copy: active && has_selection,
             can_cut: active && has_selection,
             can_paste: active,
@@ -5883,6 +5910,10 @@ impl StencilApp {
                     .draft(self.pen_draft.as_ref().map(PenDraft::Own));
                 return false;
             }
+            let changed_draft = draft != resumed.initial_draft;
+            if !changed_draft {
+                return true;
+            }
             let mut next_subs = resumed.subpaths.clone();
             if let Some(slot) = next_subs.get_mut(resumed.subpath_index) {
                 *slot = draft;
@@ -6080,6 +6111,7 @@ impl StencilApp {
             subpath_index: knot_ref.subpath,
             subpaths,
             original_path,
+            initial_draft: resumed_draft.clone(),
             kept,
         });
         self.pen_draft = Some(resumed_draft);
@@ -6784,7 +6816,7 @@ impl StencilApp {
                 self.status = "dry run: generating the preview…".to_string();
             }
             TopMenuAction::Quit => {
-                if self.any_tab_modified() {
+                if self.any_tab_has_unsaved_work() {
                     self.pending_quit = true;
                 } else {
                     self.quit_requested = true;
@@ -7025,7 +7057,7 @@ impl StencilApp {
         let mut switch_theme_clicked = false;
 
         let can_undo = self.can_undo_action();
-        let can_redo = self.engine.can_redo();
+        let can_redo = self.can_redo_action();
         let (theme_icon, next_theme) = match self.theme {
             stencilcraft_ui_egui::ColorTheme::Dark => {
                 (IconId::new("sun"), stencilcraft_ui_egui::ColorTheme::Light)
@@ -11297,7 +11329,7 @@ impl eframe::App for StencilApp {
 
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         framework::close_path(ctx, || {
-            if self.quit_confirmed || !self.any_tab_modified() {
+            if self.quit_confirmed || !self.any_tab_has_unsaved_work() {
                 framework::CloseDecision::Close
             } else {
                 self.pending_quit = true;
@@ -18804,6 +18836,131 @@ profiles = [
         assert_eq!(app.tabs.entries.len(), 1);
         assert!(app.pen_draft.is_none());
         assert_eq!(app.engine.doc.shape_count(), 0);
+    }
+
+    #[test]
+    fn pen_close_and_close_all_prompt_for_uncommitted_pen_edits_on_saved_doc() {
+        let (ctx, mut app) = pen_harness();
+        let active = app.tabs.active;
+        let mut initial = stencilcraft_geom::BezPath::new();
+        initial.move_to((100.0, 120.0));
+        initial.line_to((180.0, 120.0));
+        app.run_command(Command::ShapeAddPath {
+            path: initial,
+            style: CutStyle::Cut,
+        });
+        app.saved_document = app.engine.doc.clone();
+        assert!(!app.is_modified());
+        frame(&ctx, &mut app, vec![], StencilApp::canvas_body);
+
+        // Resuming from knot 0 without changing any point is not unsaved work yet.
+        let p_start = app
+            .view
+            .world_to_screen(stencilcraft_geom::Point::new(100.0, 120.0));
+        let p_new = app
+            .view
+            .world_to_screen(stencilcraft_geom::Point::new(220.0, 160.0));
+        pen_click(&ctx, &mut app, p_start);
+        assert!(app.pen_resumed.is_some());
+        assert!(!app.has_unsaved_pen_draft());
+        app.request_close_tab(active);
+        assert_eq!(app.tabs.pending_close, None);
+
+        // Recreate saved open path, resume it, and add a 3rd anchor.
+        let mut saved_open = stencilcraft_geom::BezPath::new();
+        saved_open.move_to((100.0, 120.0));
+        saved_open.line_to((180.0, 120.0));
+        app.run_command(Command::ShapeAddPath {
+            path: saved_open,
+            style: CutStyle::Cut,
+        });
+        app.saved_document = app.engine.doc.clone();
+        app.active_tool = ActiveTool::Pen;
+        frame(&ctx, &mut app, vec![], StencilApp::canvas_body);
+        pen_click(&ctx, &mut app, p_start);
+        pen_click(&ctx, &mut app, p_new);
+        assert!(!app.is_modified());
+        assert!(app.has_unsaved_pen_draft());
+
+        app.request_close_tab(active);
+        assert_eq!(app.tabs.pending_close, Some(active));
+        app.tabs.pending_close = None;
+
+        app.request_close_all_tabs();
+        assert!(app.tabs.pending_close_all);
+        assert_eq!(app.unsaved_work_tab_count(), 1);
+    }
+
+    #[test]
+    fn pen_conflicted_resume_pauses_tab_switch_and_open_reports_retry() {
+        let (ctx, mut app) = pen_harness();
+        let tab1 = app.tabs.active;
+        let mut initial = stencilcraft_geom::BezPath::new();
+        initial.move_to((100.0, 120.0));
+        initial.line_to((180.0, 120.0));
+        app.run_command(Command::ShapeAddPath {
+            path: initial,
+            style: CutStyle::Cut,
+        });
+        assert!(app.open_blank_tab());
+        let tab2 = app.tabs.active;
+        app.switch_tab(tab1);
+        frame(&ctx, &mut app, vec![], StencilApp::canvas_body);
+
+        let p_end = app
+            .view
+            .world_to_screen(stencilcraft_geom::Point::new(180.0, 120.0));
+        let p_new = app
+            .view
+            .world_to_screen(stencilcraft_geom::Point::new(220.0, 160.0));
+        pen_click(&ctx, &mut app, p_end);
+        pen_click(&ctx, &mut app, p_new);
+        assert!(app.pen_resumed.is_some());
+
+        // External geometry change conflicts with resumed snapshot: first switch pauses so
+        // cancellation status stays visible, then the second switch proceeds cleanly.
+        app.run_command(Command::ShapeMove {
+            id: 1,
+            dx_mm: 20.0,
+            dy_mm: 0.0,
+        });
+        app.switch_tab(tab2);
+        assert_eq!(app.tabs.active, tab1);
+        assert!(app.pen_draft.is_none());
+        assert!(app.pen_resumed.is_none());
+        assert!(app.status.contains("changed"), "status={}", app.status);
+        app.switch_tab(tab2);
+        assert_eq!(app.tabs.active, tab2);
+
+        // When install_opened_document is refused due to a locked resumed draft, status tells
+        // the user the open/upload must be retried after resolving.
+        app.switch_tab(tab1);
+        frame(&ctx, &mut app, vec![], StencilApp::canvas_body);
+        let moved_end = app
+            .view
+            .world_to_screen(stencilcraft_geom::Point::new(200.0, 120.0));
+        let moved_new = app
+            .view
+            .world_to_screen(stencilcraft_geom::Point::new(240.0, 160.0));
+        pen_click(&ctx, &mut app, moved_end);
+        pen_click(&ctx, &mut app, moved_new);
+        app.engine.doc.get_shape_mut(1).expect("shape").locked = true;
+        assert!(!app.install_opened_document(
+            stencilcraft_doc::Document::default(),
+            None,
+            Some("upload.stencilcraft"),
+        ));
+        assert!(
+            app.status.contains("could not open upload.stencilcraft"),
+            "status={}",
+            app.status
+        );
+        assert!(app.status.contains("locked"), "status={}", app.status);
+        assert!(
+            app.status.contains("open it again after resolving"),
+            "status={}",
+            app.status
+        );
     }
 }
 
