@@ -60,6 +60,7 @@ tiny-skia = { workspace = true }
 craft-platform = { workspace = true, features = ["clipboard-system"] }
 # Which graphics backend the window starts on (DirectX 12 first on Windows).
 craft-gpu = { workspace = true, features = ["startup"] }
+craft-update = { workspace = true }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 rfd = { workspace = true, features = ["file-handle-inner"] }

@@ -58,6 +58,8 @@ craft-text = { git = "https://github.com/storytold/craft-libs", rev = "5e5c55bd3
 craft-keymap = { git = "https://github.com/storytold/craft-libs", rev = "5e5c55bd307bb2446c19c4a10037e222a72655af" }
 craft-menu = { git = "https://github.com/storytold/craft-libs", rev = "5e5c55bd307bb2446c19c4a10037e222a72655af" }
 craft-nightly = { git = "https://github.com/storytold/craft-libs", rev = "5e5c55bd307bb2446c19c4a10037e222a72655af" }
+# Help › Check for Updates…: the shared release check and result dialog (native only).
+craft-update = { git = "https://github.com/storytold/craft-libs", rev = "5e5c55bd307bb2446c19c4a10037e222a72655af", features = ["ui"] }
 craft-i18n = { git = "https://github.com/storytold/craft-libs", rev = "5e5c55bd307bb2446c19c4a10037e222a72655af" }
 craft-csv = { git = "https://github.com/storytold/craft-libs", rev = "5e5c55bd307bb2446c19c4a10037e222a72655af" }
 # Reuse VectorCraft's Session command engine and curve-preserving geometry. StencilCraft adapts its

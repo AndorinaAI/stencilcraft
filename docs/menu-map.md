@@ -317,4 +317,5 @@ Make screen. Users look here for connecting, materials, test cuts and the cut it
 | Documentation | F1 | SS (User's Manual) | have (no shortcut yet) | app |
 | Keyboard Shortcuts | — | ours | have | app |
 | Tutorials / first-run guide | — | SS | missing | app |
+| Check for Updates… | — | ours | have (native only; opens the release page, never installs) | app: `craft-update` check and result dialog |
 | About StencilCraft | — | ours | have | app |
