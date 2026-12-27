@@ -1573,6 +1573,22 @@ fn resolve_control_token(
     Ok(Some(token))
 }
 
+/// Selects the `eframe` persistence file without moving stable state when `viewport.app_id`
+/// changes to the reverse-DNS desktop entry ID.
+#[cfg(not(target_arch = "wasm32"))]
+fn eframe_persistence_path(
+    flavor: build_flavor::BuildFlavor,
+    nightly_config_dir: Option<std::path::PathBuf>,
+    stable_storage_dir: Option<std::path::PathBuf>,
+) -> Option<std::path::PathBuf> {
+    match flavor {
+        build_flavor::BuildFlavor::NightlyV1 => {
+            nightly_config_dir.map(|dir| dir.join("eframe.ron"))
+        }
+        build_flavor::BuildFlavor::Stable => stable_storage_dir.map(|dir| dir.join("app.ron")),
+    }
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 fn main() -> Result<(), String> {
     let argv: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
@@ -1679,7 +1695,8 @@ fn main() -> Result<(), String> {
     };
     let mut viewport = egui::ViewportBuilder::default()
         .with_inner_size([1120.0, 760.0])
-        .with_title(app_title);
+        .with_title(app_title)
+        .with_app_id(build_flavor::window_app_id(build_flavor::COMPILED));
 
     if let Ok(rgba) = craft_raster_codecs::common::decode_rgba(
         APP_ICON_PNG,
@@ -1708,13 +1725,20 @@ fn main() -> Result<(), String> {
         app.open_new_document(0);
     }
 
+    let app_name = if nightly {
+        "stencilcraft-nightly"
+    } else {
+        "stencilcraft"
+    };
     let mut options = eframe::NativeOptions {
         viewport,
         ..Default::default()
     };
-    if nightly {
-        options.persistence_path = profile::config_dir().map(|dir| dir.join("eframe.ron"));
-    }
+    options.persistence_path = eframe_persistence_path(
+        build_flavor::COMPILED,
+        profile::config_dir(),
+        eframe::storage_dir(app_name),
+    );
     // Windows: DirectX 12 alone when a graphics card supports it, so no Vulkan driver is loaded
     // (some Intel ones crash on load, #364). Without such a card craft-gpu keeps OpenGL in play,
     // and `WGPU_BACKEND` still wins.
@@ -1724,13 +1748,8 @@ fn main() -> Result<(), String> {
         craft_gpu::configure(setup);
     }
     let exit_session = session;
-    let app_id = if nightly {
-        "stencilcraft-nightly"
-    } else {
-        "stencilcraft"
-    };
     let result = eframe::run_native(
-        app_id,
+        app_name,
         options,
         Box::new(move |cc| {
             framework::install(cc, install_frame)?;
@@ -10506,6 +10525,42 @@ mod native_font_tests;
 mod tests {
     use super::*;
     use craft_behavior::dock::{Action, DockPlacement};
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn eframe_persistence_path_preserves_stable_and_nightly_locations() {
+        let nightly_dir = std::path::PathBuf::from("/tmp/stencilcraft-nightly-profile");
+        let stable_dir = std::path::PathBuf::from("/tmp/stencilcraft-stable-data");
+
+        assert_eq!(
+            eframe_persistence_path(
+                build_flavor::BuildFlavor::NightlyV1,
+                Some(nightly_dir.clone()),
+                Some(stable_dir.clone()),
+            ),
+            Some(nightly_dir.join("eframe.ron"))
+        );
+        assert_eq!(
+            eframe_persistence_path(
+                build_flavor::BuildFlavor::Stable,
+                Some(nightly_dir),
+                Some(stable_dir.clone()),
+            ),
+            Some(stable_dir.join("app.ron"))
+        );
+        assert_eq!(
+            eframe_persistence_path(build_flavor::BuildFlavor::NightlyV1, None, Some(stable_dir)),
+            None
+        );
+        assert_eq!(
+            eframe_persistence_path(
+                build_flavor::BuildFlavor::Stable,
+                Some(std::path::PathBuf::from("/tmp/unused")),
+                None,
+            ),
+            None
+        );
+    }
 
     #[test]
     fn failed_preferences_save_logs_operation_and_category_but_not_the_path() {

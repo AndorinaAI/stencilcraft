@@ -43,6 +43,15 @@ pub fn version_line(flavor: BuildFlavor, stable: &str, version: &str) -> String 
     }
 }
 
+/// The desktop window `app_id` matching the packaged `StartupWMClass` entry.
+#[cfg(not(target_arch = "wasm32"))]
+pub const fn window_app_id(flavor: BuildFlavor) -> &'static str {
+    match flavor {
+        BuildFlavor::Stable => APP_ID,
+        BuildFlavor::NightlyV1 => NIGHTLY_APP_ID,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{BuildFlavor, COMPILED, VERSION, needs_native_error, version_line, version_query};
@@ -120,5 +129,18 @@ mod tests {
                 )
             }
         }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn window_app_id_matches_the_packaged_desktop_class() {
+        assert_eq!(
+            super::window_app_id(BuildFlavor::Stable),
+            "ai.storyteller.stencilcraft"
+        );
+        assert_eq!(
+            super::window_app_id(BuildFlavor::NightlyV1),
+            "ai.storyteller.stencilcraft.nightly-v1"
+        );
     }
 }
