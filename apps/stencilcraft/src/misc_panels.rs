@@ -133,6 +133,12 @@ pub(crate) fn swatch_row(ui: &mut egui::Ui, id: &str, value: &mut Option<String>
 impl StencilApp {
     /// Step undo/redo until `done` commands are applied.
     pub fn history_go_to(&mut self, done: usize) {
+        if self.engine.undo_labels().len() == done {
+            return;
+        }
+        if self.pen_resumed.is_some() && !self.commit_live_pen_draft() {
+            return;
+        }
         let mut guard = 0;
         while self.engine.undo_labels().len() > done && guard < 1000 {
             if !self.engine.undo() {

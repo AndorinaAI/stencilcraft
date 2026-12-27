@@ -655,10 +655,16 @@ impl EffectsState {
 
 /// The live preview and what it was made from.
 pub struct EffectPreview {
-    command: Value,
+    kind: EffectKind,
+    params: Map<String, Value>,
+    selected_shapes: Vec<u64>,
+    selected_images: Vec<u64>,
+    selected_image: Option<u64>,
     source_doc: stencilcraft_doc::Document,
     pen_draft: Option<craft_draw::ui::pen::EditSubpath>,
     pen_resumed: Option<crate::PenResumedPath>,
+    #[cfg(test)]
+    pub(crate) command: Value,
     #[cfg(test)]
     pub(crate) doc: stencilcraft_doc::Document,
     pub result: Result<Vec<BezPath>, String>,
@@ -669,12 +675,12 @@ pub struct EffectPreview {
 impl StencilApp {
     /// Object on Path's two parts of the selection: the shape with the largest bounds is the
     /// path, the others are the objects copied along it.
-    fn object_and_path(&self) -> Result<(u64, Vec<u64>), String> {
+    fn object_and_path(&self, doc: &stencilcraft_doc::Document) -> Result<(u64, Vec<u64>), String> {
         if self.selected_shapes.len() < 2 {
             return Err("Select the objects and the path to place them on.".into());
         }
         let area = |id: &u64| {
-            self.engine.doc.get_shape(*id).map_or(0.0, |s| {
+            doc.get_shape(*id).map_or(0.0, |s| {
                 let b = stencilcraft_geom::Shape::bounding_box(&s.path);
                 b.width() * b.height()
             })
@@ -697,6 +703,15 @@ impl StencilApp {
     /// The command for `kind` with `params` on the current selection, as JSON.
     fn effect_command(
         &self,
+        kind: EffectKind,
+        params: &Map<String, Value>,
+    ) -> Result<Value, String> {
+        self.effect_command_in_doc(&self.engine.doc, kind, params)
+    }
+
+    fn effect_command_in_doc(
+        &self,
+        doc: &stencilcraft_doc::Document,
         kind: EffectKind,
         params: &Map<String, Value>,
     ) -> Result<Value, String> {
@@ -737,7 +752,7 @@ impl StencilApp {
                 params.insert("ids".into(), json!(ids));
             }
             Target::OnPath => {
-                let (path_id, ids) = self.object_and_path()?;
+                let (path_id, ids) = self.object_and_path(doc)?;
                 params.insert("path_id".into(), json!(path_id));
                 params.insert("ids".into(), json!(ids));
             }
@@ -751,7 +766,7 @@ impl StencilApp {
                             .and_then(Value::as_f64)
                             .unwrap_or(140.0),
                     );
-                    let board = &self.engine.doc.board;
+                    let board = &doc.board;
                     params.insert("x".into(), json!((board.width_mm - w) / 2.0));
                     params.insert("y".into(), json!((board.height_mm - h) / 2.0));
                 }
@@ -767,24 +782,12 @@ impl StencilApp {
     /// Rebuild the preview when the command or the document changed.
     pub(crate) fn refresh_effect_preview(&mut self, kind: EffectKind) {
         let params = self.effects.params(kind).clone();
-        let command = match self.effect_command(kind, &params) {
-            Ok(command) => command,
-            Err(e) => {
-                self.effect_preview = Some(EffectPreview {
-                    command: Value::Null,
-                    source_doc: self.engine.doc.clone(),
-                    pen_draft: self.pen_draft.clone(),
-                    pen_resumed: self.pen_resumed.clone(),
-                    #[cfg(test)]
-                    doc: self.engine.doc.clone(),
-                    result: Err(e),
-                    note: None,
-                });
-                return;
-            }
-        };
         if self.effect_preview.as_ref().is_some_and(|p| {
-            p.command == command
+            p.kind == kind
+                && p.params == params
+                && p.selected_shapes == self.selected_shapes
+                && p.selected_images == self.selected_images
+                && p.selected_image == self.selected_image
                 && p.source_doc == self.engine.doc
                 && p.pen_draft == self.pen_draft
                 && p.pen_resumed == self.pen_resumed
@@ -792,6 +795,28 @@ impl StencilApp {
             return;
         }
         let doc = self.preview_document_with_live_pen_draft();
+        let command = match self.effect_command_in_doc(&doc, kind, &params) {
+            Ok(command) => command,
+            Err(e) => {
+                self.effect_preview = Some(EffectPreview {
+                    kind,
+                    params,
+                    selected_shapes: self.selected_shapes.clone(),
+                    selected_images: self.selected_images.clone(),
+                    selected_image: self.selected_image,
+                    source_doc: self.engine.doc.clone(),
+                    pen_draft: self.pen_draft.clone(),
+                    pen_resumed: self.pen_resumed.clone(),
+                    #[cfg(test)]
+                    command: Value::Null,
+                    #[cfg(test)]
+                    doc,
+                    result: Err(e),
+                    note: None,
+                });
+                return;
+            }
+        };
         let mut note = None;
         let result = Self::effect_engine_command(&command).and_then(|cmd| {
             let mut scratch = Engine::new(doc.clone());
@@ -819,10 +844,16 @@ impl StencilApp {
             );
         }
         self.effect_preview = Some(EffectPreview {
-            command,
+            kind,
+            params,
+            selected_shapes: self.selected_shapes.clone(),
+            selected_images: self.selected_images.clone(),
+            selected_image: self.selected_image,
             source_doc: self.engine.doc.clone(),
             pen_draft: self.pen_draft.clone(),
             pen_resumed: self.pen_resumed.clone(),
+            #[cfg(test)]
+            command,
             #[cfg(test)]
             doc,
             result,
@@ -1043,7 +1074,7 @@ mod tests {
         }
         let ids: Vec<u64> = app.engine.doc.shapes().map(|s| s.id).collect();
         app.set_selection(ids.clone());
-        let (path, objects) = app.object_and_path().expect("two shapes");
+        let (path, objects) = app.object_and_path(&app.engine.doc).expect("two shapes");
         assert_eq!(path, ids[0], "the larger rectangle is the path");
         assert_eq!(objects, vec![ids[1]]);
         let mut params = defaults(EffectKind::ObjectOnPath);
@@ -1055,7 +1086,10 @@ mod tests {
             "copies along the path"
         );
         app.set_selection([ids[0]]);
-        assert!(app.object_and_path().is_err(), "one shape is not enough");
+        assert!(
+            app.object_and_path(&app.engine.doc).is_err(),
+            "one shape is not enough"
+        );
     }
 
     #[test]
