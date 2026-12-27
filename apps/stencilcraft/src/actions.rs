@@ -82,6 +82,9 @@ impl StencilApp {
 
     /// Play action `index` on the selection; stops at the first step that fails.
     pub fn play_action(&mut self, index: usize) {
+        if self.pen_resumed.is_some() && !self.commit_live_pen_draft() {
+            return;
+        }
         let Some(action) = self.prefs.actions.get(index).cloned() else {
             return;
         };

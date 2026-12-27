@@ -339,6 +339,9 @@ impl StencilApp {
     }
 
     pub(crate) fn web_download_document(&mut self, copy_suffix: bool) {
+        if !copy_suffix && self.has_unsaved_pen_draft() && !self.commit_live_pen_draft() {
+            return;
+        }
         let suffix = if copy_suffix { " copy" } else { "" };
         let name = format!(
             "{}{suffix}.{}",

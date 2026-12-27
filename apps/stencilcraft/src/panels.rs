@@ -617,6 +617,9 @@ pub(crate) fn hint(ui: &mut egui::Ui, text: &str) {
 impl StencilApp {
     /// Run `command`; when it adds shapes, select them (with the old selection when `keep`).
     pub(crate) fn run_adding(&mut self, command: Command, keep: bool, done: &str) {
+        if self.pen_resumed.is_some() && !self.commit_live_pen_draft() {
+            return;
+        }
         match self.engine.run(command) {
             Ok(Effect::ShapesAdded { ids } | Effect::Selection { ids }) => {
                 let mut selection = if keep {

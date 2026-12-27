@@ -819,6 +819,9 @@ impl StencilApp {
 
     /// Run `kind` with its panel parameters on the selection (one undo step).
     pub fn apply_effect(&mut self, kind: EffectKind) {
+        if self.pen_resumed.is_some() && !self.commit_live_pen_draft() {
+            return;
+        }
         let params = self.effects.params(kind).clone();
         let command = self
             .effect_command(kind, &params)

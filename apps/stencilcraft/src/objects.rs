@@ -119,6 +119,9 @@ impl StencilApp {
     }
 
     fn copy_objects(&mut self, cut: bool) {
+        if self.pen_resumed.is_some() && !self.commit_live_pen_draft() {
+            return;
+        }
         if let Err(reason) = self.try_copy_objects(cut) {
             self.status = reason;
         }

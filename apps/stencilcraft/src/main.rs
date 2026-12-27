@@ -2730,6 +2730,28 @@ fn settings_error_category(error: &craft_settings::SettingsError) -> String {
     }
 }
 
+fn command_preserves_resumed_pen_draft(command: &Command) -> bool {
+    matches!(
+        command,
+        Command::LayerAdd { .. }
+            | Command::LayerSetVisible { .. }
+            | Command::KerfSet { .. }
+            | Command::DocumentSetBoard { .. }
+            | Command::Document(
+                DocumentCommand::LayerMove { .. }
+                    | DocumentCommand::LayerRename { .. }
+                    | DocumentCommand::LayerSetLocked { locked: false, .. }
+                    | DocumentCommand::LayerSetTemplate { .. }
+                    | DocumentCommand::LayerSetOperation { .. }
+                    | DocumentCommand::LayerSetColor { .. }
+                    | DocumentCommand::GuideLockAll { .. }
+                    | DocumentCommand::SnapSet { .. }
+                    | DocumentCommand::GroupMembers { .. }
+                    | DocumentCommand::GroupOf { .. }
+            )
+    )
+}
+
 impl StencilApp {
     pub fn new(open_path: Option<&str>) -> Self {
         let mut engine = stencilcraft_engine::Engine::default();
@@ -3638,6 +3660,14 @@ impl StencilApp {
         &mut self,
         command: Command,
     ) -> Result<stencilcraft_engine::Effect, stencilcraft_engine::EngineError> {
+        if self.pen_resumed.is_some()
+            && !command_preserves_resumed_pen_draft(&command)
+            && !self.commit_live_pen_draft()
+        {
+            return Err(stencilcraft_engine::EngineError::Invalid(
+                self.status.clone(),
+            ));
+        }
         let is_document = matches!(&command, Command::Document(_));
         match self.engine.run(command) {
             Ok(effect) => {
@@ -3662,6 +3692,9 @@ impl StencilApp {
             && other != self.tabs.active
         {
             self.status = "Choose a different file; this document is already open".to_owned();
+            return;
+        }
+        if self.has_unsaved_pen_draft() && !self.commit_live_pen_draft() {
             return;
         }
         match stencilcraft_doc::save_to(&self.engine.doc, &path) {
@@ -4040,6 +4073,9 @@ impl StencilApp {
 
     /// Run a command that adds shapes and select what it added.
     fn select_added(&mut self, command: Command) {
+        if self.pen_resumed.is_some() && !self.commit_live_pen_draft() {
+            return;
+        }
         match self.engine.run(command) {
             Ok(stencilcraft_engine::Effect::ShapesAdded { ids }) => {
                 self.path_selection = PathSelection::default();
@@ -4631,6 +4667,9 @@ impl StencilApp {
     }
 
     pub fn delete_selection(&mut self) {
+        if self.pen_resumed.is_some() && !self.commit_live_pen_draft() {
+            return;
+        }
         if self.selected_shapes.is_empty() && self.selected_images.is_empty() {
             if let Some(id) = self.selected_image.take() {
                 self.run_command(Command::ImageRemove { id });
@@ -5534,6 +5573,9 @@ impl StencilApp {
     }
 
     pub fn run_pathfinder(&mut self, operation: BooleanOperation) {
+        if self.pen_resumed.is_some() && !self.commit_live_pen_draft() {
+            return;
+        }
         let ids = self.selected_shapes.clone();
         match self.engine.run(Command::ShapePathfinder { ids, operation }) {
             Ok(stencilcraft_engine::Effect::ShapesAdded { ids }) => {
@@ -5982,6 +6024,17 @@ impl StencilApp {
             }
         }
         true
+    }
+
+    pub(crate) fn commit_live_pen_draft(&mut self) -> bool {
+        if self.pen_draft.is_none() {
+            return true;
+        }
+        let ok = self.finish_pen_draft(false, false);
+        if self.pen_draft.is_none() {
+            self.reset_pen_tool();
+        }
+        ok
     }
 
     pub(crate) fn commit_pen_draft_from_ui(&mut self, force_close: bool) {
@@ -6685,6 +6738,9 @@ impl StencilApp {
                 }));
             }
             TopMenuAction::CenterToPage => {
+                if self.pen_resumed.is_some() && !self.commit_live_pen_draft() {
+                    return;
+                }
                 // One move of the whole selection, so one shape works and it is one undo step.
                 if let Some(bounds) = stencilcraft_ui_egui::selected_world_bounds(
                     &self.engine.doc,
@@ -18385,6 +18441,201 @@ profiles = [
     }
 
     #[test]
+    fn pen_save_commits_unsaved_resumed_draft_and_aborts_when_commit_fails() {
+        let dir = std::env::temp_dir().join(format!(
+            "sc-pen-save-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir(&dir).unwrap();
+        let path1 = dir
+            .join("first.stencilcraft")
+            .to_string_lossy()
+            .into_owned();
+        let path2 = dir
+            .join("second.stencilcraft")
+            .to_string_lossy()
+            .into_owned();
+
+        // 1. Saving commits a dirty resumed draft and writes the new anchor.
+        let (ctx, mut app) = pen_harness();
+        let mut initial = stencilcraft_geom::BezPath::new();
+        initial.move_to((100.0, 120.0));
+        initial.line_to((180.0, 120.0));
+        app.run_command(Command::ShapeAddPath {
+            path: initial,
+            style: CutStyle::Cut,
+        });
+        frame(&ctx, &mut app, vec![], StencilApp::canvas_body);
+        let p_end = app
+            .view
+            .world_to_screen(stencilcraft_geom::Point::new(180.0, 120.0));
+        let p_new = app
+            .view
+            .world_to_screen(stencilcraft_geom::Point::new(220.0, 160.0));
+        pen_click(&ctx, &mut app, p_end);
+        pen_click(&ctx, &mut app, p_new);
+        assert!(app.has_unsaved_pen_draft());
+
+        app.save_to(path1.clone());
+        assert_eq!(app.status, "saved");
+        assert!(app.pen_draft.is_none());
+        assert!(app.pen_resumed.is_none());
+        assert!(!app.active_tab_has_unsaved_work());
+        let saved_doc = stencilcraft_doc::load_from(&path1).unwrap();
+        let saved_subs = stencilcraft_ui_egui::bezpath_to_edit_subpaths(
+            &saved_doc.get_shape(1).expect("shape 1").path,
+        );
+        assert_eq!(saved_subs.first().map(|s| s.knots.len()), Some(3));
+
+        // 2. A 1-knot brand-new draft is not unsaved work, so saving leaves it alive.
+        let p_single = app
+            .view
+            .world_to_screen(stencilcraft_geom::Point::new(50.0, 50.0));
+        pen_click(&ctx, &mut app, p_single);
+        assert_eq!(app.pen_draft.as_ref().map(|d| d.knots.len()), Some(1));
+        assert!(!app.has_unsaved_pen_draft());
+        app.save_to(path1.clone());
+        assert_eq!(app.status, "saved");
+        assert_eq!(app.pen_draft.as_ref().map(|d| d.knots.len()), Some(1));
+
+        // 3. When committing fails (layer locked directly behind the draft), Save aborts.
+        let (ctx2, mut app2) = pen_harness();
+        let mut initial2 = stencilcraft_geom::BezPath::new();
+        initial2.move_to((100.0, 120.0));
+        initial2.line_to((180.0, 120.0));
+        app2.run_command(Command::ShapeAddPath {
+            path: initial2,
+            style: CutStyle::Cut,
+        });
+        frame(&ctx2, &mut app2, vec![], StencilApp::canvas_body);
+        let p_end2 = app2
+            .view
+            .world_to_screen(stencilcraft_geom::Point::new(180.0, 120.0));
+        let p_new2 = app2
+            .view
+            .world_to_screen(stencilcraft_geom::Point::new(220.0, 160.0));
+        pen_click(&ctx2, &mut app2, p_end2);
+        pen_click(&ctx2, &mut app2, p_new2);
+        app2.engine
+            .run(Command::Document(DocumentCommand::LayerSetLocked {
+                index: 0,
+                locked: true,
+            }))
+            .unwrap();
+        app2.save_to(path2.clone());
+        assert!(!std::path::Path::new(&path2).exists());
+        assert_ne!(app2.status, "saved");
+        assert!(app2.pen_draft.is_some());
+        assert!(app2.pen_resumed.is_some());
+
+        // Unlocking preserves the resumed draft, allowing Save to commit and write it.
+        app2.run_command(Command::Document(DocumentCommand::LayerSetLocked {
+            index: 0,
+            locked: false,
+        }));
+        assert!(app2.pen_draft.is_some());
+        assert!(app2.pen_resumed.is_some());
+        app2.save_to(path2.clone());
+        assert_eq!(app2.status, "saved");
+        assert!(app2.pen_draft.is_none());
+        assert!(app2.pen_resumed.is_none());
+        let saved_doc2 = stencilcraft_doc::load_from(&path2).unwrap();
+        let saved_subs2 = stencilcraft_ui_egui::bezpath_to_edit_subpaths(
+            &saved_doc2.get_shape(1).expect("shape 1").path,
+        );
+        assert_eq!(saved_subs2.first().map(|s| s.knots.len()), Some(3));
+
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn pen_center_to_page_commits_resumed_draft_before_centering() {
+        let (ctx, mut app) = pen_harness();
+        let mut initial = stencilcraft_geom::BezPath::new();
+        initial.move_to((100.0, 120.0));
+        initial.line_to((180.0, 120.0));
+        app.run_command(Command::ShapeAddPath {
+            path: initial,
+            style: CutStyle::Cut,
+        });
+        frame(&ctx, &mut app, vec![], StencilApp::canvas_body);
+        let p_end = app
+            .view
+            .world_to_screen(stencilcraft_geom::Point::new(180.0, 120.0));
+        let p_new = app
+            .view
+            .world_to_screen(stencilcraft_geom::Point::new(220.0, 160.0));
+        pen_click(&ctx, &mut app, p_end);
+        pen_click(&ctx, &mut app, p_new);
+        assert!(app.pen_resumed.is_some());
+
+        app.handle_menu_action(TopMenuAction::CenterToPage);
+        assert!(app.pen_draft.is_none());
+        assert!(app.pen_resumed.is_none());
+        let shape = app.engine.doc.get_shape(1).expect("shape 1");
+        let subs = stencilcraft_ui_egui::bezpath_to_edit_subpaths(&shape.path);
+        assert_eq!(subs.first().map(|s| s.knots.len()), Some(3));
+        let centre = shape.bounds().expect("bounds").center();
+        assert!(
+            (centre.x - app.engine.doc.board.width_mm / 2.0).abs() < 1e-5,
+            "x: {} vs {}",
+            centre.x,
+            app.engine.doc.board.width_mm / 2.0
+        );
+        assert!(
+            (centre.y - app.engine.doc.board.height_mm / 2.0).abs() < 1e-5,
+            "y: {} vs {}",
+            centre.y,
+            app.engine.doc.board.height_mm / 2.0
+        );
+    }
+
+    #[test]
+    fn pen_direct_engine_mutation_still_triggers_stale_target_guard() {
+        let (ctx, mut app) = pen_harness();
+        let mut initial = stencilcraft_geom::BezPath::new();
+        initial.move_to((100.0, 120.0));
+        initial.line_to((180.0, 120.0));
+        app.run_command(Command::ShapeAddPath {
+            path: initial,
+            style: CutStyle::Cut,
+        });
+        frame(&ctx, &mut app, vec![], StencilApp::canvas_body);
+        let p_end = app
+            .view
+            .world_to_screen(stencilcraft_geom::Point::new(180.0, 120.0));
+        let p_new = app
+            .view
+            .world_to_screen(stencilcraft_geom::Point::new(220.0, 160.0));
+        pen_click(&ctx, &mut app, p_end);
+        pen_click(&ctx, &mut app, p_new);
+        assert!(app.pen_resumed.is_some());
+
+        app.engine
+            .run(Command::ShapeMove {
+                id: 1,
+                dx_mm: 40.0,
+                dy_mm: 20.0,
+            })
+            .unwrap();
+        let moved_path = app
+            .engine
+            .doc
+            .get_shape(1)
+            .expect("moved shape")
+            .path
+            .clone();
+        app.commit_pen_draft_from_ui(false);
+        assert_eq!(app.engine.doc.get_shape(1).expect("shape").path, moved_path);
+        assert!(app.pen_draft.is_none());
+        assert!(app.pen_resumed.is_none());
+    }
+
+    #[test]
     fn pen_resumed_removing_subpath_remaps_hidden_contours_in_one_undo_step() {
         use craft_draw::ui::pen::KnotRef;
 
@@ -18667,11 +18918,13 @@ profiles = [
         );
 
         // Force an external change and verify show_send aborts on conflict instead of opening Send.
-        app.run_command(Command::ShapeMove {
-            id: 1,
-            dx_mm: 20.0,
-            dy_mm: 0.0,
-        });
+        app.engine
+            .run(Command::ShapeMove {
+                id: 1,
+                dx_mm: 20.0,
+                dy_mm: 0.0,
+            })
+            .unwrap();
         assert!(!app.show_send());
         assert!(!app.send_mode);
         assert!(app.pen_draft.is_none());
@@ -18919,11 +19172,13 @@ profiles = [
 
         // External geometry change conflicts with resumed snapshot: first switch pauses so
         // cancellation status stays visible, then the second switch proceeds cleanly.
-        app.run_command(Command::ShapeMove {
-            id: 1,
-            dx_mm: 20.0,
-            dy_mm: 0.0,
-        });
+        app.engine
+            .run(Command::ShapeMove {
+                id: 1,
+                dx_mm: 20.0,
+                dy_mm: 0.0,
+            })
+            .unwrap();
         app.switch_tab(tab2);
         assert_eq!(app.tabs.active, tab1);
         assert!(app.pen_draft.is_none());

@@ -73,6 +73,9 @@ impl StencilApp {
     /// Object › Clipping Mask › Make: the topmost selected shape clips every other selected
     /// shape (each keeps its own copy of the mask, so Release gives each back with its mask).
     pub fn make_clipping_mask(&mut self) {
+        if self.pen_resumed.is_some() && !self.commit_live_pen_draft() {
+            return;
+        }
         if self.selected_shapes.len() < 2 {
             self.status = "select the shapes and the mask above them".to_string();
             return;
