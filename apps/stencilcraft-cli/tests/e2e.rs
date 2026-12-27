@@ -17,6 +17,18 @@ fn bin() -> Command {
     Command::new(env!("CARGO_BIN_EXE_stencilcraft-cli"))
 }
 
+/// `stencilcraft-cli mcp` confined to `dir`, which the agent entry point requires.
+fn mcp_in(dir: &std::path::Path) -> Command {
+    let mut command = bin();
+    command
+        .arg("mcp")
+        .arg("--automation-read-root")
+        .arg(dir)
+        .arg("--automation-write-root")
+        .arg(dir);
+    command
+}
+
 fn ws_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../..")
@@ -198,8 +210,11 @@ fn run_tiles_the_poster_into_sheets() {
     }
 }
 
+const CONTROL_TOKEN: &str = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
+
 #[test]
 fn mcp_control_proxy_relays_to_the_desktop_socket() {
+    use craft_automation::security::{AuthStep, ServerHandshake};
     use std::net::TcpListener;
 
     // Stand in for the desktop app: answer each request line with a JSON-RPC result
@@ -213,14 +228,30 @@ fn mcp_control_proxy_relays_to_the_desktop_socket() {
                 return seen;
             };
             let mut reader = std::io::BufReader::new(stream.try_clone().expect("clone"));
+            let mut out = stream;
+            // The app only reads a request once the connection has signed in.
+            let mut handshake = ServerHandshake::new();
             let mut line = String::new();
+            loop {
+                line.clear();
+                if reader.read_line(&mut line).is_err() {
+                    return seen;
+                }
+                let (reply, step) = handshake.reply(line.trim(), CONTROL_TOKEN);
+                let _ = writeln!(out, "{reply}");
+                match step {
+                    AuthStep::Authenticated => break,
+                    AuthStep::Challenged => {}
+                    AuthStep::Rejected => return seen,
+                }
+            }
+            line.clear();
             if reader.read_line(&mut line).is_err() {
                 return seen;
             }
             let value: serde_json::Value =
                 serde_json::from_str(line.trim()).unwrap_or(serde_json::Value::Null);
             seen.push(line.trim().to_string());
-            let mut out = stream;
             if let Some(id) = value.get("id") {
                 let reply = serde_json::json!({
                     "jsonrpc": "2.0",
@@ -235,6 +266,8 @@ fn mcp_control_proxy_relays_to_the_desktop_socket() {
 
     let mut child = bin()
         .args(["mcp", "--control", &port.to_string()])
+        .env("STENCILCRAFT_CONTROL_TOKEN", CONTROL_TOKEN)
+        .env_remove("STENCILCRAFT_CONTROL_TOKEN_FILE")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -265,6 +298,185 @@ fn mcp_control_proxy_relays_to_the_desktop_socket() {
 }
 
 #[test]
+fn mcp_control_proxy_needs_a_token() {
+    let out = bin()
+        .args(["mcp", "--control", "9"])
+        .env_remove("STENCILCRAFT_CONTROL_TOKEN")
+        .env_remove("STENCILCRAFT_CONTROL_TOKEN_FILE")
+        .stdin(Stdio::null())
+        .output()
+        .ok()
+        .expect("runs");
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("--control-token"), "{stderr}");
+}
+
+#[test]
+fn mcp_control_proxy_sends_nothing_to_an_app_that_does_not_know_the_token() {
+    use std::net::TcpListener;
+    // A process that took the port without holding the token: it cannot prove the token, so
+    // the proxy must not send its proof or the request.
+    let listener = TcpListener::bind("127.0.0.1:0").ok().expect("bind a port");
+    let port = listener.local_addr().ok().expect("port").port();
+    let server = std::thread::spawn(move || {
+        let (stream, _) = listener.accept().expect("accept");
+        let mut reader = std::io::BufReader::new(stream.try_clone().expect("clone"));
+        let mut out = stream;
+        let mut seen = Vec::new();
+        let mut line = String::new();
+        while reader
+            .read_line(&mut line)
+            .ok()
+            .filter(|n| *n > 0)
+            .is_some()
+        {
+            seen.push(line.trim().to_string());
+            line.clear();
+            let wrong = "ab".repeat(32);
+            let _ = writeln!(
+                out,
+                "{}",
+                serde_json::json!({"id":1,"ok":true,"result":{"serverNonce":wrong,"serverProof":wrong}})
+            );
+        }
+        seen
+    });
+    let mut child = bin()
+        .args(["mcp", "--control", &port.to_string()])
+        .env("STENCILCRAFT_CONTROL_TOKEN", CONTROL_TOKEN)
+        .env_remove("STENCILCRAFT_CONTROL_TOKEN_FILE")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .ok()
+        .expect("proxy starts");
+    {
+        let stdin = child.stdin.as_mut().expect("stdin");
+        writeln!(stdin, r#"{{"jsonrpc":"2.0","id":5,"method":"ping"}}"#)
+            .ok()
+            .expect("write");
+    }
+    let out = child.wait_with_output().ok().expect("proxy exits");
+    let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert!(stdout.contains("did not prove"), "{stdout}");
+    let seen = server.join().ok().expect("server thread");
+    assert_eq!(seen.len(), 1, "only the challenge was sent: {seen:?}");
+    assert!(!seen[0].contains(CONTROL_TOKEN), "{seen:?}");
+}
+
+#[test]
+fn mcp_control_proxy_accepts_token_flags_token_file_and_help() {
+    use craft_automation::security::{AuthStep, ServerHandshake};
+    use std::net::TcpListener;
+
+    let help = bin()
+        .args(["mcp", "--help"])
+        .output()
+        .ok()
+        .expect("help runs");
+    let help_out = String::from_utf8_lossy(&help.stdout).into_owned();
+    expect_exit0(&help, &help_out);
+    assert!(help_out.contains("--control-token-file"), "{help_out}");
+
+    let unknown = bin()
+        .args(["mcp", "--control-token-extra", "value"])
+        .output()
+        .ok()
+        .expect("unknown flag runs");
+    expect_exit1(&unknown, "unknown --control-token-extra");
+
+    let dir = fresh_out_dir();
+    let token_file = dir.join("control.token");
+    std::fs::write(&token_file, format!("{CONTROL_TOKEN}\n")).expect("write token file");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&token_file, std::fs::Permissions::from_mode(0o600))
+            .expect("chmod 600");
+    }
+
+    // Conflicting inline token and token file are refused.
+    let conflict = bin()
+        .args([
+            "mcp",
+            "--control",
+            "9",
+            "--control-token",
+            CONTROL_TOKEN,
+            "--control-token-file",
+            &token_file.to_string_lossy(),
+        ])
+        .env_remove("STENCILCRAFT_CONTROL_TOKEN")
+        .env_remove("STENCILCRAFT_CONTROL_TOKEN_FILE")
+        .stdin(Stdio::null())
+        .output()
+        .ok()
+        .expect("conflict runs");
+    expect_exit1(&conflict, "conflicting token flags");
+
+    // Verify both `--control-token=TOKEN` and `--control-token-file PATH` relay cleanly.
+    let listener = TcpListener::bind("127.0.0.1:0").ok().expect("bind");
+    let port = listener.local_addr().ok().expect("port").port();
+    let server = std::thread::spawn(move || {
+        for _ in 0..2 {
+            let (stream, _) = listener.accept().expect("accept");
+            let mut reader = std::io::BufReader::new(stream.try_clone().expect("clone"));
+            let mut out = stream;
+            let mut handshake = ServerHandshake::new();
+            let mut line = String::new();
+            loop {
+                line.clear();
+                reader.read_line(&mut line).expect("read auth");
+                let (reply, step) = handshake.reply(line.trim(), CONTROL_TOKEN);
+                writeln!(out, "{reply}").expect("write auth");
+                match step {
+                    AuthStep::Authenticated => break,
+                    AuthStep::Challenged => {}
+                    AuthStep::Rejected => panic!("rejected: {reply}"),
+                }
+            }
+            line.clear();
+            reader.read_line(&mut line).expect("read req");
+            writeln!(out, r#"{{"jsonrpc":"2.0","id":7,"result":{{"ok":true}}}}"#)
+                .expect("write reply");
+        }
+    });
+
+    for extra_args in [
+        vec![format!("--control-token={CONTROL_TOKEN}")],
+        vec![
+            "--control-token-file".to_string(),
+            token_file.to_string_lossy().into_owned(),
+        ],
+    ] {
+        let mut child = bin()
+            .args(["mcp", "--control", &port.to_string()])
+            .args(&extra_args)
+            .env_remove("STENCILCRAFT_CONTROL_TOKEN")
+            .env_remove("STENCILCRAFT_CONTROL_TOKEN_FILE")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .ok()
+            .expect("proxy starts");
+        writeln!(
+            child.stdin.as_mut().expect("stdin"),
+            r#"{{"jsonrpc":"2.0","id":7,"method":"ping"}}"#
+        )
+        .ok()
+        .expect("write ping");
+        let out = child.wait_with_output().ok().expect("proxy exits");
+        let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+        expect_exit0(&out, &stdout);
+        assert!(stdout.contains("\"ok\":true"), "{stdout}");
+    }
+    server.join().expect("server finishes");
+}
+
+#[test]
 fn mcp_control_proxy_reports_a_dead_socket() {
     // Nothing is listening on this port: a request must come back as an error rather
     // than leaving the client waiting.
@@ -275,6 +487,8 @@ fn mcp_control_proxy_reports_a_dead_socket() {
     drop(listener);
     let mut child = bin()
         .args(["mcp", "--control", &port.to_string()])
+        .env("STENCILCRAFT_CONTROL_TOKEN", CONTROL_TOKEN)
+        .env_remove("STENCILCRAFT_CONTROL_TOKEN_FILE")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -575,6 +789,73 @@ fn trace_image_cli_imports_png_to_native_document() {
 }
 
 #[test]
+fn mail_merge_cli_fills_a_template_from_a_csv_file() {
+    use stencilcraft_engine::{Command as EngineCommand, Engine};
+    let dir = fresh_out_dir();
+    let template = dir.join("badge.stencilcraft");
+    let data = dir.join("guests.csv");
+    let merged = dir.join("badges.stencilcraft");
+    let mut engine = Engine::default();
+    for command in [
+        r#"{"command":"shape.add-rect","params":{"x":10,"y":10,"width":60,"height":30}}"#,
+        r#"{"command":"text.add","params":{"text":"{name} / {table}","font":{"family":"StencilCraft Single Line"},"size":24,"x":14,"y":28}}"#,
+    ] {
+        let command: EngineCommand = serde_json::from_str(command).expect("command parses");
+        engine.run(command).expect("template builds");
+    }
+    stencilcraft_doc::save_to(&engine.doc, &template.to_string_lossy()).expect("template saved");
+    std::fs::write(
+        &data,
+        "Name,Notes\r\n\"Lovelace, Ada\",vip\r\nGrace,\r\nKatherine,late\r\n",
+    )
+    .expect("csv written");
+
+    let run = |csv: &PathBuf, out: &PathBuf| {
+        let mut cmd = bin();
+        cmd.args([
+            "mail-merge",
+            "--in",
+            &template.to_string_lossy(),
+            "--csv",
+            &csv.to_string_lossy(),
+            "--out",
+            &out.to_string_lossy(),
+            "--columns",
+            "2",
+        ]);
+        cmd.output().expect("mail-merge command starts")
+    };
+    let out = run(&data, &merged);
+    let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+    expect_exit0(&out, &stdout);
+    assert!(
+        stdout.contains("placeholders with no column: table"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("columns not used: Notes"), "{stdout}");
+    let doc = stencilcraft_doc::load_from(&merged.to_string_lossy()).expect("merged document");
+    assert_eq!(doc.shape_count(), 6);
+    let texts: Vec<&str> = doc
+        .shapes()
+        .filter_map(|shape| shape.text.as_deref())
+        .map(|text| text.text.as_str())
+        .collect();
+    assert_eq!(
+        texts,
+        [
+            "Lovelace, Ada / {table}",
+            "Grace / {table}",
+            "Katherine / {table}"
+        ]
+    );
+
+    // A missing CSV is an error, and no document is written.
+    let never = dir.join("never.stencilcraft");
+    expect_exit1(&run(&dir.join("absent.csv"), &never), "absent csv");
+    assert!(!never.exists());
+}
+
+#[test]
 fn print_cut_cli_writes_registration_sheet() {
     let dir = fresh_out_dir();
     let target = dir.join("starter-print-cut.svg");
@@ -597,8 +878,7 @@ fn print_cut_cli_writes_registration_sheet() {
 #[test]
 fn mcp_stdio_interactive_handshake_and_tools() {
     use std::io::{BufRead, BufReader};
-    let mut child = bin()
-        .arg("mcp")
+    let mut child = mcp_in(&std::env::temp_dir())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
@@ -942,8 +1222,7 @@ fn export_gcode_parity_across_desktop_cli_and_mcp() {
 
     // MCP surface over stdio.
     let mcp_out = dir.join("mcp.gcode");
-    let mut child = bin()
-        .arg("mcp")
+    let mut child = mcp_in(&dir)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
@@ -1067,8 +1346,7 @@ fn mcp_process_executes_vectorcraft_primitives_and_undo_redo() {
         .map(serde_json::Value::to_string)
         .collect::<Vec<_>>()
         .join("\n");
-    let mut child = bin()
-        .arg("mcp")
+    let mut child = mcp_in(&std::env::temp_dir())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
@@ -1220,4 +1498,99 @@ fn import_trace_and_raster_pdf_exports() {
         .expect("starts");
     assert!(!bad.status.success());
     assert!(String::from_utf8_lossy(&bad.stderr).contains("threshold"));
+}
+
+#[test]
+fn mcp_refuses_to_start_without_both_roots() {
+    let dir = std::env::temp_dir();
+    for args in [
+        vec!["mcp"],
+        vec!["mcp", "--automation-read-root", dir.to_str().unwrap()],
+        vec!["mcp", "--automation-write-root", dir.to_str().unwrap()],
+    ] {
+        let out = bin().args(&args).output().expect("CLI starts");
+        assert!(!out.status.success(), "{args:?} must not start");
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("--automation-read-root"),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    let mixed = bin()
+        .args([
+            "mcp",
+            "--control",
+            "9",
+            "--automation-read-root",
+            dir.to_str().unwrap(),
+            "--automation-write-root",
+            dir.to_str().unwrap(),
+        ])
+        .output()
+        .expect("CLI starts");
+    assert!(!mixed.status.success(), "--control must reject root flags");
+    assert!(
+        String::from_utf8_lossy(&mixed.stderr).contains("--control takes no automation roots"),
+        "{}",
+        String::from_utf8_lossy(&mixed.stderr)
+    );
+}
+
+#[test]
+fn mcp_session_cannot_write_or_read_outside_its_roots() {
+    let base = std::env::temp_dir().join(format!("stencilcraft-mcp-roots-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let (read, write, outside) = (base.join("read"), base.join("write"), base.join("outside"));
+    for d in [&read, &write, &outside] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    let escape = outside.join("escaped.svg");
+    let mut requests = vec![
+        serde_json::json!({"id": 1, "method": "export.svg", "params": {"path": escape}}),
+        serde_json::json!({"id": 2, "method": "export.svg", "params": {"path": "../outside/escaped.svg"}}),
+        serde_json::json!({"id": 3, "method": "doc.open", "params": {"path": "/etc/hostname"}}),
+        serde_json::json!({"id": 4, "method": "export.svg", "params": {"path": "inside.svg"}}),
+    ];
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&outside, write.join("link")).unwrap();
+        requests.push(serde_json::json!({"id": 5, "method": "export.svg", "params": {"path": "link/escaped.svg"}}));
+    }
+    let input = requests
+        .iter()
+        .map(serde_json::Value::to_string)
+        .collect::<Vec<_>>()
+        .join("\n");
+    let mut child = bin()
+        .args(["mcp", "--automation-read-root"])
+        .arg(&read)
+        .arg("--automation-write-root")
+        .arg(&write)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("start MCP");
+    child
+        .stdin
+        .as_mut()
+        .unwrap()
+        .write_all(input.as_bytes())
+        .unwrap();
+    drop(child.stdin.take());
+    let out = child.wait_with_output().expect("MCP exits");
+    let lines: Vec<serde_json::Value> = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(|l| serde_json::from_str(l).expect("response line"))
+        .collect();
+    let refused = |id: u64| lines.iter().find(|l| l["id"] == id).expect("response")["ok"] == false;
+    assert!(refused(1) && refused(2) && refused(3), "{lines:?}");
+    assert!(!refused(4), "{lines:?}");
+    #[cfg(unix)]
+    assert!(refused(5), "{lines:?}");
+    assert!(
+        !escape.exists(),
+        "a file was written outside the write root"
+    );
+    assert!(write.join("inside.svg").exists());
+    let _ = std::fs::remove_dir_all(&base);
 }
