@@ -109,6 +109,9 @@ impl StencilApp {
         else {
             return;
         };
+        if self.has_unsaved_pen_draft() && !self.commit_live_pen_draft() {
+            return;
+        }
         self.status = match self
             .export_bytes(kind)
             .and_then(|bytes| std::fs::write(&path, bytes).map_err(|e| e.to_string()))
@@ -125,7 +128,8 @@ impl StencilApp {
         if self.tab_with_path(path).is_some() {
             return Err("Choose a different file; this document is already open".to_owned());
         }
-        stencilcraft_doc::save_to(&self.engine.doc, path).map_err(|e| e.to_string())
+        let doc = self.try_document_with_live_pen_draft()?;
+        stencilcraft_doc::save_to(&doc, path).map_err(|e| e.to_string())
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -221,6 +225,9 @@ impl StencilApp {
         ) else {
             return;
         };
+        if self.has_unsaved_pen_draft() && !self.commit_live_pen_draft() {
+            return;
+        }
         let ext = path
             .extension()
             .and_then(std::ffi::OsStr::to_str)
@@ -308,10 +315,10 @@ impl StencilApp {
     /// document and its file are unchanged.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn save_selection_dialog(&mut self) {
-        let Some(doc) = self.selection_document() else {
+        if self.selection_document().is_none() {
             self.status = "select shapes to save".to_string();
             return;
-        };
+        }
         let suggested = format!("selection.{}", stencilcraft_doc::FORMAT_EXTENSION);
         let Some(path) = self.picker.save(
             &[("StencilCraft", &[stencilcraft_doc::FORMAT_EXTENSION])],
@@ -324,6 +331,13 @@ impl StencilApp {
             self.status = "Choose a different file; this document is already open".to_owned();
             return;
         }
+        if self.has_unsaved_pen_draft() && !self.commit_live_pen_draft() {
+            return;
+        }
+        let Some(doc) = self.selection_document() else {
+            self.status = "select shapes to save".to_string();
+            return;
+        };
         self.status = match stencilcraft_doc::save_to(&doc, &path) {
             Ok(()) => format!("saved the selection to {path}"),
             Err(e) => e.to_string(),

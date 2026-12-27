@@ -656,7 +656,7 @@ impl EffectsState {
 /// The live preview and what it was made from.
 pub struct EffectPreview {
     command: Value,
-    doc: stencilcraft_doc::Document,
+    pub(crate) doc: stencilcraft_doc::Document,
     pub result: Result<Vec<BezPath>, String>,
     /// A note about the preview, such as a packer falling back to bounding boxes.
     pub note: Option<String>,
@@ -761,14 +761,15 @@ impl StencilApp {
     }
 
     /// Rebuild the preview when the command or the document changed.
-    fn refresh_effect_preview(&mut self, kind: EffectKind) {
+    pub(crate) fn refresh_effect_preview(&mut self, kind: EffectKind) {
+        let doc = self.preview_document_with_live_pen_draft();
         let params = self.effects.params(kind).clone();
         let command = match self.effect_command(kind, &params) {
             Ok(command) => command,
             Err(e) => {
                 self.effect_preview = Some(EffectPreview {
                     command: Value::Null,
-                    doc: self.engine.doc.clone(),
+                    doc,
                     result: Err(e),
                     note: None,
                 });
@@ -778,11 +779,10 @@ impl StencilApp {
         if self
             .effect_preview
             .as_ref()
-            .is_some_and(|p| p.command == command && p.doc == self.engine.doc)
+            .is_some_and(|p| p.command == command && p.doc == doc)
         {
             return;
         }
-        let doc = self.engine.doc.clone();
         let mut note = None;
         let result = Self::effect_engine_command(&command).and_then(|cmd| {
             let mut scratch = Engine::new(doc.clone());
