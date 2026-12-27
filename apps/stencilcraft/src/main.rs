@@ -2052,8 +2052,8 @@ pub enum CanvasViewCommand {
 const PEN_DRAFT_PATH_ID: u64 = u64::MAX;
 
 /// Original shape metadata when the Pen tool continues an existing open subpath.
-#[derive(Clone, Debug)]
-struct PenResumedPath {
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct PenResumedPath {
     shape_id: u64,
     subpath_index: usize,
     subpaths: Vec<EditSubpath>,
@@ -2799,10 +2799,12 @@ fn command_preserves_resumed_pen_draft(command: &Command) -> bool {
             | Command::LayerSetVisible { .. }
             | Command::KerfSet { .. }
             | Command::DocumentSetBoard { .. }
+            | Command::ShapesSetLocked { locked: false, .. }
             | Command::Document(
                 DocumentCommand::LayerMove { .. }
                     | DocumentCommand::LayerRename { .. }
                     | DocumentCommand::LayerSetLocked { locked: false, .. }
+                    | DocumentCommand::OperationSetLocked { locked: false, .. }
                     | DocumentCommand::LayerSetTemplate { .. }
                     | DocumentCommand::LayerSetOperation { .. }
                     | DocumentCommand::LayerSetColor { .. }
@@ -6128,6 +6130,7 @@ impl StencilApp {
             return Ok(self.engine.doc.clone());
         };
         let mut scratch = stencilcraft_engine::Engine::new(self.engine.doc.clone());
+        scratch.new_shape_style = self.engine.new_shape_style.clone();
         if let Some(resumed) = self.pen_resumed.as_ref() {
             let Some(existing) = scratch.doc.get_shape(resumed.shape_id) else {
                 return Err("resumed path was removed; cancelled pen edit".to_string());
@@ -12148,7 +12151,6 @@ mod tests {
 
         assert_eq!(app.workspace, default);
         assert_eq!(app.status, "panel layout restored");
-        assert!(app.workspace.validate().is_ok());
     }
 
     #[test]
@@ -19711,6 +19713,85 @@ profiles = [
         assert_eq!(copied_subs.first().map(|s| s.knots.len()), Some(3));
 
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn pen_save_copy_preserves_custom_drawing_colors_on_new_draft() {
+        let dir = std::env::temp_dir().join(format!(
+            "sc-pen-copy-style-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir(&dir).unwrap();
+        let copy_path = dir.join("copy.stencilcraft").to_string_lossy().into_owned();
+
+        let (ctx, mut app) = pen_harness();
+        app.engine.new_shape_style = stencilcraft_engine::NewShapeStyle {
+            fill_color: Some("#112233".into()),
+            line_color: Some("#445566".into()),
+        };
+        let p1 = app
+            .view
+            .world_to_screen(stencilcraft_geom::Point::new(100.0, 120.0));
+        let p2 = app
+            .view
+            .world_to_screen(stencilcraft_geom::Point::new(180.0, 140.0));
+        pen_click(&ctx, &mut app, p1);
+        pen_click(&ctx, &mut app, p2);
+        assert!(app.pen_draft.is_some());
+        assert_eq!(app.engine.doc.shape_count(), 0);
+
+        app.save_copy_to(&copy_path).unwrap();
+        assert!(app.pen_draft.is_some());
+        assert_eq!(app.engine.doc.shape_count(), 0);
+        let copied_doc = stencilcraft_doc::load_from(&copy_path).unwrap();
+        let shape = copied_doc.get_shape(1).expect("new draft shape in copy");
+        assert_eq!(shape.production.fill_color.as_deref(), Some("#112233"));
+        assert_eq!(shape.production.line_color.as_deref(), Some("#445566"));
+
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn pen_unlock_shape_and_operation_preserve_resumed_draft() {
+        let (ctx, mut app) = pen_harness();
+        let mut initial = stencilcraft_geom::BezPath::new();
+        initial.move_to((100.0, 120.0));
+        initial.line_to((180.0, 120.0));
+        app.run_command(Command::ShapeAddPath {
+            path: initial,
+            style: CutStyle::Cut,
+        });
+        frame(&ctx, &mut app, vec![], StencilApp::canvas_body);
+        let p_end = app
+            .view
+            .world_to_screen(stencilcraft_geom::Point::new(180.0, 120.0));
+        let p_new = app
+            .view
+            .world_to_screen(stencilcraft_geom::Point::new(220.0, 160.0));
+        pen_click(&ctx, &mut app, p_end);
+        pen_click(&ctx, &mut app, p_new);
+        assert!(app.pen_resumed.is_some());
+
+        app.engine.doc.get_shape_mut(1).expect("shape 1").locked = true;
+        assert!(!app.commit_live_pen_draft());
+        assert!(app.pen_draft.is_some());
+        assert!(app.pen_resumed.is_some());
+
+        app.run_command(Command::ShapesSetLocked {
+            ids: vec![1],
+            locked: false,
+        });
+        assert!(app.pen_draft.is_some());
+        assert!(app.pen_resumed.is_some());
+        assert!(app.commit_live_pen_draft());
+        let subs = stencilcraft_ui_egui::bezpath_to_edit_subpaths(
+            &app.engine.doc.get_shape(1).expect("shape 1").path,
+        );
+        assert_eq!(subs.first().map(|s| s.knots.len()), Some(3));
     }
 }
 

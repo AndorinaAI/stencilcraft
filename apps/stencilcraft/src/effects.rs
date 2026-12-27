@@ -656,6 +656,10 @@ impl EffectsState {
 /// The live preview and what it was made from.
 pub struct EffectPreview {
     command: Value,
+    source_doc: stencilcraft_doc::Document,
+    pen_draft: Option<craft_draw::ui::pen::EditSubpath>,
+    pen_resumed: Option<crate::PenResumedPath>,
+    #[cfg(test)]
     pub(crate) doc: stencilcraft_doc::Document,
     pub result: Result<Vec<BezPath>, String>,
     /// A note about the preview, such as a packer falling back to bounding boxes.
@@ -762,27 +766,32 @@ impl StencilApp {
 
     /// Rebuild the preview when the command or the document changed.
     pub(crate) fn refresh_effect_preview(&mut self, kind: EffectKind) {
-        let doc = self.preview_document_with_live_pen_draft();
         let params = self.effects.params(kind).clone();
         let command = match self.effect_command(kind, &params) {
             Ok(command) => command,
             Err(e) => {
                 self.effect_preview = Some(EffectPreview {
                     command: Value::Null,
-                    doc,
+                    source_doc: self.engine.doc.clone(),
+                    pen_draft: self.pen_draft.clone(),
+                    pen_resumed: self.pen_resumed.clone(),
+                    #[cfg(test)]
+                    doc: self.engine.doc.clone(),
                     result: Err(e),
                     note: None,
                 });
                 return;
             }
         };
-        if self
-            .effect_preview
-            .as_ref()
-            .is_some_and(|p| p.command == command && p.doc == doc)
-        {
+        if self.effect_preview.as_ref().is_some_and(|p| {
+            p.command == command
+                && p.source_doc == self.engine.doc
+                && p.pen_draft == self.pen_draft
+                && p.pen_resumed == self.pen_resumed
+        }) {
             return;
         }
+        let doc = self.preview_document_with_live_pen_draft();
         let mut note = None;
         let result = Self::effect_engine_command(&command).and_then(|cmd| {
             let mut scratch = Engine::new(doc.clone());
@@ -811,6 +820,10 @@ impl StencilApp {
         }
         self.effect_preview = Some(EffectPreview {
             command,
+            source_doc: self.engine.doc.clone(),
+            pen_draft: self.pen_draft.clone(),
+            pen_resumed: self.pen_resumed.clone(),
+            #[cfg(test)]
             doc,
             result,
             note,
