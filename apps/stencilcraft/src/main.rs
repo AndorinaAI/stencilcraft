@@ -101,6 +101,8 @@ mod rows;
 use rows::{GeoKey, Highlight, OpKey, TagTarget};
 mod find_replace;
 mod spelling;
+#[cfg(not(target_arch = "wasm32"))]
+mod updates;
 
 /// The menu bar (Silhouette Studio order plus Illustrator-grade items; docs/menu-map.md).
 mod menus;
@@ -1262,6 +1264,9 @@ pub enum TopMenuAction {
     HelpCheatsheet,
     HelpFileCompatibility,
     HelpAbout,
+    /// Help › Check for Updates…: a check the user asks for, answered in a dialog.
+    #[cfg(not(target_arch = "wasm32"))]
+    HelpCheckForUpdates,
     /// Object › Create Trim Marks: corner crop lines around the selection.
     CreateTrimMarks,
     /// Object › Path › Split Into Grid…: open the Split Into Grid dialog.
@@ -2244,6 +2249,8 @@ pub struct StencilApp {
     pub spelling: Option<craft_text::ui::spelling::CheckSpellingDialog>,
     /// Edit › Find and Replace… and Find Next state.
     pub find_replace: find_replace::FindReplaceState,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub update_check: updates::UpdateCheck,
     pub selection_name_draft: String,
     /// The mat before Load Type › Without Mat / Roll, for On Mat.
     pub mat_before_unload: Option<stencilcraft_machine::Mat>,
@@ -2874,6 +2881,8 @@ impl StencilApp {
             measure_line: None,
             spelling: None,
             find_replace: find_replace::FindReplaceState::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            update_check: updates::UpdateCheck::default(),
             confirm_restore_defaults: false,
             import_error: None,
             last_shown_panel: None,
@@ -5034,6 +5043,10 @@ impl StencilApp {
 
     /// Whether an application modal dialog is currently open.
     pub(crate) fn modal_open(&self) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.update_check.is_open() {
+            return true;
+        }
         self.new_doc.open
             || self.tabs.pending_close.is_some()
             || self.tabs.pending_close_all
@@ -6476,6 +6489,8 @@ impl StencilApp {
                     Some(design_file_compatibility::ReferenceVendor::default());
             }
             TopMenuAction::HelpAbout => self.about_open = true,
+            #[cfg(not(target_arch = "wasm32"))]
+            TopMenuAction::HelpCheckForUpdates => self.check_for_updates(),
             TopMenuAction::HelpManual | TopMenuAction::HelpCheatsheet => {
                 self.status = "StencilCraft: clean-room Rust cut preparation".to_string();
             }
@@ -10478,6 +10493,8 @@ impl eframe::App for StencilApp {
         self.custom_dictionary_dialog(ui);
         self.find_replace_dialog(ui);
         contributors::about(ui, &mut self.about_open);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.update_check_dialog(ui);
         self.file_info_dialog(ui);
         self.keyboard_shortcuts_dialog(ui);
         self.split_grid_dialog(ui);

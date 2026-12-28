@@ -32,6 +32,7 @@ modules:
       - cargo --offline build --release --locked -p stencilcraft -p stencilcraft-cli
       - install -Dm755 target/release/stencilcraft /app/bin/stencilcraft
       - install -Dm755 target/release/stencilcraft-cli /app/bin/stencilcraft-cli
+      - install -Dm644 -t /app/share/doc/stencilcraft NOTICE ATTRIBUTION.md
       - install -Dm644 packaging/linux/ai.storyteller.stencilcraft.desktop /app/share/applications/ai.storyteller.stencilcraft.desktop
       - install -Dm644 packaging/linux/ai.storyteller.stencilcraft.mime.xml /app/share/mime/packages/ai.storyteller.stencilcraft.xml
       - mkdir -p /app/share/icons && cp -R assets/app-icon/hicolor /app/share/icons/

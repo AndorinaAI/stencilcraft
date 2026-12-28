@@ -210,10 +210,10 @@ if has appimage; then
   APPDIR="$WORK/StencilCraft.AppDir"
   cp -R "$STAGE" "$APPDIR"
   mv "$APPDIR/usr/share/doc" "$WORK/doc-unused"
-  # Keep the third-party runtime notice after dropping the full documentation tree.
-  if [[ -f "$ROOT/NOTICE" ]]; then
-    install -Dm644 "$ROOT/NOTICE" "$APPDIR/usr/share/doc/stencilcraft/NOTICE"
-  fi
+  # Keep the runtime notice and its source and licence inventory together.
+  for f in NOTICE ATTRIBUTION.md; do
+    install -Dm644 "$ROOT/$f" "$APPDIR/usr/share/doc/stencilcraft/$f"
+  done
   if [[ "$IS_NIGHTLY" = 1 ]]; then
     APPIMAGE_ID="$APP_ID.nightly-v1"
     cat >"$APPDIR/AppRun" <<'APPRUN'

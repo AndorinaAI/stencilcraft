@@ -1702,6 +1702,8 @@ fn help() -> Vec<MenuEntry<A>> {
         item("Tutorials", A::HelpManual).into(),
         item("Design File Compatibility", A::HelpFileCompatibility).into(),
         SEP,
+        #[cfg(not(target_arch = "wasm32"))]
+        item("Check for Updates…", A::HelpCheckForUpdates).into(),
         item("About StencilCraft", A::HelpAbout).into(),
     ]
 }

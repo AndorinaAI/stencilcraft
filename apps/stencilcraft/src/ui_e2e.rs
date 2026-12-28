@@ -2107,3 +2107,56 @@ fn locked_operation_reports_locked_state_in_row_source() {
         "locked operation must report toggled=true so the UI toggle can unlock it"
     );
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn update_check_keeps_undo_in_the_editor_until_dismissed() {
+    use craft_keymap::{Key, Mods};
+    use craft_update::{pins::Pins, updater::Updater};
+    let mut h = boot_app();
+    h.state_mut().run_command(Command::ShapeAddRect {
+        x: 10.0,
+        y: 10.0,
+        width: 40.0,
+        height: 30.0,
+    });
+    h.run_steps(5);
+    let pins =
+        std::env::temp_dir().join(format!("stencil-update-undo-{}.json", std::process::id()));
+    Pins::default().save(&pins).expect("isolated fixture");
+    let (tx, rx) = std::sync::mpsc::channel::<()>();
+    let rx = std::sync::Mutex::new(rx);
+    let update = &mut h.state_mut().update_check;
+    update.updater_for_tests = Some(
+        Updater::new(&crate::updates::APP, "0.1.1")
+            .with_pins_path(&pins)
+            .with_source(std::sync::Arc::new(move || {
+                let _ = rx
+                    .lock()
+                    .expect("test channel")
+                    .recv_timeout(std::time::Duration::from_secs(30));
+                Ok(None)
+            })),
+    );
+    update.open(crate::build_flavor::BuildFlavor::Stable, "0.1.1");
+    h.run_steps(5);
+    assert!(h.state().modal_open());
+    assert!(h.query_by_label("Check Again").is_none());
+    press_chord(&mut h, Mods::CMD, Key::Z);
+    assert_eq!(h.state().engine.doc.shape_count(), 1);
+    tx.send(()).expect("complete simulated request");
+    for _ in 0..50 {
+        h.run_steps(2);
+        if h.query_by_label("Check Again").is_some() {
+            break;
+        }
+    }
+    h.get_by_label("Check Again");
+    press_chord(&mut h, Mods::CMD, Key::Z);
+    assert_eq!(h.state().engine.doc.shape_count(), 1);
+    press_chord(&mut h, Mods::NONE, Key::Escape);
+    assert!(!h.state().modal_open());
+    press_chord(&mut h, Mods::CMD, Key::Z);
+    assert_eq!(h.state().engine.doc.shape_count(), 0);
+    let _ = std::fs::remove_file(pins);
+}
