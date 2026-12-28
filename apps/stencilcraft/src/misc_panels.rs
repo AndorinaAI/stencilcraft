@@ -142,6 +142,12 @@ impl StencilApp {
             self.status = "finish or cancel the pen edit before redoing history".to_string();
             return;
         }
+        if will_record && self.engine.can_redo() {
+            self.status =
+                "finish or cancel the pen edit before jumping history while redo steps are pending"
+                    .to_string();
+            return;
+        }
         if done == 0 && will_record && before >= self.engine.undo_limit() {
             self.status =
                 "finish or cancel the pen edit before returning to the oldest history step"
@@ -177,23 +183,34 @@ impl StencilApp {
         let undo = self.engine.undo_labels();
         let redo = self.engine.redo_labels();
         let done = undo.len();
-        let redo_blocked = self.has_unsaved_pen_draft();
-        let oldest_blocked = redo_blocked && done >= self.engine.undo_limit();
+        let dirty_pen = self.has_unsaved_pen_draft();
+        let has_redo = !redo.is_empty();
+        let back_blocked = dirty_pen && has_redo;
+        let oldest_blocked = dirty_pen && done >= self.engine.undo_limit();
         let mut start = HistoryRow::state(0, crate::i18n::t("Start"));
-        if oldest_blocked {
+        if back_blocked {
+            start = start.tip(crate::i18n::t(
+                "Finish or cancel the pen edit before jumping history while redo steps are pending.",
+            ));
+        } else if oldest_blocked {
             start = start.tip(crate::i18n::t(
                 "Finish or cancel the pen edit before returning to the oldest history step.",
             ));
         }
         let rows: Vec<_> = std::iter::once(start)
-            .chain(
-                undo.iter()
-                    .enumerate()
-                    .map(|(i, label)| HistoryRow::state((i + 1) as u64, history_title(label))),
-            )
+            .chain(undo.iter().enumerate().map(|(i, label)| {
+                let row = HistoryRow::state((i + 1) as u64, history_title(label));
+                if back_blocked && i + 1 < done {
+                    row.tip(crate::i18n::t(
+                        "Finish or cancel the pen edit before jumping history while redo steps are pending.",
+                    ))
+                } else {
+                    row
+                }
+            }))
             .chain(redo.iter().enumerate().map(|(i, label)| {
                 let row = HistoryRow::state((done + i + 1) as u64, history_title(label)).redo(true);
-                if redo_blocked {
+                if dirty_pen {
                     row.tip(crate::i18n::t(
                         "Finish or cancel the pen edit before redoing history.",
                     ))
@@ -861,6 +878,9 @@ impl StencilApp {
         if self.pen_resumed.is_some() && !self.commit_live_pen_draft() {
             return;
         }
+        if self.selected_shapes.is_empty() {
+            return;
+        }
         match self
             .engine
             .run(stencilcraft_engine::Command::ShapesCreateTrimMarks {
@@ -982,12 +1002,18 @@ impl StencilApp {
                 .max(0.0),
         );
         let mut open = true;
+        let has_exportable_shapes = self
+            .engine
+            .doc
+            .shapes()
+            .any(|s| !self.resumed_pen_deletes_shape(s.id))
+            || (self.pen_resumed.is_none() && self.has_unsaved_pen_draft());
         let shown = Dialog::new(crate::i18n::t("Export Tiled SVG Sheets"))
             .id_salt("export-tiled-svg-dialog")
             .opened(Bind::bound(&mut open))
             .buttons([
                 FooterButton::new(crate::i18n::t("Export…"), DialogRole::Accept)
-                    .enabled(self.engine.doc.shape_count() > 0 || self.has_unsaved_pen_draft()),
+                    .enabled(has_exportable_shapes),
                 FooterButton::new(crate::i18n::t("Cancel"), DialogRole::Cancel),
             ])
             .show(ui, |ui, _| {
@@ -1077,9 +1103,13 @@ impl StencilApp {
 
     #[cfg(not(target_arch = "wasm32"))]
     pub fn export_tiled_svg_to_dir(&mut self, dir: &std::path::Path) {
-        if self.has_unsaved_pen_draft() && !self.commit_live_pen_draft() {
-            return;
-        }
+        let source = match self.try_document_with_live_pen_draft() {
+            Ok(doc) => doc,
+            Err(e) => {
+                self.status = format!("tiled export failed: {e}");
+                return;
+            }
+        };
         let options = stencilcraft_tiling::SheetOptions {
             sheet_w: self.tiled_export.sheet_w_mm,
             sheet_h: self.tiled_export.sheet_h_mm,
@@ -1087,7 +1117,7 @@ impl StencilApp {
             marks: self.tiled_export.marks,
             scope: self.tiled_export.scope,
         };
-        let tiled = stencilcraft_kerf::apply_for_export(&self.engine.doc, &Default::default())
+        let tiled = stencilcraft_kerf::apply_for_export(&source, &Default::default())
             .map_err(|e| e.to_string())
             .and_then(|working| {
                 let past = if options.scope == stencilcraft_tiling::TileScope::Page {

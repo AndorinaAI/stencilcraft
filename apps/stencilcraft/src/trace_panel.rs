@@ -541,6 +541,9 @@ impl StencilApp {
             self.status = "the trace area has no image under it".to_string();
             return;
         }
+        if self.pen_resumed.is_some() && !self.commit_live_pen_draft() {
+            return;
+        }
         let options = self.panels.trace.options(mode);
         for (i, id) in images.into_iter().enumerate() {
             self.run_adding(
@@ -605,6 +608,9 @@ impl StencilApp {
         let ignore = hex(&self.panels.trace.palette, false);
         if colours.is_empty() {
             self.status = "tick at least one colour to trace".to_string();
+            return;
+        }
+        if self.pen_resumed.is_some() && !self.commit_live_pen_draft() {
             return;
         }
         let options = self.panels.trace.options(TraceMode::AllEdges);

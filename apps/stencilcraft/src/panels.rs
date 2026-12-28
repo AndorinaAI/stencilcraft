@@ -184,6 +184,10 @@ pub struct OffsetPreview {
     pub source: Vec<BezPath>,
     pub draft: OffsetDraft,
     pub result: Result<Vec<BezPath>, String>,
+    selected_shapes: Vec<u64>,
+    source_doc: stencilcraft_doc::Document,
+    pen_draft: Option<craft_draw::ui::pen::EditSubpath>,
+    pen_resumed: Option<crate::PenResumedPath>,
 }
 
 /// State of the Silhouette-style panels.
@@ -1221,7 +1225,21 @@ impl StencilApp {
 
     /// Rebuild the offset preview when the selection, its paths or the draft changed.
     pub fn refresh_offset_preview(&mut self) {
-        let doc = self.preview_document_with_live_pen_draft();
+        let draft = self.panels.offset.clone();
+        if self.panels.offset_preview.as_ref().is_some_and(|p| {
+            p.draft == draft
+                && p.selected_shapes == self.selected_shapes
+                && p.source_doc == self.engine.doc
+                && p.pen_draft == self.pen_draft
+                && p.pen_resumed == self.pen_resumed
+        }) {
+            return;
+        }
+        let preview_doc = self
+            .pen_resumed
+            .is_some()
+            .then(|| self.preview_document_with_live_pen_draft());
+        let doc = preview_doc.as_ref().unwrap_or(&self.engine.doc);
         let source: Vec<BezPath> = self
             .selected_shapes
             .iter()
@@ -1231,15 +1249,6 @@ impl StencilApp {
                     .map(|s| s.path.clone())
             })
             .collect();
-        let draft = self.panels.offset.clone();
-        if self
-            .panels
-            .offset_preview
-            .as_ref()
-            .is_some_and(|p| p.source == source && p.draft == draft)
-        {
-            return;
-        }
         let distance = if draft.internal {
             -draft.distance_mm.abs()
         } else {
@@ -1269,19 +1278,22 @@ impl StencilApp {
             source,
             draft,
             result,
+            selected_shapes: self.selected_shapes.clone(),
+            source_doc: self.engine.doc.clone(),
+            pen_draft: self.pen_draft.clone(),
+            pen_resumed: self.pen_resumed.clone(),
         });
     }
 
     pub fn offset_panel(&mut self, ui: &mut egui::Ui) {
-        let any = if self.pen_resumed.is_some() {
-            let doc = self.preview_document_with_live_pen_draft();
-            self.selected_shapes.iter().any(|id| {
-                doc.get_shape(*id)
+        let any = self.selected_shapes.iter().any(|&id| {
+            !self.resumed_pen_deletes_shape(id)
+                && self
+                    .engine
+                    .doc
+                    .get_shape(id)
                     .is_some_and(stencilcraft_ui_egui::is_selectable)
-            })
-        } else {
-            !self.selected_shapes.is_empty()
-        };
+        });
         let numbers = self.locale_numbers.clone();
         let before = self.panels.offset.clone();
         let mut apply = false;

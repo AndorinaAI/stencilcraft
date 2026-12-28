@@ -51,6 +51,9 @@ impl StencilApp {
         if self.pen_resumed.is_some() && !self.commit_live_pen_draft() {
             return;
         }
+        if self.selected_shapes.is_empty() {
+            return;
+        }
         let ids = self.selected_shapes.clone();
         let command = if self.selection_attached() {
             ProductionCommand::Detach { ids: ids.clone() }
@@ -64,6 +67,9 @@ impl StencilApp {
     /// Object › Flatten: merge the selection into one print-then-cut image.
     pub fn flatten_selection(&mut self) {
         if self.pen_resumed.is_some() && !self.commit_live_pen_draft() {
+            return;
+        }
+        if self.selected_shapes.is_empty() {
             return;
         }
         let ids = self.selected_shapes.clone();

@@ -91,12 +91,13 @@ impl StencilApp {
 
     /// The document as `kind`'s bytes.
     pub fn export_bytes(&self, kind: ExportKind) -> Result<Vec<u8>, String> {
+        let doc = self.try_document_with_live_pen_draft()?;
         if kind == ExportKind::ArtworkSvg {
-            return stencilcraft_svg::export_artwork(&self.engine.doc)
+            return stencilcraft_svg::export_artwork(&doc)
                 .map(String::into_bytes)
                 .map_err(|e| e.to_string());
         }
-        stencilcraft_import::write_document(&self.engine.doc, kind.extension(), EXPORT_DPI)
+        stencilcraft_import::write_document(&doc, kind.extension(), EXPORT_DPI)
             .map_err(|e| e.to_string())
     }
 
@@ -109,9 +110,6 @@ impl StencilApp {
         else {
             return;
         };
-        if self.has_unsaved_pen_draft() && !self.commit_live_pen_draft() {
-            return;
-        }
         self.status = match self.export_bytes(kind).and_then(|bytes| {
             stencilcraft_import::write_export(&path, bytes).map_err(|e| e.to_string())
         }) {
@@ -217,8 +215,9 @@ impl StencilApp {
 
     /// Export only the selected shapes and images in the format named by `extension`.
     pub fn export_selection_bytes(&self, extension: &str) -> Result<Vec<u8>, String> {
+        let source = self.try_document_with_live_pen_draft()?;
         let doc = self
-            .selection_document()
+            .selection_document_from(&source)
             .ok_or_else(|| "select shapes or images to export".to_string())?;
         stencilcraft_import::write_document(&doc, extension, EXPORT_DPI).map_err(|e| e.to_string())
     }
@@ -228,8 +227,13 @@ impl StencilApp {
     #[cfg(not(target_arch = "wasm32"))]
     pub fn export_selection_dialog(&mut self) {
         let has_selection = if self.pen_resumed.is_some() {
-            self.selection_document_from(&self.preview_document_with_live_pen_draft())
-                .is_some()
+            match self.try_document_with_live_pen_draft() {
+                Ok(source) => self.selection_document_from(&source).is_some(),
+                Err(error) => {
+                    self.status = format!("selection export failed: {error}");
+                    return;
+                }
+            }
         } else {
             self.selection_document().is_some()
         };
@@ -249,9 +253,6 @@ impl StencilApp {
         ) else {
             return;
         };
-        if self.has_unsaved_pen_draft() && !self.commit_live_pen_draft() {
-            return;
-        }
         let ext = path
             .extension()
             .and_then(std::ffi::OsStr::to_str)
@@ -339,8 +340,13 @@ impl StencilApp {
     #[cfg(not(target_arch = "wasm32"))]
     pub fn save_selection_dialog(&mut self) {
         let has_selection = if self.pen_resumed.is_some() {
-            self.selection_document_from(&self.preview_document_with_live_pen_draft())
-                .is_some()
+            match self.try_document_with_live_pen_draft() {
+                Ok(source) => self.selection_document_from(&source).is_some(),
+                Err(error) => {
+                    self.status = error;
+                    return;
+                }
+            }
         } else {
             self.selection_document().is_some()
         };
@@ -360,10 +366,14 @@ impl StencilApp {
             self.status = "Choose a different file; this document is already open".to_owned();
             return;
         }
-        if self.has_unsaved_pen_draft() && !self.commit_live_pen_draft() {
-            return;
-        }
-        let Some(doc) = self.selection_document() else {
+        let source = match self.try_document_with_live_pen_draft() {
+            Ok(doc) => doc,
+            Err(error) => {
+                self.status = error;
+                return;
+            }
+        };
+        let Some(doc) = self.selection_document_from(&source) else {
             self.status = "select shapes to save".to_string();
             return;
         };

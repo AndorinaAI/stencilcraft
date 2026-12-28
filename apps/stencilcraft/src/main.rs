@@ -4142,6 +4142,9 @@ impl StencilApp {
         if self.pen_resumed.is_some() && !self.commit_live_pen_draft() {
             return;
         }
+        if self.selected_shapes.is_empty() {
+            return;
+        }
         let ids = self.selected_shapes.clone();
         let dx_mm = 40.0 * self.screen_px_mm();
         self.select_added(Command::ShapesDuplicate {
@@ -4316,6 +4319,9 @@ impl StencilApp {
     /// their own. As in Silhouette, ungrouping a compound path releases it into its contours.
     pub fn ungroup_selection(&mut self) {
         if self.pen_resumed.is_some() && !self.commit_live_pen_draft() {
+            return;
+        }
+        if self.selected_shapes.is_empty() {
             return;
         }
         let mut groups = Vec::new();
@@ -5259,6 +5265,24 @@ impl StencilApp {
         !path.elements().is_empty()
     }
 
+    /// Whether committing the live resumed Pen draft would delete `id` outright
+    /// (a single-subpath resumed shape reduced to fewer than two knots).
+    pub(crate) fn resumed_pen_deletes_shape(&self, id: u64) -> bool {
+        let (Some(resumed), Some(draft)) = (self.pen_resumed.as_ref(), self.pen_draft.as_ref())
+        else {
+            return false;
+        };
+        resumed.shape_id == id
+            && resumed.subpaths.len() <= 1
+            && draft.knots.len() < 2
+            && *draft != resumed.initial_draft
+            && self
+                .engine
+                .doc
+                .get_shape(id)
+                .is_some_and(|s| s.path == resumed.original_path)
+    }
+
     fn command_availability(&self) -> framework::CommandAvailability {
         let active = !self.send_mode && !self.modal_open() && !self.home.shown;
         let has_selection = !self.selected_shapes.is_empty()
@@ -6167,21 +6191,18 @@ impl StencilApp {
         let Some(draft) = self.pen_draft.clone() else {
             return Ok(self.engine.doc.clone());
         };
-        let mut scratch = stencilcraft_engine::Engine::new(self.engine.doc.clone());
-        scratch.new_shape_style = self.engine.new_shape_style.clone();
-        if let Some(resumed) = self.pen_resumed.as_ref() {
-            let Some(existing) = scratch.doc.get_shape(resumed.shape_id) else {
+        let command = if let Some(resumed) = self.pen_resumed.as_ref() {
+            let Some(existing) = self.engine.doc.get_shape(resumed.shape_id) else {
                 return Err("resumed path was removed; cancelled pen edit".to_string());
             };
-            let existing_path = existing.path.clone();
-            if existing_path != resumed.original_path {
+            if existing.path != resumed.original_path {
                 return Err("resumed path changed; cancelled pen edit".to_string());
             }
             if draft == resumed.initial_draft {
-                return Ok(scratch.doc);
+                return Ok(self.engine.doc.clone());
             }
             if draft.knots.len() < 2 {
-                let command = if resumed.subpaths.len() <= 1 {
+                if resumed.subpaths.len() <= 1 {
                     Command::ShapeRemove {
                         id: resumed.shape_id,
                     }
@@ -6190,36 +6211,37 @@ impl StencilApp {
                         id: resumed.shape_id,
                         subpath: resumed.subpath_index,
                     }
-                };
-                scratch.run(command).map_err(|e| e.to_string())?;
-                return Ok(scratch.doc);
+                }
+            } else {
+                let mut next_subs = resumed.subpaths.clone();
+                if let Some(slot) = next_subs.get_mut(resumed.subpath_index) {
+                    *slot = draft;
+                }
+                let new_path = stencilcraft_ui_egui::edit_subpaths_to_bezpath(&next_subs);
+                if new_path.elements().is_empty() || new_path == existing.path {
+                    return Ok(self.engine.doc.clone());
+                }
+                Command::ShapeSetPath {
+                    id: resumed.shape_id,
+                    path: new_path,
+                }
             }
-            let mut next_subs = resumed.subpaths.clone();
-            if let Some(slot) = next_subs.get_mut(resumed.subpath_index) {
-                *slot = draft;
+        } else {
+            if draft.knots.len() < 2 {
+                return Ok(self.engine.doc.clone());
             }
-            let new_path = stencilcraft_ui_egui::edit_subpaths_to_bezpath(&next_subs);
-            if !new_path.elements().is_empty() && new_path != existing_path {
-                scratch
-                    .run(Command::ShapeSetPath {
-                        id: resumed.shape_id,
-                        path: new_path,
-                    })
-                    .map_err(|e| e.to_string())?;
-            }
-            return Ok(scratch.doc);
-        }
-        if draft.knots.len() >= 2 {
             let path = stencilcraft_ui_egui::edit_subpaths_to_bezpath(&[draft]);
-            if !path.elements().is_empty() {
-                scratch
-                    .run(Command::ShapeAddPath {
-                        path,
-                        style: CutStyle::Cut,
-                    })
-                    .map_err(|e| e.to_string())?;
+            if path.elements().is_empty() {
+                return Ok(self.engine.doc.clone());
             }
-        }
+            Command::ShapeAddPath {
+                path,
+                style: CutStyle::Cut,
+            }
+        };
+        let mut scratch = stencilcraft_engine::Engine::new(self.engine.doc.clone());
+        scratch.new_shape_style = self.engine.new_shape_style.clone();
+        scratch.run(command).map_err(|e| e.to_string())?;
         Ok(scratch.doc)
     }
 
@@ -6790,16 +6812,14 @@ impl StencilApp {
             #[cfg(not(target_arch = "wasm32"))]
             TopMenuAction::ExportSvg => {
                 if let Some(path) = self.picker.save(&[("SVG", &["svg"])], "export.svg") {
-                    if self.has_unsaved_pen_draft() && !self.commit_live_pen_draft() {
-                        return;
-                    }
-                    let result =
-                        stencilcraft_kerf::apply_for_export(&self.engine.doc, &Default::default())
+                    let result = self.try_document_with_live_pen_draft().and_then(|doc| {
+                        stencilcraft_kerf::apply_for_export(&doc, &Default::default())
                             .map_err(|e| e.to_string())
                             .and_then(|working| {
                                 stencilcraft_import::write_document(&working, "svg", 300.0)
                                     .map_err(|e| e.to_string())
-                            });
+                            })
+                    });
                     match result {
                         Ok(svg) => {
                             if let Err(e) = stencilcraft_import::write_export(&path, svg) {
@@ -6815,9 +6835,6 @@ impl StencilApp {
             #[cfg(not(target_arch = "wasm32"))]
             TopMenuAction::ExportPrintCutSvg => {
                 if let Some(path) = self.picker.save(&[("SVG", &["svg"])], "print_and_cut.svg") {
-                    if self.has_unsaved_pen_draft() && !self.commit_live_pen_draft() {
-                        return;
-                    }
                     match self.print_sheet_svg() {
                         Ok(svg) => {
                             if let Err(e) = stencilcraft_import::write_export(&path, svg) {
@@ -6834,16 +6851,14 @@ impl StencilApp {
             #[cfg(not(target_arch = "wasm32"))]
             TopMenuAction::ExportDxf => {
                 if let Some(path) = self.picker.save(&[("DXF", &["dxf"])], "export.dxf") {
-                    if self.has_unsaved_pen_draft() && !self.commit_live_pen_draft() {
-                        return;
-                    }
-                    let result =
-                        stencilcraft_kerf::apply_for_export(&self.engine.doc, &Default::default())
+                    let result = self.try_document_with_live_pen_draft().and_then(|doc| {
+                        stencilcraft_kerf::apply_for_export(&doc, &Default::default())
                             .map_err(|e| e.to_string())
                             .and_then(|working| {
                                 stencilcraft_import::write_document(&working, "dxf", 300.0)
                                     .map_err(|e| e.to_string())
-                            });
+                            })
+                    });
                     match result {
                         Ok(dxf) => {
                             if let Err(e) = stencilcraft_import::write_export(&path, dxf) {
@@ -6862,10 +6877,11 @@ impl StencilApp {
                     .picker
                     .save(&[("G-code", &["gcode", "nc"])], "export.gcode")
                 {
-                    if self.has_unsaved_pen_draft() && !self.commit_live_pen_draft() {
-                        return;
-                    }
-                    match export_gcode_text(&self.engine.doc, &desktop_gcode_settings()) {
+                    let result = self.try_document_with_live_pen_draft().and_then(|doc| {
+                        export_gcode_text(&doc, &desktop_gcode_settings())
+                            .map_err(|e| e.to_string())
+                    });
+                    match result {
                         Ok(report) => {
                             if let Err(e) = stencilcraft_import::write_export(&path, report.text) {
                                 self.status = format!("export failed: {e}");
@@ -20314,6 +20330,247 @@ profiles = [
         assert!(app.engine.doc.get_shape(1).is_none());
         assert!(app.engine.doc.get_shape(2).is_some());
         assert_eq!(app.engine.doc.shape_count(), 2);
+    }
+
+    #[test]
+    fn pen_create_trim_marks_and_flatten_noop_when_one_knot_commit_empties_selection() {
+        let (ctx, mut app) = pen_harness();
+        let mut open = stencilcraft_geom::BezPath::new();
+        open.move_to((100.0, 120.0));
+        open.line_to((180.0, 120.0));
+        app.run_command(Command::ShapeAddPath {
+            path: open.clone(),
+            style: CutStyle::Cut,
+        });
+        let a_id = app.engine.doc.shapes().last().expect("path A").id;
+        app.run_command(Command::ShapeAddRect {
+            x: 20.0,
+            y: 20.0,
+            width: 40.0,
+            height: 30.0,
+        });
+        let b_id = app.engine.doc.shapes().last().expect("rect B").id;
+        frame(&ctx, &mut app, vec![], StencilApp::canvas_body);
+        let p_end = app
+            .view
+            .world_to_screen(stencilcraft_geom::Point::new(180.0, 120.0));
+        pen_click(&ctx, &mut app, p_end);
+        assert!(app.pen_resumed.is_some());
+        app.set_selection([a_id]);
+        app.delete_pen_draft_knots(&[craft_draw::ui::pen::KnotRef::new(0, 1)]);
+        assert!(app.resumed_pen_deletes_shape(a_id));
+        app.create_trim_marks();
+        assert!(app.pen_draft.is_none());
+        assert!(app.engine.doc.get_shape(a_id).is_none());
+        assert!(app.engine.doc.get_shape(b_id).is_some());
+        assert_eq!(
+            app.engine.doc.shape_count(),
+            1,
+            "create_trim_marks must not add marks to unrelated shape B"
+        );
+        assert!(app.selected_shapes.is_empty());
+
+        // Repeat with Flatten: removing the only selected shape must not select unrelated B.
+        app.run_command(Command::ShapeAddPath {
+            path: open,
+            style: CutStyle::Cut,
+        });
+        let c_id = app.engine.doc.shapes().last().expect("path C").id;
+        frame(&ctx, &mut app, vec![], StencilApp::canvas_body);
+        pen_click(&ctx, &mut app, p_end);
+        assert!(app.pen_resumed.is_some());
+        app.set_selection([c_id]);
+        app.delete_pen_draft_knots(&[craft_draw::ui::pen::KnotRef::new(0, 1)]);
+        assert!(app.resumed_pen_deletes_shape(c_id));
+        app.flatten_selection();
+        assert!(app.pen_draft.is_none());
+        assert!(app.engine.doc.get_shape(c_id).is_none());
+        assert_eq!(app.engine.doc.shape_count(), 1);
+        assert!(
+            app.selected_shapes.is_empty(),
+            "flatten_selection must not fall back to selecting unrelated shape B"
+        );
+    }
+
+    #[test]
+    fn pen_history_go_to_blocks_backward_jump_when_redo_branch_exists() {
+        let (ctx, mut app) = pen_harness();
+        let mut open = stencilcraft_geom::BezPath::new();
+        open.move_to((100.0, 120.0));
+        open.line_to((180.0, 120.0));
+        app.run_command(Command::ShapeAddPath {
+            path: open,
+            style: CutStyle::Cut,
+        });
+        app.run_command(Command::ShapeAddRect {
+            x: 10.0,
+            y: 10.0,
+            width: 20.0,
+            height: 20.0,
+        });
+        app.run_command(Command::ShapeAddRect {
+            x: 40.0,
+            y: 10.0,
+            width: 20.0,
+            height: 20.0,
+        });
+        assert!(app.engine.undo());
+        assert_eq!(app.engine.undo_labels().len(), 2);
+        assert_eq!(app.engine.redo_labels().len(), 1);
+
+        frame(&ctx, &mut app, vec![], StencilApp::canvas_body);
+        let p_end = app
+            .view
+            .world_to_screen(stencilcraft_geom::Point::new(180.0, 120.0));
+        let p_new = app
+            .view
+            .world_to_screen(stencilcraft_geom::Point::new(220.0, 160.0));
+        pen_click(&ctx, &mut app, p_end);
+        pen_click(&ctx, &mut app, p_new);
+        assert!(app.pen_resumed.is_some());
+        assert!(app.has_unsaved_pen_draft());
+
+        app.history_go_to(1);
+        assert!(app.pen_draft.is_some());
+        assert!(app.pen_resumed.is_some());
+        assert_eq!(app.engine.undo_labels().len(), 2);
+        assert_eq!(app.engine.redo_labels().len(), 1);
+        assert_eq!(
+            app.status,
+            "finish or cancel the pen edit before jumping history while redo steps are pending"
+        );
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn pen_save_selection_and_exports_include_live_draft_without_mutating_engine() {
+        let dir = std::env::temp_dir().join(format!(
+            "sc-pen-sel-export-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
+        ));
+        std::fs::create_dir(&dir).expect("temp dir");
+        let sel_path = dir.join("selection.stencilcraft");
+
+        let (ctx, mut app) = pen_harness();
+        let mut open = stencilcraft_geom::BezPath::new();
+        open.move_to((100.0, 120.0));
+        open.line_to((180.0, 120.0));
+        app.run_command(Command::ShapeAddPath {
+            path: open,
+            style: CutStyle::Cut,
+        });
+        let a_id = app.engine.doc.shapes().next().expect("path A").id;
+        app.run_command(Command::ShapeAddRect {
+            x: 20.0,
+            y: 20.0,
+            width: 30.0,
+            height: 30.0,
+        });
+        assert!(app.engine.undo());
+        assert_eq!(app.engine.redo_labels().len(), 1);
+
+        frame(&ctx, &mut app, vec![], StencilApp::canvas_body);
+        let p_end = app
+            .view
+            .world_to_screen(stencilcraft_geom::Point::new(180.0, 120.0));
+        let p_new = app
+            .view
+            .world_to_screen(stencilcraft_geom::Point::new(220.0, 160.0));
+        pen_click(&ctx, &mut app, p_end);
+        pen_click(&ctx, &mut app, p_new);
+        app.set_selection([a_id]);
+        assert!(app.has_unsaved_pen_draft());
+
+        app.picker = pickers::Picker::scripted([pickers::Pick::Path(sel_path.clone())]);
+        app.save_selection_dialog();
+        let saved = stencilcraft_doc::load_from(sel_path.to_str().expect("utf8")).expect("loaded");
+        assert_eq!(saved.shapes().count(), 1);
+        let saved_subs = stencilcraft_ui_egui::bezpath_to_edit_subpaths(
+            &saved.shapes().next().expect("saved shape").path,
+        );
+        assert_eq!(saved_subs.first().map(|s| s.knots.len()), Some(3));
+
+        let sel_svg = String::from_utf8(app.export_selection_bytes("svg").expect("sel svg"))
+            .expect("utf8 svg");
+        let art_svg = String::from_utf8(
+            app.export_bytes(file_menu::ExportKind::ArtworkSvg)
+                .expect("art svg"),
+        )
+        .expect("utf8 art svg");
+        assert!(sel_svg.contains("<svg"));
+        assert!(art_svg.contains("<svg"));
+
+        // Live document, draft, and redo branch remain completely untouched.
+        assert!(app.pen_draft.is_some());
+        assert!(app.pen_resumed.is_some());
+        assert_eq!(app.engine.redo_labels().len(), 1);
+        let live_subs = stencilcraft_ui_egui::bezpath_to_edit_subpaths(
+            &app.engine.doc.get_shape(a_id).expect("live shape").path,
+        );
+        assert_eq!(live_subs.first().map(|s| s.knots.len()), Some(2));
+
+        std::fs::remove_dir_all(dir).expect("cleanup");
+    }
+
+    #[test]
+    fn pen_offset_preview_cache_hits_and_trace_preserves_area_on_failed_commit() {
+        use craft_raster_codecs::common::{Pixel, Pixels};
+        let (ctx, mut app) = pen_harness();
+        let mut open = stencilcraft_geom::BezPath::new();
+        open.move_to((100.0, 120.0));
+        open.line_to((180.0, 120.0));
+        app.run_command(Command::ShapeAddPath {
+            path: open,
+            style: CutStyle::Cut,
+        });
+        let a_id = app.engine.doc.shapes().next().expect("path A").id;
+        frame(&ctx, &mut app, vec![], StencilApp::canvas_body);
+        let p_end = app
+            .view
+            .world_to_screen(stencilcraft_geom::Point::new(180.0, 120.0));
+        let p_new = app
+            .view
+            .world_to_screen(stencilcraft_geom::Point::new(220.0, 160.0));
+        pen_click(&ctx, &mut app, p_end);
+        app.set_selection([a_id]);
+        app.refresh_offset_preview();
+        let first = app.panels.offset_preview.clone().expect("offset preview");
+        app.refresh_offset_preview();
+        assert_eq!(app.panels.offset_preview.as_ref(), Some(&first));
+
+        // Adding a knot invalidates the cache and updates the preview geometry.
+        pen_click(&ctx, &mut app, p_new);
+        app.refresh_offset_preview();
+        let second = app
+            .panels
+            .offset_preview
+            .clone()
+            .expect("updated offset preview");
+        assert_ne!(second.source, first.source);
+
+        // Lock the resumed path so commit_live_pen_draft fails; trace_area must keep its area.
+        let pixels = Pixels::from_fn(20, 20, |x, y| {
+            if (4..16).contains(&x) && (4..16).contains(&y) {
+                Pixel([0, 0, 0, 255])
+            } else {
+                Pixel([255, 255, 255, 255])
+            }
+        });
+        let image = stencilcraft_raster::place(&pixels, "box", 100.0).expect("image");
+        let (w, h) = (image.width_mm, image.height_mm);
+        app.engine.doc.images.push(image);
+        app.engine.doc.get_shape_mut(a_id).expect("shape").locked = true;
+        app.panels.trace.area = Some([0.0, 0.0, w, h]);
+        app.trace_area(stencilcraft_raster::TraceMode::AllEdges);
+        assert!(
+            app.panels.trace.area.is_some(),
+            "failed resumed Pen commit must not clear the trace area"
+        );
+        assert!(app.pen_resumed.is_some());
     }
 }
 
