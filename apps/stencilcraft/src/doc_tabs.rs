@@ -43,6 +43,7 @@ pub struct DocSlot {
     view: stencilcraft_ui_egui::View,
     view_initialized: bool,
     last_board: Option<(f64, f64)>,
+    pen_manual: crate::PenManualHistory,
 }
 
 /// One tab: its id, and its document unless it is the live one.
@@ -219,6 +220,7 @@ impl StencilApp {
 
     /// The live document moves into a slot; the fields hold a blank document after.
     fn take_live(&mut self) -> DocSlot {
+        let pen_manual = self.take_pen_manual_history();
         self.end_live_drafts();
         // A modified document keeps a recovery snapshot while it waits in the background.
         if self.is_modified()
@@ -241,6 +243,7 @@ impl StencilApp {
             view: self.view,
             view_initialized: self.view_initialized,
             last_board: self.last_board,
+            pen_manual,
         };
         self.set_selection([]);
         self.last_selection.clear();
@@ -273,6 +276,7 @@ impl StencilApp {
     fn install(&mut self, slot: DocSlot) {
         self.end_live_drafts();
         self.engine = slot.engine;
+        self.restore_pen_manual_history(slot.pen_manual);
         self.saved_document = slot.saved_document;
         self.doc_title = slot.doc_title;
         self.open_path = slot.open_path;
