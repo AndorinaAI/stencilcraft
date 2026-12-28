@@ -9,6 +9,7 @@
 use craft_ui::contract::ShowContainer as _;
 use craft_ui::dialog::{DialogResult, DialogStack, StackDialog as _};
 use craft_ui::layout_components::Stack;
+use craft_ui::runtime::access::{Politeness, announce};
 use craft_ui::runtime::env::ThemeScope;
 use craft_update::App;
 use craft_update::stack_dialogs::{CheckChoice, UpdateCheckDialog};
@@ -29,6 +30,7 @@ pub static APP: App = App::new(
 
 /// An open Check for Updates dialog and what feeds it.
 struct Session {
+    version: String,
     presented: bool,
     /// `None` for a build the Launcher keeps current: it asks nothing.
     updater: Option<Updater>,
@@ -80,6 +82,7 @@ impl UpdateCheck {
             }
         };
         self.session = Some(Session {
+            version: version.to_owned(),
             updater,
             dialog,
             presented: false,
@@ -100,13 +103,23 @@ impl UpdateCheck {
         updater.tick(ctx);
         // Copy release notes and assets once per answer. Both links must stay on the
         // official release page, including the dialog's built-in Release Notes link.
-        if !session.presented
-            && matches!(updater.status(), Status::Idle)
-            && let Some(mut release) = updater.available().cloned()
-        {
-            release.html_url = release_page(&release.html_url);
-            session.dialog.set_available(Some(release));
-            session.presented = true;
+        if !session.presented {
+            let result = match updater.status() {
+                Status::Idle => updater.available().cloned().map(|mut release| {
+                    release.html_url = release_page(&release.html_url);
+                    session.dialog.set_available(Some(release));
+                    "A StencilCraft update is available."
+                }),
+                Status::UpToDate => Some("StencilCraft is up to date."),
+                Status::Failed(_) => Some("StencilCraft could not check for updates."),
+                Status::RateLimited => Some("Too many update requests. Try again later."),
+                Status::Managed => Some("The launcher manages StencilCraft updates."),
+                _ => None,
+            };
+            if let Some(message) = result {
+                announce(ctx, crate::i18n::t(message), Politeness::Polite);
+                session.presented = true;
+            }
         }
         session.dialog.set_status(updater.status().clone());
     }
@@ -187,7 +200,7 @@ impl StencilApp {
         }
         if again && let Some(updater) = session.updater.as_mut() {
             // The previous button click closed the bound dialog.
-            session.dialog = UpdateCheck::dialog(build_flavor::VERSION);
+            session.dialog = UpdateCheck::dialog(&session.version);
             session.presented = false;
             updater.check_now();
         }
@@ -277,6 +290,12 @@ mod tests {
                 crate::framework::install_headless(ctx).expect("install runtime");
             })
             .build_ui_state(|ui, app: &mut StencilApp| app.update_check_dialog(ui), app)
+    }
+
+    // The live region can also contain focus announcements from this frame.
+    fn announced(h: &Harness<'static, StencilApp>, message: &str) -> bool {
+        h.query_all_by_label_contains(message)
+            .any(|node| node.accesskit_node().role() == egui::accesskit::Role::Status)
     }
 
     /// Runs frames until `label` shows, since the check answers from its own thread.
@@ -371,6 +390,10 @@ mod tests {
         wait_for(&mut h, "Check Again");
         assert!(h.query_by_label_contains("newest version").is_some());
         assert!(h.query_by_label("Download").is_none());
+
+        assert!(announced(&h, "StencilCraft is up to date."));
+        h.run_steps(10);
+        assert!(!announced(&h, "StencilCraft is up to date."));
     }
 
     #[test]
@@ -384,6 +407,7 @@ mod tests {
             .update_check
             .open(BuildFlavor::Stable, RUNNING);
         wait_for(&mut h, "Download");
+        assert!(announced(&h, "A StencilCraft update is available."));
         assert!(h.query_by_label_contains("Update and Restart").is_none());
         assert!(h.query_by_label_contains("Restart to Update").is_none());
         h.get_by_label("Download").click();
@@ -414,6 +438,7 @@ mod tests {
             .open(BuildFlavor::Stable, RUNNING);
         wait_for(&mut h, "Check Again");
         assert!(h.query_by_label_contains("offline fixture").is_some());
+        assert!(announced(&h, "StencilCraft could not check for updates."));
         assert!(h.state().modal_open());
         h.get_by_label("OK").click();
         settle(&mut h);
@@ -524,6 +549,7 @@ mod tests {
             .update_check
             .open(BuildFlavor::Stable, RUNNING);
         wait_for(&mut h, "Check Again");
+        h.run_steps(10);
         h.get_by_label("Check Again").click();
         for _ in 0..100 {
             h.run_steps(2);
@@ -535,6 +561,11 @@ mod tests {
         assert_eq!(calls.load(Ordering::SeqCst), 2);
         wait_for(&mut h, "Check Again");
         assert!(h.state().modal_open());
+        assert!(
+            h.query_by_label_contains(&format!("{RUNNING} is the newest version"))
+                .is_some()
+        );
+        assert!(announced(&h, "StencilCraft is up to date."));
     }
 
     #[test]
