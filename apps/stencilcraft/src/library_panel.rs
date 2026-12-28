@@ -81,7 +81,7 @@ impl StencilApp {
     /// Snapshot the document when it has unsaved changes and the last snapshot is old enough.
     /// When the document returns to its saved state (e.g. via Undo), discard any stale snapshot.
     pub fn autosave_tick(&mut self) {
-        if self.engine.doc == self.saved_document {
+        if !self.is_modified() && !self.has_unsaved_pen_draft() {
             if self.stores.last_snapshot.take().is_some() {
                 self.discard_own_snapshot();
             }
@@ -95,9 +95,9 @@ impl StencilApp {
             return;
         }
         self.stores.last_snapshot = Some(std::time::Instant::now());
-        if let Some(recovery) = &self.stores.recovery
-            && let Err(e) =
-                recovery.snapshot(&self.recovery_key(self.tabs.active), &self.engine.doc)
+        if let Some(doc) = self.recovery_snapshot_doc()
+            && let Some(recovery) = &self.stores.recovery
+            && let Err(e) = recovery.snapshot(&self.recovery_key(self.tabs.active), &doc)
         {
             self.status = format!("autosave: {e}");
         }

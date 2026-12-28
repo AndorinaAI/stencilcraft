@@ -6954,6 +6954,18 @@ impl StencilApp {
             .unwrap_or_else(|_| self.engine.doc.clone())
     }
 
+    pub(crate) fn recovery_snapshot_doc(
+        &self,
+    ) -> Option<std::borrow::Cow<'_, stencilcraft_doc::Document>> {
+        if self.has_unsaved_pen_draft()
+            && let Ok(doc) = self.try_document_with_live_pen_draft()
+        {
+            return Some(std::borrow::Cow::Owned(doc));
+        }
+        self.is_modified()
+            .then_some(std::borrow::Cow::Borrowed(&self.engine.doc))
+    }
+
     fn apply_inspector_bounds_edit(&mut self, id: u64, from: [f64; 4], index: usize, value: f64) {
         let mut current_from = Some(from);
         if self.pen_resumed.as_ref().is_some_and(|r| r.shape_id == id) {
@@ -24694,6 +24706,88 @@ profiles = [
             map_close.get(&(1, 0)),
             Some(&std::collections::BTreeSet::from([0, 1]))
         );
+    }
+
+    #[test]
+    fn pen_text_session_history_sync_and_recovery_snapshot_live_draft() {
+        use craft_draw::ui::pen::{Knot, KnotRef};
+
+        // 1. text_session_history undo/redo keeps pen_shape_manual_knots synchronized.
+        let mut app = StencilApp::new(None);
+        app.active_tool = ActiveTool::Pen;
+        let mut line = kurbo::BezPath::new();
+        line.move_to((10.0, 10.0));
+        line.line_to((40.0, 10.0));
+        line.line_to((70.0, 10.0));
+        app.run_command(Command::ShapeAddPath {
+            path: line,
+            style: CutStyle::Cut,
+        });
+        app.pen_shape_manual_knots
+            .insert((1, 0), std::collections::BTreeSet::from([1]));
+        app.insert_finished_point_on_segment(1, KnotRef::new(0, 0), 0.5);
+        assert_eq!(
+            app.pen_shape_manual_knots.get(&(1, 0)),
+            Some(&std::collections::BTreeSet::from([2]))
+        );
+        app.text_session_history(false);
+        assert_eq!(
+            app.pen_shape_manual_knots.get(&(1, 0)),
+            Some(&std::collections::BTreeSet::from([1]))
+        );
+        app.text_session_history(true);
+        assert_eq!(
+            app.pen_shape_manual_knots.get(&(1, 0)),
+            Some(&std::collections::BTreeSet::from([2]))
+        );
+        app.perform_undo();
+        assert_eq!(
+            app.pen_shape_manual_knots.get(&(1, 0)),
+            Some(&std::collections::BTreeSet::from([1]))
+        );
+        app.perform_redo();
+        assert_eq!(
+            app.pen_shape_manual_knots.get(&(1, 0)),
+            Some(&std::collections::BTreeSet::from([2]))
+        );
+
+        // 2. recovery_snapshot_doc snapshots unmodified docs with a live Pen draft, skips
+        //    unmodified docs whose resumed draft cannot apply, and falls back to engine.doc
+        //    when the underlying document itself is modified.
+        let mut app_r = StencilApp::new(None);
+        app_r.active_tool = ActiveTool::Pen;
+        assert!(app_r.recovery_snapshot_doc().is_none());
+        app_r.pen_draft = Some(EditSubpath::new(
+            vec![
+                Knot::corner(kurbo::Point::new(10.0, 10.0)),
+                Knot::corner(kurbo::Point::new(40.0, 10.0)),
+            ],
+            false,
+        ));
+        let snap = app_r
+            .recovery_snapshot_doc()
+            .expect("draft-only work must produce a recovery snapshot");
+        assert_eq!(snap.shape_count(), 1);
+        app_r.reset_pen_tool();
+
+        let mut open = kurbo::BezPath::new();
+        open.move_to((10.0, 20.0));
+        open.line_to((40.0, 20.0));
+        app_r.run_command(Command::ShapeAddPath {
+            path: open,
+            style: CutStyle::Cut,
+        });
+        app_r.saved_document = app_r.engine.doc.clone();
+        app_r.resume_pen_open_path(1, KnotRef::new(0, 1));
+        if let Some(d) = app_r.pen_draft.as_mut() {
+            d.knots.push(Knot::corner(kurbo::Point::new(70.0, 20.0)));
+        }
+        app_r.engine.doc.layers[0].locked = true;
+        // Doc differs from saved_document because layers[0].locked changed -> falls back.
+        assert!(app_r.recovery_snapshot_doc().is_some());
+        // With saved_document matching the locked state, draft error skips the snapshot.
+        app_r.saved_document = app_r.engine.doc.clone();
+        assert!(app_r.recovery_snapshot_doc().is_none());
     }
 }
 

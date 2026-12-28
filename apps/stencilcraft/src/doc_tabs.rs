@@ -159,8 +159,8 @@ impl StencilApp {
         let Some(recovery) = self.stores.recovery.as_ref() else {
             return;
         };
-        if self.is_modified() {
-            let _ = recovery.snapshot(&self.recovery_key(self.tabs.active), &self.engine.doc);
+        if let Some(doc) = self.recovery_snapshot_doc() {
+            let _ = recovery.snapshot(&self.recovery_key(self.tabs.active), &doc);
         }
         for entry in &self.tabs.entries {
             if let Some(slot) = &entry.slot

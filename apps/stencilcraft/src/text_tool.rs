@@ -510,9 +510,9 @@ impl StencilApp {
             Vec::new()
         };
         let done = if redo {
-            self.engine.redo()
+            self.redo_engine_step()
         } else {
-            self.engine.undo()
+            self.undo_engine_step()
         };
         if !done {
             return;
