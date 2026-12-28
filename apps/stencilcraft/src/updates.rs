@@ -225,7 +225,7 @@ mod tests {
     use craft_update::release::Release;
     use craft_update::updater::CheckSource;
     use egui_kittest::Harness;
-    use egui_kittest::kittest::Queryable as _;
+    use egui_kittest::kittest::{NodeT as _, Queryable as _};
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
