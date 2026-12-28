@@ -998,6 +998,8 @@ pub struct NewShapeStyle {
 pub struct Engine {
     /// Identifies the current document, including when a command replaces it in this engine.
     instance_id: u64,
+    /// Increments on every successful `undo` or `redo` so callers can detect rolled-back shape IDs.
+    rollback_epoch: u64,
     pub doc: Document,
     history: History,
     /// The fill and line colours drawn shapes start with (Silhouette's Preferences › Defaults ›
@@ -1037,6 +1039,12 @@ impl Engine {
         self.history.revision
     }
 
+    /// A counter that changes whenever `undo` or `redo` rewinds or replays history, which is
+    /// the only way a shape ID can be reused within the same document instance.
+    pub fn rollback_epoch(&self) -> u64 {
+        self.rollback_epoch
+    }
+
     fn replace_document(&mut self, doc: Document) {
         self.instance_id = NEXT_ENGINE_INSTANCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.doc = doc;
@@ -1046,6 +1054,7 @@ impl Engine {
         const HISTORY_LIMIT: usize = 100;
         let mut engine = Self {
             instance_id: NEXT_ENGINE_INSTANCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            rollback_epoch: 0,
             doc,
             history: History::new(HISTORY_LIMIT),
             new_shape_style: NewShapeStyle::default(),
@@ -4706,6 +4715,7 @@ impl Engine {
             return false;
         };
         self.restore_history_entry(&previous);
+        self.rollback_epoch = self.rollback_epoch.wrapping_add(1);
         true
     }
 
@@ -4722,6 +4732,7 @@ impl Engine {
             return false;
         };
         self.restore_history_entry(&next);
+        self.rollback_epoch = self.rollback_epoch.wrapping_add(1);
         true
     }
 }

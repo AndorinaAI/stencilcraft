@@ -2495,7 +2495,7 @@ pub(crate) struct PenResumedPath {
     initial_draft: EditSubpath,
     kept: usize,
     engine_instance_id: u64,
-    engine_revision: u64,
+    rollback_epoch: u64,
 }
 
 pub struct StencilApp {
@@ -4247,9 +4247,6 @@ impl StencilApp {
                     }
                     self.pen_manual_redo.clear();
                     self.pen_manual_rev = rev_after;
-                    if let Some(resumed) = self.pen_resumed.as_mut() {
-                        resumed.engine_revision = rev_after;
-                    }
                 }
                 self.status = "done".to_string();
                 if is_document {
@@ -6698,7 +6695,7 @@ impl StencilApp {
             };
             let existing_path = existing.path.clone();
             if self.engine.instance_id() != resumed.engine_instance_id
-                || self.engine.revision() != resumed.engine_revision
+                || self.engine.rollback_epoch() != resumed.rollback_epoch
                 || existing_path != resumed.original_path
             {
                 self.pen_tool.draft(None);
@@ -6916,7 +6913,7 @@ impl StencilApp {
                 return Err("resumed path was removed; cancelled pen edit".to_string());
             };
             if self.engine.instance_id() != resumed.engine_instance_id
-                || self.engine.revision() != resumed.engine_revision
+                || self.engine.rollback_epoch() != resumed.rollback_epoch
                 || existing.path != resumed.original_path
             {
                 return Err("resumed path changed; cancelled pen edit".to_string());
@@ -6987,17 +6984,16 @@ impl StencilApp {
 
     fn sync_rejected_draft_recovery_snapshot(&mut self) -> Option<String> {
         let key = self.recovery_key(self.tabs.active);
-        let has_snapshot = self.stores.recovery.as_ref().is_some_and(|r| {
-            r.list()
-                .is_ok_and(|entries| entries.iter().any(|e| e.id == key))
-        });
-        if !has_snapshot {
-            return None;
-        }
         if let Some(doc) = self.recovery_snapshot_doc() {
-            if let Some(recovery) = &self.stores.recovery
-                && let Err(e) = recovery.snapshot(&key, &doc)
-            {
+            let recovery = self.stores.recovery.as_ref()?;
+            let entries = match recovery.list() {
+                Ok(entries) => entries,
+                Err(e) => return Some(format!("autosave: {e}")),
+            };
+            if !entries.iter().any(|e| e.id == key) {
+                return None;
+            }
+            if let Err(e) = recovery.snapshot(&key, &doc) {
                 return Some(format!("autosave: {e}"));
             }
             None
@@ -7742,7 +7738,7 @@ impl StencilApp {
             initial_draft: resumed_draft.clone(),
             kept,
             engine_instance_id: self.engine.instance_id(),
-            engine_revision: self.engine.revision(),
+            rollback_epoch: self.engine.rollback_epoch(),
         });
         self.pen_draft = Some(resumed_draft);
         self.path_selection = PathSelection::default();
@@ -8580,9 +8576,8 @@ impl StencilApp {
                 self.retain_valid_selection();
             }
             TopMenuAction::ReleaseGuides => {
-                if let Ok(stencilcraft_engine::Effect::ShapesAdded { ids }) = self
-                    .engine
-                    .run(Command::Document(DocumentCommand::GuideRelease {}))
+                if let Ok(stencilcraft_engine::Effect::ShapesAdded { ids }) =
+                    self.run_command_result(Command::Document(DocumentCommand::GuideRelease {}))
                 {
                     self.status = format!("released {} guides", ids.len());
                     self.set_selection(ids);
@@ -24927,15 +24922,62 @@ profiles = [
         assert!(app.engine.undo());
         app.engine
             .run(Command::ShapeAddPath {
-                path: path_c,
+                path: path_c.clone(),
                 style: CutStyle::Cut,
             })
             .expect("recreate identical shape");
         app.saved_document = app.engine.doc.clone();
+        // Clean tab with cleared shared timer must still discard the recovery file.
         assert!(app.try_document_with_live_pen_draft().is_err());
         assert!(!app.commit_live_pen_draft());
         assert!(app.pen_draft.is_none());
         assert!(recovery.list().expect("list").is_empty());
+
+        // Reused ID + draft-preserving SnapSet must still reject the stale draft and refresh
+        // recovery (without the rejected 3-knot draft) when the doc itself is modified.
+        app.resume_pen_open_path(shape_c_id, KnotRef::new(0, 1));
+        if let Some(d) = app.pen_draft.as_mut() {
+            d.knots.push(Knot::corner(kurbo::Point::new(70.0, 30.0)));
+        }
+        app.stores.last_snapshot = None;
+        app.autosave_tick();
+        assert_eq!(recovery.list().expect("list").len(), 1);
+        assert!(app.engine.undo());
+        app.engine
+            .run(Command::ShapeAddPath {
+                path: path_c,
+                style: CutStyle::Cut,
+            })
+            .expect("recreate identical shape 2");
+        app.saved_document = app.engine.doc.clone();
+        app.handle_menu_action(TopMenuAction::ToggleSnapGrid);
+        assert!(app.try_document_with_live_pen_draft().is_err());
+        assert!(!app.commit_live_pen_draft());
+        assert!(app.pen_draft.is_none());
+        let restored = recovery
+            .restore(&app.recovery_key(app.tabs.active))
+            .expect("refreshed recovery doc");
+        let restored_subs = stencilcraft_ui_egui::bezpath_to_edit_subpaths(
+            &restored.get_shape(shape_c_id).expect("shape c").path,
+        );
+        assert_eq!(restored_subs[0].knots.len(), 2);
+
+        // ReleaseGuides commits a valid resumed draft before releasing guides.
+        app.run_command(Command::Document(DocumentCommand::GuideAdd {
+            axis: stencilcraft_doc::GuideAxis::Horizontal,
+            position_mm: 50.0,
+        }));
+        app.resume_pen_open_path(shape_c_id, KnotRef::new(0, 1));
+        if let Some(d) = app.pen_draft.as_mut() {
+            d.knots.push(Knot::corner(kurbo::Point::new(70.0, 30.0)));
+        }
+        app.handle_menu_action(TopMenuAction::ReleaseGuides);
+        assert!(app.pen_draft.is_none());
+        assert!(app.engine.doc.guides.is_empty());
+        let subs_after_release = stencilcraft_ui_egui::bezpath_to_edit_subpaths(
+            &app.engine.doc.get_shape(shape_c_id).expect("shape c").path,
+        );
+        assert_eq!(subs_after_release[0].knots.len(), 3);
 
         let _ = std::fs::remove_dir_all(&dir);
     }
