@@ -185,6 +185,9 @@ impl StencilApp {
     /// What compact marks are fitted to: the shapes that print (with their bleed and printed
     /// line) and the placed images. `None` when the marks are not compact or nothing prints.
     pub fn compact_art(&self) -> Option<stencilcraft_geom::Rect> {
+        if !self.shown_marks().compact {
+            return None;
+        }
         let doc = self.live_print_doc();
         self.compact_art_in_doc(&doc)
     }
@@ -251,8 +254,14 @@ impl StencilApp {
 
     /// The registration marks of a `width` × `height` page, as drawn and printed.
     pub fn page_marks(&self, width: f64, height: f64) -> Vec<[f64; 4]> {
-        let doc = self.live_print_doc();
-        self.page_marks_for_doc(&doc, width, height)
+        let marks = self.shown_marks();
+        let art = if marks.compact {
+            let doc = self.live_print_doc();
+            self.compact_art_in_doc(&doc)
+        } else {
+            None
+        };
+        stencilcraft_ui_egui::styled_mark_rects(width, height, marks.geometry(), marks.style(), art)
     }
 
     pub(crate) fn page_marks_for_doc(
@@ -275,11 +284,23 @@ impl StencilApp {
     /// and the first mark's position, millimetres.
     pub fn regmarks_value(&self) -> String {
         let marks = self.shown_marks();
-        let doc = self.live_print_doc();
-        let art = self.compact_art_in_doc(&doc);
+        let (width_mm, height_mm, art) = if marks.compact {
+            let doc = self.live_print_doc();
+            (
+                doc.board.width_mm,
+                doc.board.height_mm,
+                self.compact_art_in_doc(&doc),
+            )
+        } else {
+            (
+                self.engine.doc.board.width_mm,
+                self.engine.doc.board.height_mm,
+                None,
+            )
+        };
         let page = stencilcraft_layout::PageOptions {
-            width_mm: doc.board.width_mm,
-            height_mm: doc.board.height_mm,
+            width_mm,
+            height_mm,
             mark_length_mm: marks.length_mm,
             mark_thickness_mm: marks.thickness_mm,
             mark_inset_mm: marks.inset_mm,

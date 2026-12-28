@@ -164,14 +164,14 @@ impl StencilApp {
             // snapshot without increasing undo_labels().len()) still lands on the target state.
             let steps_back = (before - done) + committed_step;
             for _ in 0..steps_back {
-                if !self.engine.undo() {
+                if !self.undo_engine_step() {
                     break;
                 }
             }
         } else {
             let steps_forward = done - before;
             for _ in 0..steps_forward {
-                if !self.engine.redo() {
+                if !self.redo_engine_step() {
                     break;
                 }
             }
@@ -1071,7 +1071,12 @@ impl StencilApp {
                     .label(crate::i18n::t("Include registration marks"))
                     .show(ui);
                 if scope == TileScope::Page {
-                    let past = stencilcraft_tiling::shapes_past_board(&self.engine.doc);
+                    let preview_doc = if self.pen_draft.is_some() {
+                        std::borrow::Cow::Owned(self.preview_document_with_live_pen_draft())
+                    } else {
+                        std::borrow::Cow::Borrowed(&self.engine.doc)
+                    };
+                    let past = stencilcraft_tiling::shapes_past_board(&preview_doc);
                     if past > 0 {
                         hint(
                             ui,

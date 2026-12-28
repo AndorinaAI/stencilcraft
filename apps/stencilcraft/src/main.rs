@@ -559,6 +559,8 @@ fn shift_manual_on_insert(manual: &mut std::collections::BTreeSet<usize>, at: us
     *manual = shifted;
 }
 
+type ShapeManualKnots = std::collections::HashMap<(u64, usize), std::collections::BTreeSet<usize>>;
+
 fn shift_manual_on_remove(manual: &mut std::collections::BTreeSet<usize>, removed: &[usize]) {
     let shifted: std::collections::BTreeSet<usize> = manual
         .iter()
@@ -566,6 +568,65 @@ fn shift_manual_on_remove(manual: &mut std::collections::BTreeSet<usize>, remove
         .map(|&i| i - removed.iter().filter(|&&r| r < i).count())
         .collect();
     *manual = shifted;
+}
+
+fn remap_manual_knots_after_remove_subpath(
+    map: &mut ShapeManualKnots,
+    shape_id: u64,
+    removed_subpath: usize,
+) {
+    let mut updated = Vec::new();
+    map.retain(|&(sid, si), set| {
+        if sid != shape_id {
+            return true;
+        }
+        if si > removed_subpath && !set.is_empty() {
+            updated.push(((sid, si - 1), set.clone()));
+        }
+        false
+    });
+    for (key, set) in updated {
+        map.insert(key, set);
+    }
+}
+
+fn remap_manual_knots_after_delete_points(
+    map: &mut ShapeManualKnots,
+    shape_id: u64,
+    subpaths_before: &[EditSubpath],
+    knots: &[craft_draw::ui::pen::KnotRef],
+) {
+    let mut removed_by_sub: Vec<Vec<usize>> = vec![Vec::new(); subpaths_before.len()];
+    for r in knots {
+        if let Some(sub) = subpaths_before.get(r.subpath)
+            && r.knot < sub.knots.len()
+        {
+            removed_by_sub[r.subpath].push(r.knot);
+        }
+    }
+    for indices in &mut removed_by_sub {
+        indices.sort_unstable();
+        indices.dedup();
+    }
+    let mut updated = Vec::new();
+    let mut new_si = 0usize;
+    for (old_si, sub) in subpaths_before.iter().enumerate() {
+        let removed = &removed_by_sub[old_si];
+        if removed.len() >= sub.knots.len() {
+            continue;
+        }
+        if let Some(mut set) = map.get(&(shape_id, old_si)).cloned() {
+            shift_manual_on_remove(&mut set, removed);
+            if !set.is_empty() {
+                updated.push(((shape_id, new_si), set));
+            }
+        }
+        new_si += 1;
+    }
+    map.retain(|&(sid, _), _| sid != shape_id);
+    for (key, set) in updated {
+        map.insert(key, set);
+    }
 }
 
 fn adjust_manual_knots(
@@ -2658,8 +2719,15 @@ pub struct StencilApp {
     /// Knot indices on the active Pen draft whose handles were manually dragged or bent.
     pen_manual_knots: std::collections::BTreeSet<usize>,
     /// Persisted manual knot indices per `(shape_id, subpath_index)` in the active document.
-    pen_shape_manual_knots:
-        std::collections::HashMap<(u64, usize), std::collections::BTreeSet<usize>>,
+    pen_shape_manual_knots: ShapeManualKnots,
+    /// Undo stack of `pen_shape_manual_knots` aligned with `engine` history steps.
+    pen_manual_undo: Vec<ShapeManualKnots>,
+    /// Redo stack of `pen_shape_manual_knots` aligned with `engine` history steps.
+    pen_manual_redo: Vec<ShapeManualKnots>,
+    /// `engine.instance_id()` the manual-knot stacks currently belong to.
+    pen_manual_engine_id: u64,
+    /// Last `engine.revision()` observed for `pen_shape_manual_knots`.
+    pen_manual_rev: u64,
     /// Keeps the finished-shape `BezierOverlay` mounted through a drag in Pen/Curvature mode.
     pen_finished_overlay_held: bool,
     /// Draft knot count right before the active Pen primary press began.
@@ -3191,6 +3259,8 @@ impl StencilApp {
             stencilcraft_ui_egui::ColorTheme::Light
         };
         let saved_document = engine.doc.clone();
+        let pen_manual_engine_id = engine.instance_id();
+        let pen_manual_rev = engine.revision();
         Self {
             workspace: default_workspace(),
             #[cfg(target_arch = "wasm32")]
@@ -3369,6 +3439,10 @@ impl StencilApp {
             pen_press_snap: None,
             pen_manual_knots: std::collections::BTreeSet::new(),
             pen_shape_manual_knots: std::collections::HashMap::new(),
+            pen_manual_undo: Vec::new(),
+            pen_manual_redo: Vec::new(),
+            pen_manual_engine_id,
+            pen_manual_rev,
             pen_finished_overlay_held: false,
             pen_press_prev_knots: None,
             pen_press_changed_idx: None,
@@ -4082,9 +4156,23 @@ impl StencilApp {
                 self.status.clone(),
             ));
         }
+        self.sync_pen_manual_history();
+        let rev_before = self.engine.revision();
+        let manual_before = self.pen_shape_manual_knots.clone();
         let is_document = matches!(&command, Command::Document(_));
         match self.engine.run(command) {
             Ok(effect) => {
+                let rev_after = self.engine.revision();
+                if rev_after != rev_before {
+                    self.pen_manual_undo.push(manual_before);
+                    let limit = self.engine.undo_limit();
+                    if self.pen_manual_undo.len() > limit {
+                        let excess = self.pen_manual_undo.len() - limit;
+                        self.pen_manual_undo.drain(..excess);
+                    }
+                    self.pen_manual_redo.clear();
+                    self.pen_manual_rev = rev_after;
+                }
                 self.status = "done".to_string();
                 if is_document {
                     // A document mutation invalidates a highlighted operation, and
@@ -5154,14 +5242,25 @@ impl StencilApp {
         let Some(shape) = self.engine.doc.get_shape(id) else {
             return;
         };
-        let mut subs = stencilcraft_ui_egui::bezpath_to_edit_subpaths(&shape.path);
+        let subs_before = stencilcraft_ui_egui::bezpath_to_edit_subpaths(&shape.path);
+        let mut subs = subs_before.clone();
         stencilcraft_ui_egui::delete_path_knots(&mut subs, knots);
         let path = stencilcraft_ui_egui::edit_subpaths_to_bezpath(&subs);
         if path.elements().is_empty() {
-            self.run_command(Command::ShapeRemove { id });
-            self.path_selection = PathSelection::default();
-        } else {
-            self.run_command(Command::ShapeSetPath { id, path });
+            if self.run_command_result(Command::ShapeRemove { id }).is_ok() {
+                self.pen_shape_manual_knots.retain(|&(sid, _), _| sid != id);
+                self.path_selection = PathSelection::default();
+            }
+        } else if self
+            .run_command_result(Command::ShapeSetPath { id, path })
+            .is_ok()
+        {
+            remap_manual_knots_after_delete_points(
+                &mut self.pen_shape_manual_knots,
+                id,
+                &subs_before,
+                knots,
+            );
             self.path_selection.anchors.clear();
         }
     }
@@ -5692,6 +5791,85 @@ impl StencilApp {
 
     /// Undo the active canvas edit (text session, polyline/curve draft, pen draft) or the
     /// latest document command.
+    pub(crate) fn reset_pen_manual_history(&mut self) {
+        self.pen_shape_manual_knots.clear();
+        self.pen_manual_undo.clear();
+        self.pen_manual_redo.clear();
+        self.pen_manual_engine_id = self.engine.instance_id();
+        self.pen_manual_rev = self.engine.revision();
+    }
+
+    pub(crate) fn sync_pen_manual_history(&mut self) {
+        let engine_id = self.engine.instance_id();
+        if engine_id != self.pen_manual_engine_id {
+            self.pen_shape_manual_knots.clear();
+            self.pen_manual_undo = vec![ShapeManualKnots::new(); self.engine.undo_labels().len()];
+            self.pen_manual_redo = vec![ShapeManualKnots::new(); self.engine.redo_labels().len()];
+            self.pen_manual_engine_id = engine_id;
+            self.pen_manual_rev = self.engine.revision();
+            return;
+        }
+        let rev = self.engine.revision();
+        if rev == self.pen_manual_rev {
+            return;
+        }
+        let undo_len = self.engine.undo_labels().len();
+        let redo_len = self.engine.redo_labels().len();
+        if redo_len == 0 {
+            self.pen_manual_redo.clear();
+            while self.pen_manual_undo.len() < undo_len {
+                self.pen_manual_undo
+                    .push(self.pen_shape_manual_knots.clone());
+            }
+            if self.pen_manual_undo.len() > undo_len {
+                let excess = self.pen_manual_undo.len() - undo_len;
+                self.pen_manual_undo.drain(..excess);
+            }
+        } else if self.pen_manual_undo.len() > undo_len {
+            while self.pen_manual_undo.len() > undo_len {
+                let prev = self.pen_manual_undo.pop().unwrap_or_default();
+                let cur = std::mem::replace(&mut self.pen_shape_manual_knots, prev);
+                self.pen_manual_redo.push(cur);
+            }
+        } else if self.pen_manual_undo.len() < undo_len {
+            while self.pen_manual_undo.len() < undo_len {
+                let next = self
+                    .pen_manual_redo
+                    .pop()
+                    .unwrap_or_else(|| self.pen_shape_manual_knots.clone());
+                let cur = std::mem::replace(&mut self.pen_shape_manual_knots, next);
+                self.pen_manual_undo.push(cur);
+            }
+        }
+        self.pen_manual_redo
+            .resize_with(redo_len, || self.pen_shape_manual_knots.clone());
+        self.pen_manual_rev = rev;
+    }
+
+    pub(crate) fn undo_engine_step(&mut self) -> bool {
+        self.sync_pen_manual_history();
+        if !self.engine.undo() {
+            return false;
+        }
+        let prev = self.pen_manual_undo.pop().unwrap_or_default();
+        let cur = std::mem::replace(&mut self.pen_shape_manual_knots, prev);
+        self.pen_manual_redo.push(cur);
+        self.pen_manual_rev = self.engine.revision();
+        true
+    }
+
+    pub(crate) fn redo_engine_step(&mut self) -> bool {
+        self.sync_pen_manual_history();
+        if !self.engine.redo() {
+            return false;
+        }
+        let next = self.pen_manual_redo.pop().unwrap_or_default();
+        let cur = std::mem::replace(&mut self.pen_shape_manual_knots, next);
+        self.pen_manual_undo.push(cur);
+        self.pen_manual_rev = self.engine.revision();
+        true
+    }
+
     pub(crate) fn perform_undo(&mut self) {
         if self.text_session.is_some() {
             self.text_session_history(false);
@@ -5702,7 +5880,7 @@ impl StencilApp {
         } else if self.pen_drawing() {
             self.pen_undo_requested = true;
         } else {
-            let _ = self.engine.undo();
+            let _ = self.undo_engine_step();
             self.retain_valid_selection();
         }
     }
@@ -5714,7 +5892,7 @@ impl StencilApp {
         } else if self.pen_drawing() {
             // Keep document history from mutating a resumed shape under an open Pen draft.
         } else {
-            let _ = self.engine.redo();
+            let _ = self.redo_engine_step();
             self.retain_valid_selection();
         }
     }
@@ -6440,8 +6618,16 @@ impl StencilApp {
                     })
                 };
                 if res.is_ok() {
-                    self.pen_shape_manual_knots
-                        .remove(&(resumed.shape_id, resumed.subpath_index));
+                    if resumed.subpaths.len() <= 1 {
+                        self.pen_shape_manual_knots
+                            .retain(|&(sid, _), _| sid != resumed.shape_id);
+                    } else {
+                        remap_manual_knots_after_remove_subpath(
+                            &mut self.pen_shape_manual_knots,
+                            resumed.shape_id,
+                            resumed.subpath_index,
+                        );
+                    }
                     self.pen_manual_knots.clear();
                     self.pen_press_prev_knots = None;
                     self.pen_press_changed_idx = None;
@@ -6862,6 +7048,7 @@ impl StencilApp {
     }
 
     fn toggle_finished_anchor_smooth(&mut self, pid: u64, knot_ref: craft_draw::ui::pen::KnotRef) {
+        self.sync_pen_manual_history();
         let Some(shape) = self.pen_editable_shape(pid) else {
             return;
         };
@@ -6877,43 +7064,52 @@ impl StencilApp {
         } else {
             knot.smooth = true;
         }
-        let manual = self
+        let mut manual = self
             .pen_shape_manual_knots
-            .entry((pid, knot_ref.subpath))
-            .or_default();
+            .get(&(pid, knot_ref.subpath))
+            .cloned()
+            .unwrap_or_default();
         manual.remove(&knot_ref.knot);
-        reflow_subpath_preserving_manual(sub, 0, manual);
+        reflow_subpath_preserving_manual(sub, 0, &manual);
         let path = stencilcraft_ui_egui::edit_subpaths_to_bezpath(&subs);
-        if !path.elements().is_empty() {
-            self.run_command(Command::ShapeSetPath { id: pid, path });
+        if !path.elements().is_empty()
+            && self
+                .run_command_result(Command::ShapeSetPath { id: pid, path })
+                .is_ok()
+        {
+            if manual.is_empty() {
+                self.pen_shape_manual_knots.remove(&(pid, knot_ref.subpath));
+            } else {
+                self.pen_shape_manual_knots
+                    .insert((pid, knot_ref.subpath), manual);
+            }
             self.path_selection = PathSelection::new(Some(pid), vec![knot_ref], None);
         }
     }
 
     fn apply_finished_pen_path_edit(
-        &mut self,
+        &self,
         pid: u64,
         base: &[EditSubpath],
         edited: &mut [EditSubpath],
         value: &PathEdit,
-        commit: bool,
+        manual_next: Option<&mut ShapeManualKnots>,
     ) {
         match value {
-            PathEdit::MoveHandle { knot, .. } | PathEdit::Convert { knot, .. } if commit => {
-                self.pen_shape_manual_knots
-                    .entry((pid, knot.subpath))
-                    .or_default()
-                    .insert(knot.knot);
+            PathEdit::MoveHandle { knot, .. } | PathEdit::Convert { knot, .. } => {
+                if let Some(map) = manual_next {
+                    map.entry((pid, knot.subpath))
+                        .or_default()
+                        .insert(knot.knot);
+                }
             }
-            PathEdit::BendSegment { segment, .. } if commit => {
-                if let Some((a, b)) = base
-                    .get(segment.subpath)
-                    .and_then(|s| s.segment_ends(segment.knot))
+            PathEdit::BendSegment { segment, .. } => {
+                if let Some(map) = manual_next
+                    && let Some((a, b)) = base
+                        .get(segment.subpath)
+                        .and_then(|s| s.segment_ends(segment.knot))
                 {
-                    let manual = self
-                        .pen_shape_manual_knots
-                        .entry((pid, segment.subpath))
-                        .or_default();
+                    let manual = map.entry((pid, segment.subpath)).or_default();
                     manual.insert(a);
                     manual.insert(b);
                 }
@@ -6924,21 +7120,20 @@ impl StencilApp {
                 out,
                 in_ctrl,
                 ..
-            } if commit => {
-                let mut probe = base.to_vec();
-                if let Some(sub) = probe.get_mut(segment.subpath)
-                    && let Some(at) = sub.insert_at(segment.knot, *t)
-                {
-                    let manual = self
-                        .pen_shape_manual_knots
-                        .entry((pid, segment.subpath))
-                        .or_default();
-                    shift_manual_on_insert(manual, at);
-                    let anchor = sub.knots[at].anchor;
-                    let dragged = out.distance(anchor) > 1e-6
-                        || in_ctrl.is_some_and(|ic| ic.distance(anchor) > 1e-6);
-                    if dragged {
-                        manual.insert(at);
+            } => {
+                if let Some(map) = manual_next {
+                    let mut probe = base.to_vec();
+                    if let Some(sub) = probe.get_mut(segment.subpath)
+                        && let Some(at) = sub.insert_at(segment.knot, *t)
+                    {
+                        let manual = map.entry((pid, segment.subpath)).or_default();
+                        shift_manual_on_insert(manual, at);
+                        let anchor = sub.knots[at].anchor;
+                        let dragged = out.distance(anchor) > 1e-6
+                            || in_ctrl.is_some_and(|ic| ic.distance(anchor) > 1e-6);
+                        if dragged {
+                            manual.insert(at);
+                        }
                     }
                 }
             }
@@ -6948,8 +7143,9 @@ impl StencilApp {
                     && let Some(at) = sub.insert_at(segment.knot, *t)
                 {
                     let auto_smooth = self.pen_auto_smooth();
-                    let mut manual = self
-                        .pen_shape_manual_knots
+                    let mut manual = manual_next
+                        .as_deref()
+                        .unwrap_or(&self.pen_shape_manual_knots)
                         .get(&(pid, segment.subpath))
                         .cloned()
                         .unwrap_or_default();
@@ -6964,12 +7160,11 @@ impl StencilApp {
                             *k = craft_draw::ui::pen::Knot::corner(k.anchor);
                         }
                     }
-                    if commit {
+                    if let Some(map) = manual_next {
                         if manual.is_empty() {
-                            self.pen_shape_manual_knots.remove(&(pid, segment.subpath));
+                            map.remove(&(pid, segment.subpath));
                         } else {
-                            self.pen_shape_manual_knots
-                                .insert((pid, segment.subpath), manual);
+                            map.insert((pid, segment.subpath), manual);
                         }
                     }
                 }
@@ -6983,13 +7178,12 @@ impl StencilApp {
                         subpaths.push(anchor.subpath);
                     }
                 }
+                let map = manual_next
+                    .as_deref()
+                    .unwrap_or(&self.pen_shape_manual_knots);
                 for si in subpaths {
                     if let Some(esub) = edited.get_mut(si) {
-                        let manual = self
-                            .pen_shape_manual_knots
-                            .get(&(pid, si))
-                            .cloned()
-                            .unwrap_or_default();
+                        let manual = map.get(&(pid, si)).cloned().unwrap_or_default();
                         reflow_subpath_preserving_manual(esub, 0, &manual);
                     }
                 }
@@ -7040,7 +7234,7 @@ impl StencilApp {
         };
         shift_manual_on_insert(&mut self.pen_manual_knots, new_knot.knot);
         if let Some(resumed) = self.pen_resumed.as_mut()
-            && seg.knot < resumed.kept
+            && new_knot.knot < resumed.kept
         {
             resumed.kept += 1;
         }
@@ -7067,6 +7261,7 @@ impl StencilApp {
         seg: craft_draw::ui::pen::KnotRef,
         t: f64,
     ) {
+        self.sync_pen_manual_history();
         let Some(shape) = self.pen_editable_shape(pid) else {
             return;
         };
@@ -7075,11 +7270,12 @@ impl StencilApp {
             return;
         };
         let auto_smooth = self.active_tool == ActiveTool::Pen && self.pen_auto_smooth();
-        let manual = self
+        let mut manual = self
             .pen_shape_manual_knots
-            .entry((pid, new_knot.subpath))
-            .or_default();
-        shift_manual_on_insert(manual, new_knot.knot);
+            .get(&(pid, new_knot.subpath))
+            .cloned()
+            .unwrap_or_default();
+        shift_manual_on_insert(&mut manual, new_knot.knot);
         if self.active_tool == ActiveTool::Pen
             && let Some(sub) = subs.get_mut(new_knot.subpath)
         {
@@ -7087,14 +7283,23 @@ impl StencilApp {
                 if let Some(k) = sub.knots.get_mut(new_knot.knot) {
                     k.smooth = true;
                 }
-                reflow_subpath_preserving_manual(sub, 0, manual);
+                reflow_subpath_preserving_manual(sub, 0, &manual);
             } else if let Some(k) = sub.knots.get_mut(new_knot.knot) {
                 *k = craft_draw::ui::pen::Knot::corner(k.anchor);
             }
         }
         let path = stencilcraft_ui_egui::edit_subpaths_to_bezpath(&subs);
-        if !path.elements().is_empty() {
-            self.run_command(Command::ShapeSetPath { id: pid, path });
+        if !path.elements().is_empty()
+            && self
+                .run_command_result(Command::ShapeSetPath { id: pid, path })
+                .is_ok()
+        {
+            if manual.is_empty() {
+                self.pen_shape_manual_knots.remove(&(pid, new_knot.subpath));
+            } else {
+                self.pen_shape_manual_knots
+                    .insert((pid, new_knot.subpath), manual);
+            }
             self.path_selection = PathSelection::new(Some(pid), vec![new_knot], None);
             self.status = "added a point".to_string();
         }
@@ -7362,6 +7567,7 @@ impl StencilApp {
             stencilcraft_ui_egui::reverse_subpath(sub);
         }
         let resumed_draft = sub.clone();
+        self.sync_pen_manual_history();
         let kept = resumed_draft.knots.len();
         self.pen_manual_knots = self
             .pen_shape_manual_knots
@@ -7393,6 +7599,7 @@ impl StencilApp {
     pub(crate) fn delete_pen_draft_knots(&mut self, knots: &[craft_draw::ui::pen::KnotRef]) {
         let prev_draft = self.pen_draft.clone();
         let prev_kept = self.pen_resumed.as_ref().map(|r| r.kept);
+        let prev_manual = self.pen_manual_knots.clone();
         let Some(mut draft) = self
             .pen_draft_live
             .take()
@@ -7436,6 +7643,7 @@ impl StencilApp {
                     if let (Some(resumed), Some(kept)) = (self.pen_resumed.as_mut(), prev_kept) {
                         resumed.kept = kept;
                     }
+                    self.pen_manual_knots = prev_manual;
                     self.pen_draft = prev_draft;
                     let restored_kept = self.pen_resumed.as_ref().map_or(0, |r| r.kept);
                     self.pen_tool
@@ -7926,9 +8134,6 @@ impl StencilApp {
             }
             #[cfg(not(target_arch = "wasm32"))]
             TopMenuAction::ExportTiledSvg => {
-                if self.has_unsaved_pen_draft() && !self.commit_live_pen_draft() {
-                    return;
-                }
                 self.tiled_export.open = true;
             }
             TopMenuAction::Undo => self.perform_undo(),
@@ -10830,12 +11035,13 @@ impl StencilApp {
                                     self.prefs.snap_within_media,
                                 );
                                 if self.active_tool == ActiveTool::Pen {
+                                    self.sync_pen_manual_history();
                                     self.apply_finished_pen_path_edit(
                                         pid,
                                         &base,
                                         &mut edited,
                                         value,
-                                        false,
+                                        None,
                                     );
                                 }
                                 self.bezier_live_path = Some((
@@ -10875,14 +11081,18 @@ impl StencilApp {
                                     snap_off,
                                     self.prefs.snap_within_media,
                                 );
+                                let mut next_manual = None;
                                 if self.active_tool == ActiveTool::Pen {
+                                    self.sync_pen_manual_history();
+                                    let mut staged = self.pen_shape_manual_knots.clone();
                                     self.apply_finished_pen_path_edit(
                                         pid,
                                         &base.1,
                                         &mut edited,
                                         value,
-                                        true,
+                                        Some(&mut staged),
                                     );
+                                    next_manual = Some(staged);
                                 }
                                 // An open end dropped on another open end rejoins the path.
                                 if let PathEdit::MoveAnchors { anchors, .. } = value
@@ -10904,8 +11114,13 @@ impl StencilApp {
                                     self.status = "joined path ends".to_string();
                                 }
                                 let path = stencilcraft_ui_egui::edit_subpaths_to_bezpath(&edited);
-                                if !path.elements().is_empty() {
-                                    self.run_command(Command::ShapeSetPath { id: pid, path });
+                                if !path.elements().is_empty()
+                                    && self
+                                        .run_command_result(Command::ShapeSetPath { id: pid, path })
+                                        .is_ok()
+                                    && let Some(staged) = next_manual
+                                {
+                                    self.pen_shape_manual_knots = staged;
                                 }
                             }
                         }
@@ -11736,60 +11951,70 @@ impl StencilApp {
                         )
                         .is_none()
                         && let Some((cid, cknot)) = self.selected_open_endpoint_for_pen()
-                        && let Some(shape) = self.pen_editable_shape(cid)
+                        && self.pen_editable_shape(cid).is_some()
                     {
-                        let mut subs = stencilcraft_ui_egui::bezpath_to_edit_subpaths(&shape.path);
-                        if let Some(sub) = subs.get_mut(cknot.subpath) {
-                            let sub_len = sub.knots.len();
-                            if cknot.knot == 0 {
-                                stencilcraft_ui_egui::reverse_subpath(sub);
-                            }
-                            let manual: std::collections::BTreeSet<usize> = self
-                                .pen_shape_manual_knots
-                                .get(&(cid, cknot.subpath))
-                                .map(|set| {
-                                    set.iter()
-                                        .filter(|&&i| i < sub_len)
-                                        .map(|&i| if cknot.knot == 0 { sub_len - 1 - i } else { i })
-                                        .collect()
-                                })
-                                .unwrap_or_default();
-                            let raw =
-                                self.snap_world_point(self.view.screen_to_world(pointer.to_vec2()));
-                            let at = if pen_mods.shift {
-                                sub.knots
-                                    .last()
-                                    .map_or(raw, |l| pen_shift_constrain_point(l.anchor, raw))
-                            } else {
-                                raw
-                            };
-                            let runs = if self.pen_auto_smooth() {
-                                pen_auto_smooth_preview_runs(
-                                    sub,
-                                    sub_len,
-                                    &manual,
-                                    &canvas_view,
-                                    Some((at, !pen_mods.alt)),
-                                    false,
-                                    false,
-                                )
-                            } else {
-                                pen_corner_preview_runs(sub, &canvas_view, at, false)
-                            };
-                            if !runs.is_empty() {
-                                painter.with_draw(|draw| {
-                                    use craft_ui::primitives::{Dashes, DataWidth};
-                                    use craft_ui::style::DataColor;
-                                    let ink = DataColor::from(palette.selection);
-                                    for run in &runs {
-                                        draw.dashed(
-                                            run,
-                                            Dashes::new(4.0, 4.0),
-                                            DataWidth::points(1.25),
-                                            ink,
-                                        );
-                                    }
-                                });
+                        self.sync_pen_manual_history();
+                        if let Some(shape) = self.pen_editable_shape(cid) {
+                            let mut subs =
+                                stencilcraft_ui_egui::bezpath_to_edit_subpaths(&shape.path);
+                            if let Some(sub) = subs.get_mut(cknot.subpath) {
+                                let sub_len = sub.knots.len();
+                                if cknot.knot == 0 {
+                                    stencilcraft_ui_egui::reverse_subpath(sub);
+                                }
+                                let manual: std::collections::BTreeSet<usize> =
+                                    self.pen_shape_manual_knots
+                                        .get(&(cid, cknot.subpath))
+                                        .map(|set| {
+                                            set.iter()
+                                                .filter(|&&i| i < sub_len)
+                                                .map(|&i| {
+                                                    if cknot.knot == 0 {
+                                                        sub_len - 1 - i
+                                                    } else {
+                                                        i
+                                                    }
+                                                })
+                                                .collect()
+                                        })
+                                        .unwrap_or_default();
+                                let raw = self
+                                    .snap_world_point(self.view.screen_to_world(pointer.to_vec2()));
+                                let at = if pen_mods.shift {
+                                    sub.knots
+                                        .last()
+                                        .map_or(raw, |l| pen_shift_constrain_point(l.anchor, raw))
+                                } else {
+                                    raw
+                                };
+                                let runs = if self.pen_auto_smooth() {
+                                    pen_auto_smooth_preview_runs(
+                                        sub,
+                                        sub_len,
+                                        &manual,
+                                        &canvas_view,
+                                        Some((at, !pen_mods.alt)),
+                                        false,
+                                        false,
+                                    )
+                                } else {
+                                    pen_corner_preview_runs(sub, &canvas_view, at, false)
+                                };
+                                if !runs.is_empty() {
+                                    painter.with_draw(|draw| {
+                                        use craft_ui::primitives::{Dashes, DataWidth};
+                                        use craft_ui::style::DataColor;
+                                        let ink = DataColor::from(palette.selection);
+                                        for run in &runs {
+                                            draw.dashed(
+                                                run,
+                                                Dashes::new(4.0, 4.0),
+                                                DataWidth::points(1.25),
+                                                ink,
+                                            );
+                                        }
+                                    });
+                                }
                             }
                         }
                     } else if self.pen_auto_smooth()
@@ -23938,6 +24163,234 @@ profiles = [
         assert!(sm_final[0].knots[1].smooth);
         assert!(!sm_final[0].knots[1].retracted(craft_draw::ui::pen::HandleSide::In));
         assert!(!sm_final[0].knots[1].retracted(craft_draw::ui::pen::HandleSide::Out));
+    }
+
+    #[test]
+    fn pen_review_fixes_manual_metadata_kept_print_marks_and_tiled_export() {
+        use craft_draw::ui::pen::{Knot, KnotRef};
+
+        // 1. print_marks short-circuits live_print_doc when compact marks are disabled.
+        let mut app_pm = StencilApp::new(None);
+        app_pm.prefs.print_cut_marks = true;
+        app_pm.prefs.marks.compact = false;
+        let mut p = kurbo::BezPath::new();
+        p.move_to((20.0, 20.0));
+        p.line_to((40.0, 20.0));
+        app_pm.run_command(Command::ShapeAddPath {
+            path: p,
+            style: CutStyle::Cut,
+        });
+        app_pm.resume_pen_open_path(1, KnotRef::new(0, 1));
+        if let Some(d) = app_pm.pen_draft.as_mut() {
+            d.knots.push(Knot::corner(kurbo::Point::new(60.0, 20.0)));
+        }
+        assert!(app_pm.compact_art().is_none());
+        let non_compact_marks = app_pm.page_marks(100.0, 100.0);
+        assert!(!non_compact_marks.is_empty());
+        assert!(!app_pm.regmarks_value().is_empty());
+        app_pm.prefs.marks.compact = true;
+        let compact_rect = app_pm
+            .compact_art()
+            .expect("compact marks must track live draft");
+        assert!(compact_rect.x1 >= 59.0);
+
+        // 2. remove_path_points remaps manual knot indices and subpath keys (and ignores failure).
+        let mut app = StencilApp::new(None);
+        app.active_tool = ActiveTool::Pen;
+        let mut compound = kurbo::BezPath::new();
+        compound.move_to((10.0, 10.0));
+        compound.line_to((30.0, 10.0));
+        compound.line_to((50.0, 10.0));
+        compound.line_to((70.0, 10.0));
+        compound.move_to((10.0, 40.0));
+        compound.line_to((30.0, 40.0));
+        compound.line_to((50.0, 40.0));
+        app.run_command(Command::ShapeAddPath {
+            path: compound,
+            style: CutStyle::Cut,
+        });
+        let sid = 1;
+        app.pen_shape_manual_knots
+            .insert((sid, 0), std::collections::BTreeSet::from([2]));
+        app.pen_shape_manual_knots
+            .insert((sid, 1), std::collections::BTreeSet::from([1]));
+        // Delete B (index 1) from subpath 0 -> manual C moves from index 2 to 1.
+        app.remove_path_points(sid, &[KnotRef::new(0, 1)]);
+        assert_eq!(
+            app.pen_shape_manual_knots.get(&(sid, 0)),
+            Some(&std::collections::BTreeSet::from([1]))
+        );
+        // Deleting all knots from subpath 0 shifts subpath 1 down to key (sid, 0).
+        app.remove_path_points(
+            sid,
+            &[KnotRef::new(0, 0), KnotRef::new(0, 1), KnotRef::new(0, 2)],
+        );
+        assert_eq!(
+            app.pen_shape_manual_knots.get(&(sid, 0)),
+            Some(&std::collections::BTreeSet::from([1]))
+        );
+        assert!(!app.pen_shape_manual_knots.contains_key(&(sid, 1)));
+        // Failed remove_path_points on a locked layer leaves manual metadata intact.
+        app.engine.doc.layers[0].locked = true;
+        app.remove_path_points(sid, &[KnotRef::new(0, 0)]);
+        assert_eq!(
+            app.pen_shape_manual_knots.get(&(sid, 0)),
+            Some(&std::collections::BTreeSet::from([1]))
+        );
+        app.engine.doc.layers[0].locked = false;
+
+        // Resumed subpath removal shifts later subpath keys.
+        let mut two_subs = kurbo::BezPath::new();
+        two_subs.move_to((10.0, 10.0));
+        two_subs.line_to((30.0, 10.0));
+        two_subs.move_to((10.0, 40.0));
+        two_subs.line_to((30.0, 40.0));
+        two_subs.line_to((50.0, 40.0));
+        app.run_command(Command::ShapeAddPath {
+            path: two_subs,
+            style: CutStyle::Cut,
+        });
+        let mid = 2;
+        app.pen_shape_manual_knots
+            .insert((mid, 0), std::collections::BTreeSet::from([0]));
+        app.pen_shape_manual_knots
+            .insert((mid, 1), std::collections::BTreeSet::from([1]));
+        app.resume_pen_open_path(mid, KnotRef::new(0, 1));
+        if let Some(d) = app.pen_draft.as_mut() {
+            d.knots.pop();
+        }
+        assert!(app.finish_pen_draft(false, false));
+        assert_eq!(
+            app.pen_shape_manual_knots.get(&(mid, 0)),
+            Some(&std::collections::BTreeSet::from([1]))
+        );
+        assert!(!app.pen_shape_manual_knots.contains_key(&(mid, 1)));
+
+        // 3. insert_pen_draft_point_on_segment increments kept only when new_knot.knot < kept.
+        let mut app_k = StencilApp::new(None);
+        app_k.active_tool = ActiveTool::Pen;
+        let mut open = kurbo::BezPath::new();
+        open.move_to((10.0, 20.0));
+        open.line_to((40.0, 20.0));
+        open.line_to((70.0, 20.0));
+        app_k.run_command(Command::ShapeAddPath {
+            path: open,
+            style: CutStyle::Cut,
+        });
+        app_k.resume_pen_open_path(1, KnotRef::new(0, 2));
+        if let Some(d) = app_k.pen_draft.as_mut() {
+            d.knots.push(Knot::corner(kurbo::Point::new(100.0, 20.0)));
+            let _ = app_k.pen_tool.replace(d);
+            app_k.apply_pen_events_with_switch(true);
+        }
+        assert_eq!(app_k.pen_resumed.as_ref().expect("resumed").kept, 3);
+        // Inserting into segment 2 (leaving knot 2, last kept knot) yields new_knot.knot == 3:
+        // kept must stay 3.
+        app_k.insert_pen_draft_point_on_segment(KnotRef::new(0, 2), 0.5);
+        assert_eq!(
+            app_k.pen_resumed.as_ref().expect("resumed").kept,
+            3,
+            "inserting after the last kept knot must not increment kept"
+        );
+        // Inserting into segment 0 yields new_knot.knot == 1 (< 3): kept becomes 4.
+        app_k.insert_pen_draft_point_on_segment(KnotRef::new(0, 0), 0.5);
+        assert_eq!(
+            app_k.pen_resumed.as_ref().expect("resumed").kept,
+            4,
+            "inserting inside the kept prefix must increment kept"
+        );
+
+        // 4. Undo/redo/history_go_to keep pen_shape_manual_knots synchronized.
+        let mut app_h = StencilApp::new(None);
+        app_h.active_tool = ActiveTool::Pen;
+        let mut line = kurbo::BezPath::new();
+        line.move_to((10.0, 10.0));
+        line.line_to((50.0, 10.0));
+        line.line_to((90.0, 10.0));
+        app_h.run_command(Command::ShapeAddPath {
+            path: line,
+            style: CutStyle::Cut,
+        });
+        app_h
+            .pen_shape_manual_knots
+            .insert((1, 0), std::collections::BTreeSet::from([1]));
+        app_h.insert_finished_point_on_segment(1, KnotRef::new(0, 0), 0.5);
+        assert_eq!(
+            app_h.pen_shape_manual_knots.get(&(1, 0)),
+            Some(&std::collections::BTreeSet::from([2]))
+        );
+        app_h.perform_undo();
+        assert_eq!(
+            app_h.pen_shape_manual_knots.get(&(1, 0)),
+            Some(&std::collections::BTreeSet::from([1]))
+        );
+        app_h.perform_redo();
+        assert_eq!(
+            app_h.pen_shape_manual_knots.get(&(1, 0)),
+            Some(&std::collections::BTreeSet::from([2]))
+        );
+        let done = app_h.engine.undo_labels().len();
+        app_h.history_go_to(done - 1);
+        assert_eq!(
+            app_h.pen_shape_manual_knots.get(&(1, 0)),
+            Some(&std::collections::BTreeSet::from([1]))
+        );
+        app_h.history_go_to(done);
+        assert_eq!(
+            app_h.pen_shape_manual_knots.get(&(1, 0)),
+            Some(&std::collections::BTreeSet::from([2]))
+        );
+
+        // 5. delete_pen_draft_knots restores pen_manual_knots when empty-resumed commit fails.
+        let mut app_d = StencilApp::new(None);
+        app_d.active_tool = ActiveTool::Pen;
+        let mut seg = kurbo::BezPath::new();
+        seg.move_to((10.0, 10.0));
+        seg.line_to((40.0, 10.0));
+        app_d.run_command(Command::ShapeAddPath {
+            path: seg,
+            style: CutStyle::Cut,
+        });
+        app_d
+            .pen_shape_manual_knots
+            .insert((1, 0), std::collections::BTreeSet::from([0]));
+        app_d.resume_pen_open_path(1, KnotRef::new(0, 1));
+        app_d.engine.doc.layers[0].locked = true;
+        app_d.delete_pen_draft_knots(&[KnotRef::new(0, 0), KnotRef::new(0, 1)]);
+        assert!(app_d.pen_draft.is_some());
+        assert_eq!(
+            app_d.pen_manual_knots,
+            std::collections::BTreeSet::from([0]),
+            "failed empty-resumed delete must restore pen_manual_knots"
+        );
+
+        // 6. ExportTiledSvg opens dialog without consuming active Pen draft or redo stack.
+        let mut app_t = StencilApp::new(None);
+        app_t.active_tool = ActiveTool::Pen;
+        let mut s1 = kurbo::BezPath::new();
+        s1.move_to((10.0, 10.0));
+        s1.line_to((30.0, 10.0));
+        app_t.run_command(Command::ShapeAddPath {
+            path: s1,
+            style: CutStyle::Cut,
+        });
+        app_t.run_command(Command::ShapeAddRect {
+            x: 20.0,
+            y: 20.0,
+            width: 10.0,
+            height: 10.0,
+        });
+        app_t.perform_undo();
+        assert_eq!(app_t.engine.redo_labels().len(), 1);
+        app_t.resume_pen_open_path(1, KnotRef::new(0, 1));
+        if let Some(d) = app_t.pen_draft.as_mut() {
+            d.knots.push(Knot::corner(kurbo::Point::new(50.0, 10.0)));
+        }
+        assert!(app_t.has_unsaved_pen_draft());
+        app_t.handle_menu_action(TopMenuAction::ExportTiledSvg);
+        assert!(app_t.tiled_export.open);
+        assert!(app_t.has_unsaved_pen_draft());
+        assert_eq!(app_t.engine.redo_labels().len(), 1);
     }
 }
 
