@@ -6684,6 +6684,7 @@ impl StencilApp {
             let Some(existing) = self.engine.doc.get_shape(resumed.shape_id) else {
                 self.pen_tool.draft(None);
                 let _ = self.pen_tool.take_events();
+                self.sync_rejected_draft_recovery_snapshot();
                 self.status = "resumed path was removed; cancelled pen edit".to_string();
                 return false;
             };
@@ -6691,6 +6692,7 @@ impl StencilApp {
             if existing_path != resumed.original_path {
                 self.pen_tool.draft(None);
                 let _ = self.pen_tool.take_events();
+                self.sync_rejected_draft_recovery_snapshot();
                 self.status = "resumed path changed; cancelled pen edit".to_string();
                 return false;
             }
@@ -6964,6 +6966,20 @@ impl StencilApp {
         }
         self.is_modified()
             .then_some(std::borrow::Cow::Borrowed(&self.engine.doc))
+    }
+
+    fn sync_rejected_draft_recovery_snapshot(&mut self) {
+        if self.stores.last_snapshot.is_none() {
+            return;
+        }
+        if let Some(doc) = self.recovery_snapshot_doc() {
+            if let Some(recovery) = &self.stores.recovery {
+                let _ = recovery.snapshot(&self.recovery_key(self.tabs.active), &doc);
+            }
+        } else {
+            self.stores.last_snapshot = None;
+            self.discard_own_snapshot();
+        }
     }
 
     fn apply_inspector_bounds_edit(&mut self, id: u64, from: [f64; 4], index: usize, value: f64) {
@@ -24788,6 +24804,69 @@ profiles = [
         // With saved_document matching the locked state, draft error skips the snapshot.
         app_r.saved_document = app_r.engine.doc.clone();
         assert!(app_r.recovery_snapshot_doc().is_none());
+    }
+
+    #[test]
+    fn pen_rejected_draft_discards_stale_recovery_snapshot_on_park_and_flush() {
+        use craft_draw::ui::pen::{Knot, KnotRef};
+        use stencilcraft_doc::recovery::Recovery;
+
+        let dir =
+            std::env::temp_dir().join(format!("stencilcraft-pen-recovery-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let recovery = Recovery::new(dir.clone());
+
+        let mut app = StencilApp::new(None);
+        app.stores.recovery = Some(Recovery::new(dir.clone()));
+        app.stores.session_id = "test-session".to_string();
+        app.active_tool = ActiveTool::Pen;
+
+        let mut open = kurbo::BezPath::new();
+        open.move_to((10.0, 20.0));
+        open.line_to((40.0, 20.0));
+        app.run_command(Command::ShapeAddPath {
+            path: open,
+            style: CutStyle::Cut,
+        });
+        app.saved_document = app.engine.doc.clone();
+
+        // Capture a live resumed Pen draft in autosave.
+        app.resume_pen_open_path(1, KnotRef::new(0, 1));
+        if let Some(d) = app.pen_draft.as_mut() {
+            d.knots.push(Knot::corner(kurbo::Point::new(70.0, 20.0)));
+        }
+        app.autosave_tick();
+        assert_eq!(recovery.list().expect("list").len(), 1);
+
+        // Alter underlying path so the draft becomes stale, then restore saved state.
+        let mut alt = kurbo::BezPath::new();
+        alt.move_to((10.0, 20.0));
+        alt.line_to((45.0, 20.0));
+        app.engine
+            .run(Command::ShapeSetPath { id: 1, path: alt })
+            .expect("alter shape");
+        app.saved_document = app.engine.doc.clone();
+
+        // Rejecting the stale draft discards the stale recovery snapshot on a clean tab.
+        assert!(!app.commit_live_pen_draft());
+        assert!(app.pen_draft.is_none());
+        assert!(recovery.list().expect("list").is_empty());
+
+        // Also ensure parking a clean tab or flushing discards any pre-existing stale snapshot.
+        recovery
+            .snapshot(&app.recovery_key(app.tabs.active), &app.engine.doc)
+            .expect("seed stale snapshot");
+        assert_eq!(recovery.list().expect("list").len(), 1);
+        app.flush_all_recovery_snapshots();
+        assert!(recovery.list().expect("list").is_empty());
+
+        recovery
+            .snapshot(&app.recovery_key(app.tabs.active), &app.engine.doc)
+            .expect("seed stale snapshot 2");
+        assert!(app.open_blank_tab());
+        assert!(recovery.list().expect("list").is_empty());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 

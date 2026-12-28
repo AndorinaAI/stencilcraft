@@ -161,12 +161,16 @@ impl StencilApp {
         };
         if let Some(doc) = self.recovery_snapshot_doc() {
             let _ = recovery.snapshot(&self.recovery_key(self.tabs.active), &doc);
+        } else {
+            let _ = recovery.discard(&self.recovery_key(self.tabs.active));
         }
         for entry in &self.tabs.entries {
-            if let Some(slot) = &entry.slot
-                && slot.engine.doc != slot.saved_document
-            {
-                let _ = recovery.snapshot(&self.recovery_key(entry.id), &slot.engine.doc);
+            if let Some(slot) = &entry.slot {
+                if slot.engine.doc != slot.saved_document {
+                    let _ = recovery.snapshot(&self.recovery_key(entry.id), &slot.engine.doc);
+                } else {
+                    let _ = recovery.discard(&self.recovery_key(entry.id));
+                }
             }
         }
     }
@@ -222,13 +226,18 @@ impl StencilApp {
     fn take_live(&mut self) -> DocSlot {
         let pen_manual = self.take_pen_manual_history();
         self.end_live_drafts();
-        // A modified document keeps a recovery snapshot while it waits in the background.
-        if self.is_modified()
-            && let Some(recovery) = &self.stores.recovery
-            && let Err(e) =
-                recovery.snapshot(&self.recovery_key(self.tabs.active), &self.engine.doc)
-        {
-            self.status = format!("autosave: {e}");
+        // A modified document keeps a recovery snapshot while it waits in the background;
+        // a clean tab discards any stale snapshot (e.g. from a rejected Pen draft).
+        if self.is_modified() {
+            if let Some(recovery) = &self.stores.recovery
+                && let Err(e) =
+                    recovery.snapshot(&self.recovery_key(self.tabs.active), &self.engine.doc)
+            {
+                self.status = format!("autosave: {e}");
+            }
+        } else {
+            self.stores.last_snapshot = None;
+            self.discard_own_snapshot();
         }
         let slot = DocSlot {
             engine: std::mem::take(&mut self.engine),
