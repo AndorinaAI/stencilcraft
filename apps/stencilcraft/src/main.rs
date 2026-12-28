@@ -2494,6 +2494,8 @@ pub(crate) struct PenResumedPath {
     original_path: stencilcraft_geom::BezPath,
     initial_draft: EditSubpath,
     kept: usize,
+    engine_instance_id: u64,
+    engine_revision: u64,
 }
 
 pub struct StencilApp {
@@ -4245,6 +4247,9 @@ impl StencilApp {
                     }
                     self.pen_manual_redo.clear();
                     self.pen_manual_rev = rev_after;
+                    if let Some(resumed) = self.pen_resumed.as_mut() {
+                        resumed.engine_revision = rev_after;
+                    }
                 }
                 self.status = "done".to_string();
                 if is_document {
@@ -6684,16 +6689,25 @@ impl StencilApp {
             let Some(existing) = self.engine.doc.get_shape(resumed.shape_id) else {
                 self.pen_tool.draft(None);
                 let _ = self.pen_tool.take_events();
-                self.sync_rejected_draft_recovery_snapshot();
-                self.status = "resumed path was removed; cancelled pen edit".to_string();
+                let base_msg = "resumed path was removed; cancelled pen edit";
+                self.status = match self.sync_rejected_draft_recovery_snapshot() {
+                    Some(err) => format!("{base_msg} ({err})"),
+                    None => base_msg.to_string(),
+                };
                 return false;
             };
             let existing_path = existing.path.clone();
-            if existing_path != resumed.original_path {
+            if self.engine.instance_id() != resumed.engine_instance_id
+                || self.engine.revision() != resumed.engine_revision
+                || existing_path != resumed.original_path
+            {
                 self.pen_tool.draft(None);
                 let _ = self.pen_tool.take_events();
-                self.sync_rejected_draft_recovery_snapshot();
-                self.status = "resumed path changed; cancelled pen edit".to_string();
+                let base_msg = "resumed path changed; cancelled pen edit";
+                self.status = match self.sync_rejected_draft_recovery_snapshot() {
+                    Some(err) => format!("{base_msg} ({err})"),
+                    None => base_msg.to_string(),
+                };
                 return false;
             }
             if draft == resumed.initial_draft {
@@ -6901,7 +6915,10 @@ impl StencilApp {
             let Some(existing) = self.engine.doc.get_shape(resumed.shape_id) else {
                 return Err("resumed path was removed; cancelled pen edit".to_string());
             };
-            if existing.path != resumed.original_path {
+            if self.engine.instance_id() != resumed.engine_instance_id
+                || self.engine.revision() != resumed.engine_revision
+                || existing.path != resumed.original_path
+            {
                 return Err("resumed path changed; cancelled pen edit".to_string());
             }
             if draft == resumed.initial_draft {
@@ -6968,17 +6985,30 @@ impl StencilApp {
             .then_some(std::borrow::Cow::Borrowed(&self.engine.doc))
     }
 
-    fn sync_rejected_draft_recovery_snapshot(&mut self) {
-        if self.stores.last_snapshot.is_none() {
-            return;
+    fn sync_rejected_draft_recovery_snapshot(&mut self) -> Option<String> {
+        let key = self.recovery_key(self.tabs.active);
+        let has_snapshot = self.stores.recovery.as_ref().is_some_and(|r| {
+            r.list()
+                .is_ok_and(|entries| entries.iter().any(|e| e.id == key))
+        });
+        if !has_snapshot {
+            return None;
         }
         if let Some(doc) = self.recovery_snapshot_doc() {
-            if let Some(recovery) = &self.stores.recovery {
-                let _ = recovery.snapshot(&self.recovery_key(self.tabs.active), &doc);
+            if let Some(recovery) = &self.stores.recovery
+                && let Err(e) = recovery.snapshot(&key, &doc)
+            {
+                return Some(format!("autosave: {e}"));
             }
+            None
         } else {
             self.stores.last_snapshot = None;
-            self.discard_own_snapshot();
+            if let Some(recovery) = &self.stores.recovery
+                && let Err(e) = recovery.discard(&key)
+            {
+                return Some(format!("autosave: {e}"));
+            }
+            None
         }
     }
 
@@ -7711,6 +7741,8 @@ impl StencilApp {
             original_path,
             initial_draft: resumed_draft.clone(),
             kept,
+            engine_instance_id: self.engine.instance_id(),
+            engine_revision: self.engine.revision(),
         });
         self.pen_draft = Some(resumed_draft);
         self.path_selection = PathSelection::default();
@@ -24864,6 +24896,45 @@ profiles = [
             .snapshot(&app.recovery_key(app.tabs.active), &app.engine.doc)
             .expect("seed stale snapshot 2");
         assert!(app.open_blank_tab());
+        assert!(recovery.list().expect("list").is_empty());
+
+        // Shared autosave timer cleared by visiting a clean tab must still discard tab's file.
+        app.switch_tab(1);
+        let mut path_c = kurbo::BezPath::new();
+        path_c.move_to((10.0, 30.0));
+        path_c.line_to((40.0, 30.0));
+        app.run_command(Command::ShapeAddPath {
+            path: path_c.clone(),
+            style: CutStyle::Cut,
+        });
+        app.saved_document = app.engine.doc.clone();
+        let shape_c_id = app
+            .engine
+            .doc
+            .shapes()
+            .map(|s| s.id)
+            .max()
+            .expect("shape c");
+        app.resume_pen_open_path(shape_c_id, KnotRef::new(0, 1));
+        if let Some(d) = app.pen_draft.as_mut() {
+            d.knots.push(Knot::corner(kurbo::Point::new(70.0, 30.0)));
+        }
+        app.stores.last_snapshot = None;
+        app.autosave_tick();
+        assert_eq!(recovery.list().expect("list").len(), 1);
+        app.stores.last_snapshot = None;
+        // Undo creation and recreate an unlocked shape with identical geometry (reused ID).
+        assert!(app.engine.undo());
+        app.engine
+            .run(Command::ShapeAddPath {
+                path: path_c,
+                style: CutStyle::Cut,
+            })
+            .expect("recreate identical shape");
+        app.saved_document = app.engine.doc.clone();
+        assert!(app.try_document_with_live_pen_draft().is_err());
+        assert!(!app.commit_live_pen_draft());
+        assert!(app.pen_draft.is_none());
         assert!(recovery.list().expect("list").is_empty());
 
         let _ = std::fs::remove_dir_all(&dir);
