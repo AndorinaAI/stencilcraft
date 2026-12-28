@@ -35,9 +35,9 @@ impl StencilApp {
             self.print_via_pdf();
             return;
         }
-        let doc = &self.engine.doc;
-        let (w, h) = (doc.board.width_mm, doc.board.height_mm);
-        let rendered = stencilcraft_import::render(doc, preview_dpi(w, h));
+        let preview_doc = self.preview_document_with_live_pen_draft();
+        let (w, h) = (preview_doc.board.width_mm, preview_doc.board.height_mm);
+        let rendered = stencilcraft_import::render(&preview_doc, preview_dpi(w, h));
         match rendered {
             Ok(pixels) => {
                 let (pw, ph) = pixels.dimensions();

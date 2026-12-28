@@ -157,39 +157,58 @@ impl StencilApp {
     /// A copy of the document holding only the selected shapes and images (intact groups and
     /// operations kept).
     pub fn selection_document(&self) -> Option<stencilcraft_doc::Document> {
-        let mut selected_images = self.selected_images.clone();
+        self.selection_document_from(&self.engine.doc)
+    }
+
+    fn selection_document_from(
+        &self,
+        source_doc: &stencilcraft_doc::Document,
+    ) -> Option<stencilcraft_doc::Document> {
+        let selected_shapes: Vec<u64> = self
+            .selected_shapes
+            .iter()
+            .copied()
+            .filter(|id| source_doc.get_shape(*id).is_some())
+            .collect();
+        let mut selected_images: Vec<u64> = self
+            .selected_images
+            .iter()
+            .copied()
+            .filter(|id| source_doc.get_image(*id).is_some())
+            .collect();
         if let Some(id) = self.selected_image
+            && source_doc.get_image(id).is_some()
             && !selected_images.contains(&id)
         {
             selected_images.push(id);
         }
-        if self.selected_shapes.is_empty() && selected_images.is_empty() {
+        if selected_shapes.is_empty() && selected_images.is_empty() {
             return None;
         }
-        let mut doc = self.engine.doc.clone();
+        let mut doc = source_doc.clone();
         doc.shapes
-            .retain(|shape| self.selected_shapes.contains(&shape.id));
+            .retain(|shape| selected_shapes.contains(&shape.id));
         for layer in &mut doc.layers {
-            layer.members.retain(|id| self.selected_shapes.contains(id));
+            layer.members.retain(|id| selected_shapes.contains(id));
         }
         doc.images.retain(|img| selected_images.contains(&img.id));
         for op in &mut doc.operations {
             op.members
-                .retain(|id| self.selected_shapes.contains(id) || selected_images.contains(id));
+                .retain(|id| selected_shapes.contains(id) || selected_images.contains(id));
         }
         let whole_groups: std::collections::BTreeSet<u64> = doc
             .groups
             .iter()
             .filter(|g| {
-                let members = self.engine.doc.group_shapes(g.id);
-                !members.is_empty() && members.iter().all(|s| self.selected_shapes.contains(s))
+                let members = source_doc.group_shapes(g.id);
+                !members.is_empty() && members.iter().all(|s| selected_shapes.contains(s))
             })
             .map(|g| g.id)
             .collect();
         doc.groups.retain(|g| whole_groups.contains(&g.id));
         for group in &mut doc.groups {
             group.children.retain(|child| match child {
-                stencilcraft_doc::GroupChild::Shape(id) => self.selected_shapes.contains(id),
+                stencilcraft_doc::GroupChild::Shape(id) => selected_shapes.contains(id),
                 stencilcraft_doc::GroupChild::Group(id) => whole_groups.contains(id),
             });
         }
@@ -208,7 +227,13 @@ impl StencilApp {
     /// document.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn export_selection_dialog(&mut self) {
-        if self.selection_document().is_none() {
+        let has_selection = if self.pen_resumed.is_some() {
+            self.selection_document_from(&self.preview_document_with_live_pen_draft())
+                .is_some()
+        } else {
+            self.selection_document().is_some()
+        };
+        if !has_selection {
             self.status = "select shapes or images to export".to_string();
             return;
         }
@@ -313,7 +338,13 @@ impl StencilApp {
     /// document and its file are unchanged.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn save_selection_dialog(&mut self) {
-        if self.selection_document().is_none() {
+        let has_selection = if self.pen_resumed.is_some() {
+            self.selection_document_from(&self.preview_document_with_live_pen_draft())
+                .is_some()
+        } else {
+            self.selection_document().is_some()
+        };
+        if !has_selection {
             self.status = "select shapes to save".to_string();
             return;
         }

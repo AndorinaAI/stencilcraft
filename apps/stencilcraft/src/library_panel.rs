@@ -199,6 +199,9 @@ impl StencilApp {
             self.status = "name the design first".to_string();
             return;
         }
+        if self.has_unsaved_pen_draft() && !self.commit_live_pen_draft() {
+            return;
+        }
         let rel = if self.stores.folder.is_empty() {
             format!("{name}.{}", stencilcraft_doc::FORMAT_EXTENSION)
         } else {
@@ -224,6 +227,9 @@ impl StencilApp {
     /// Cut marks on, the alignment sheet (registration marks, fills and line colours, at
     /// 100 %); otherwise the page as a PDF.
     pub fn print_via_pdf(&mut self) {
+        if self.has_unsaved_pen_draft() && !self.commit_live_pen_draft() {
+            return;
+        }
         let (bytes, name) = if self.prefs.print_cut_marks {
             match self.print_sheet_svg() {
                 Ok(svg) => (svg.into_bytes(), "stencilcraft-print-and-cut.svg"),

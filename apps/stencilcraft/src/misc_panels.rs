@@ -133,24 +133,42 @@ pub(crate) fn swatch_row(ui: &mut egui::Ui, id: &str, value: &mut Option<String>
 impl StencilApp {
     /// Step undo/redo until `done` commands are applied.
     pub fn history_go_to(&mut self, done: usize) {
-        if self.engine.undo_labels().len() == done {
+        let before = self.engine.undo_labels().len();
+        if done == before {
             return;
         }
-        if self.pen_resumed.is_some() && !self.commit_live_pen_draft() {
+        let will_record = self.has_unsaved_pen_draft();
+        if done > before && will_record {
+            self.status = "finish or cancel the pen edit before redoing history".to_string();
             return;
         }
-        let mut guard = 0;
-        while self.engine.undo_labels().len() > done && guard < 1000 {
-            if !self.engine.undo() {
-                break;
-            }
-            guard += 1;
+        if done == 0 && will_record && before >= self.engine.undo_limit() {
+            self.status =
+                "finish or cancel the pen edit before returning to the oldest history step"
+                    .to_string();
+            return;
         }
-        while self.engine.undo_labels().len() < done && guard < 1000 {
-            if !self.engine.redo() {
-                break;
+        let rev_before = self.engine.revision();
+        if self.pen_draft.is_some() && !self.commit_live_pen_draft() {
+            return;
+        }
+        let committed_step = usize::from(self.engine.revision() != rev_before);
+        if done < before {
+            // Count explicit steps so committing at the undo limit (which evicts the oldest
+            // snapshot without increasing undo_labels().len()) still lands on the target state.
+            let steps_back = (before - done) + committed_step;
+            for _ in 0..steps_back {
+                if !self.engine.undo() {
+                    break;
+                }
             }
-            guard += 1;
+        } else {
+            let steps_forward = done - before;
+            for _ in 0..steps_forward {
+                if !self.engine.redo() {
+                    break;
+                }
+            }
         }
         self.retain_valid_selection();
     }
@@ -159,7 +177,14 @@ impl StencilApp {
         let undo = self.engine.undo_labels();
         let redo = self.engine.redo_labels();
         let done = undo.len();
-        let start = HistoryRow::state(0, crate::i18n::t("Start"));
+        let redo_blocked = self.has_unsaved_pen_draft();
+        let oldest_blocked = redo_blocked && done >= self.engine.undo_limit();
+        let mut start = HistoryRow::state(0, crate::i18n::t("Start"));
+        if oldest_blocked {
+            start = start.tip(crate::i18n::t(
+                "Finish or cancel the pen edit before returning to the oldest history step.",
+            ));
+        }
         let rows: Vec<_> = std::iter::once(start)
             .chain(
                 undo.iter()
@@ -167,7 +192,14 @@ impl StencilApp {
                     .map(|(i, label)| HistoryRow::state((i + 1) as u64, history_title(label))),
             )
             .chain(redo.iter().enumerate().map(|(i, label)| {
-                HistoryRow::state((done + i + 1) as u64, history_title(label)).redo(true)
+                let row = HistoryRow::state((done + i + 1) as u64, history_title(label)).redo(true);
+                if redo_blocked {
+                    row.tip(crate::i18n::t(
+                        "Finish or cancel the pen edit before redoing history.",
+                    ))
+                } else {
+                    row
+                }
             }))
             .collect();
         let current = Some(HistoryKey::State(done as u64));
@@ -799,6 +831,9 @@ impl StencilApp {
 
     /// Execute `path.split-into-grid` using the current `split_grid` parameters.
     pub fn apply_split_into_grid(&mut self) {
+        if self.pen_resumed.is_some() && !self.commit_live_pen_draft() {
+            return;
+        }
         if self.selected_shapes.is_empty() {
             return;
         }
@@ -823,6 +858,9 @@ impl StencilApp {
 
     /// Object › Create Trim Marks: add corner crop marks around the selection and select them.
     pub fn create_trim_marks(&mut self) {
+        if self.pen_resumed.is_some() && !self.commit_live_pen_draft() {
+            return;
+        }
         match self
             .engine
             .run(stencilcraft_engine::Command::ShapesCreateTrimMarks {
@@ -949,7 +987,7 @@ impl StencilApp {
             .opened(Bind::bound(&mut open))
             .buttons([
                 FooterButton::new(crate::i18n::t("Export…"), DialogRole::Accept)
-                    .enabled(self.engine.doc.shape_count() > 0),
+                    .enabled(self.engine.doc.shape_count() > 0 || self.has_unsaved_pen_draft()),
                 FooterButton::new(crate::i18n::t("Cancel"), DialogRole::Cancel),
             ])
             .show(ui, |ui, _| {
@@ -1039,6 +1077,9 @@ impl StencilApp {
 
     #[cfg(not(target_arch = "wasm32"))]
     pub fn export_tiled_svg_to_dir(&mut self, dir: &std::path::Path) {
+        if self.has_unsaved_pen_draft() && !self.commit_live_pen_draft() {
+            return;
+        }
         let options = stencilcraft_tiling::SheetOptions {
             sheet_w: self.tiled_export.sheet_w_mm,
             sheet_h: self.tiled_export.sheet_h_mm,

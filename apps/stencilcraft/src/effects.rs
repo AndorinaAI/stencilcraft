@@ -673,10 +673,22 @@ pub struct EffectPreview {
 }
 
 impl StencilApp {
+    fn selected_shapes_in_doc(&self, doc: &stencilcraft_doc::Document) -> Vec<u64> {
+        self.selected_shapes
+            .iter()
+            .copied()
+            .filter(|id| {
+                doc.get_shape(*id)
+                    .is_some_and(stencilcraft_ui_egui::is_selectable)
+            })
+            .collect()
+    }
+
     /// Object on Path's two parts of the selection: the shape with the largest bounds is the
     /// path, the others are the objects copied along it.
     fn object_and_path(&self, doc: &stencilcraft_doc::Document) -> Result<(u64, Vec<u64>), String> {
-        if self.selected_shapes.len() < 2 {
+        let selected_shapes = self.selected_shapes_in_doc(doc);
+        if selected_shapes.len() < 2 {
             return Err("Select the objects and the path to place them on.".into());
         }
         let area = |id: &u64| {
@@ -685,16 +697,13 @@ impl StencilApp {
                 b.width() * b.height()
             })
         };
-        let path = self
-            .selected_shapes
+        let path = selected_shapes
             .iter()
             .copied()
             .max_by(|a, b| area(a).total_cmp(&area(b)))
             .ok_or("Select the objects and the path to place them on.")?;
-        let ids = self
-            .selected_shapes
-            .iter()
-            .copied()
+        let ids = selected_shapes
+            .into_iter()
             .filter(|id| *id != path)
             .collect();
         Ok((path, ids))
@@ -716,28 +725,32 @@ impl StencilApp {
         params: &Map<String, Value>,
     ) -> Result<Value, String> {
         let d = def(kind).ok_or("unknown effect")?;
+        let selected_shapes = self.selected_shapes_in_doc(doc);
         let mut params = params.clone();
         match d.target {
             Target::Shapes => {
-                if self.selected_shapes.is_empty() {
+                if selected_shapes.is_empty() {
                     return Err("Select shapes first.".into());
                 }
-                params.insert("ids".into(), json!(self.selected_shapes));
+                params.insert("ids".into(), json!(selected_shapes));
             }
             Target::Shape => {
-                let [id] = self.selected_shapes.as_slice() else {
+                let [id] = selected_shapes.as_slice() else {
                     return Err("Select one shape.".into());
                 };
                 params.insert("id".into(), json!(id));
             }
             Target::Image => {
-                let id = self.selected_image.ok_or("Select a placed image.")?;
+                let id = self
+                    .selected_image
+                    .filter(|id| doc.get_image(*id).is_some())
+                    .ok_or("Select a placed image.")?;
                 params.insert("id".into(), json!(id));
             }
             Target::Geometry => {
-                let mut ids = self.selected_shapes.clone();
+                let mut ids = selected_shapes;
                 for id in &self.selected_images {
-                    if !ids.contains(id) {
+                    if doc.get_image(*id).is_some() && !ids.contains(id) {
                         ids.push(*id);
                     }
                 }

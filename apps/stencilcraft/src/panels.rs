@@ -647,6 +647,12 @@ impl StencilApp {
     }
 
     pub fn handle_edit_action(&mut self, action: EditAction) {
+        if !matches!(action, EditAction::UnlockAll | EditAction::Offset { .. })
+            && self.pen_resumed.is_some()
+            && !self.commit_live_pen_draft()
+        {
+            return;
+        }
         let ids = self.selected_shapes.clone();
         let gap_mm = self.panels.gap_mm;
         match action {
@@ -1215,10 +1221,15 @@ impl StencilApp {
 
     /// Rebuild the offset preview when the selection, its paths or the draft changed.
     pub fn refresh_offset_preview(&mut self) {
+        let doc = self.preview_document_with_live_pen_draft();
         let source: Vec<BezPath> = self
             .selected_shapes
             .iter()
-            .filter_map(|id| self.engine.doc.get_shape(*id).map(|s| s.path.clone()))
+            .filter_map(|id| {
+                doc.get_shape(*id)
+                    .filter(|s| stencilcraft_ui_egui::is_selectable(s))
+                    .map(|s| s.path.clone())
+            })
             .collect();
         let draft = self.panels.offset.clone();
         if self
@@ -1262,7 +1273,15 @@ impl StencilApp {
     }
 
     pub fn offset_panel(&mut self, ui: &mut egui::Ui) {
-        let any = !self.selected_shapes.is_empty();
+        let any = if self.pen_resumed.is_some() {
+            let doc = self.preview_document_with_live_pen_draft();
+            self.selected_shapes.iter().any(|id| {
+                doc.get_shape(*id)
+                    .is_some_and(stencilcraft_ui_egui::is_selectable)
+            })
+        } else {
+            !self.selected_shapes.is_empty()
+        };
         let numbers = self.locale_numbers.clone();
         let before = self.panels.offset.clone();
         let mut apply = false;
@@ -1357,8 +1376,13 @@ impl StencilApp {
             self.panels.offset_preview = None;
         }
         if apply {
-            let command = self.panels.offset.command(self.selected_shapes.clone());
-            self.run_adding(command, false, "offset added");
+            if self.pen_resumed.is_some() && !self.commit_live_pen_draft() {
+                return;
+            }
+            if !self.selected_shapes.is_empty() {
+                let command = self.panels.offset.command(self.selected_shapes.clone());
+                self.run_adding(command, false, "offset added");
+            }
             self.panels.offset.armed = false;
             self.panels.offset_preview = None;
         }

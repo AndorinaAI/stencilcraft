@@ -1043,10 +1043,11 @@ impl Engine {
     }
 
     pub fn new(doc: Document) -> Self {
+        const HISTORY_LIMIT: usize = 100;
         let mut engine = Self {
             instance_id: NEXT_ENGINE_INSTANCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             doc,
-            history: History::new(100),
+            history: History::new(HISTORY_LIMIT),
             new_shape_style: NewShapeStyle::default(),
             recorder: None,
             session: VectorCraftSession::new(),
@@ -4669,6 +4670,11 @@ impl Engine {
 
     pub fn can_redo(&self) -> bool {
         self.history.peek_redo().is_some()
+    }
+
+    /// Maximum number of undo steps retained before the oldest snapshot is evicted.
+    pub fn undo_limit(&self) -> usize {
+        self.history.limit
     }
 
     /// The commands that can be undone, oldest first (their JSON names).
