@@ -198,6 +198,16 @@ pub struct OffsetPreview {
     resumed_container_locked: bool,
 }
 
+/// Default point type created by clicks in the Pen tool.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PenPointMode {
+    /// Sharp corner anchors with straight segments unless dragged.
+    #[default]
+    Corner,
+    /// Smooth anchors whose handles automatically adapt to avoid sharp peaks.
+    Smooth,
+}
+
 /// State of the Silhouette-style panels.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PanelState {
@@ -250,6 +260,8 @@ pub struct PanelState {
     pub pen_auto_add_delete: bool,
     /// Pen: Curvature mode (smooth auto-fitted curves) instead of classic Bezier Pen.
     pub pen_curvature: bool,
+    /// Pen: default node type created by clicks (Corner or auto-adapted Smooth).
+    pub pen_point_mode: PenPointMode,
 }
 
 impl PanelState {
@@ -325,6 +337,7 @@ impl Default for PanelState {
             pen_rubber_band: true,
             pen_auto_add_delete: true,
             pen_curvature: false,
+            pen_point_mode: PenPointMode::default(),
         }
     }
 }

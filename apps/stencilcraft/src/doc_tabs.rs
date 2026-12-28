@@ -186,6 +186,7 @@ impl StencilApp {
         self.text_session = None;
         self.distort = None;
         self.reset_pen_tool();
+        self.pen_shape_manual_knots.clear();
         self.click_draft = None;
         self.arc_draft = None;
         self.freehand_stroke = None;

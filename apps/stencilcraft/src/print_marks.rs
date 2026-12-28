@@ -174,13 +174,22 @@ impl StencilApp {
         marks
     }
 
+    fn live_print_doc(&self) -> std::borrow::Cow<'_, stencilcraft_doc::Document> {
+        if self.pen_draft.is_some() {
+            std::borrow::Cow::Owned(self.preview_document_with_live_pen_draft())
+        } else {
+            std::borrow::Cow::Borrowed(&self.engine.doc)
+        }
+    }
+
     /// What compact marks are fitted to: the shapes that print (with their bleed and printed
     /// line) and the placed images. `None` when the marks are not compact or nothing prints.
     pub fn compact_art(&self) -> Option<stencilcraft_geom::Rect> {
-        self.compact_art_in_doc(&self.engine.doc)
+        let doc = self.live_print_doc();
+        self.compact_art_in_doc(&doc)
     }
 
-    fn compact_art_in_doc(
+    pub(crate) fn compact_art_in_doc(
         &self,
         doc: &stencilcraft_doc::Document,
     ) -> Option<stencilcraft_geom::Rect> {
@@ -189,11 +198,6 @@ impl StencilApp {
             return None;
         }
         self.print_bounds_in_doc(doc).reduce(|a, b| a.union(b))
-    }
-
-    /// Use the same painted extents for compact marks and the clearance warning.
-    fn print_bounds(&self) -> impl Iterator<Item = stencilcraft_geom::Rect> + '_ {
-        self.print_bounds_in_doc(&self.engine.doc)
     }
 
     fn print_bounds_in_doc<'a>(
@@ -247,7 +251,8 @@ impl StencilApp {
 
     /// The registration marks of a `width` × `height` page, as drawn and printed.
     pub fn page_marks(&self, width: f64, height: f64) -> Vec<[f64; 4]> {
-        self.page_marks_for_doc(&self.engine.doc, width, height)
+        let doc = self.live_print_doc();
+        self.page_marks_for_doc(&doc, width, height)
     }
 
     pub(crate) fn page_marks_for_doc(
@@ -270,10 +275,11 @@ impl StencilApp {
     /// and the first mark's position, millimetres.
     pub fn regmarks_value(&self) -> String {
         let marks = self.shown_marks();
-        let art = self.compact_art();
+        let doc = self.live_print_doc();
+        let art = self.compact_art_in_doc(&doc);
         let page = stencilcraft_layout::PageOptions {
-            width_mm: self.engine.doc.board.width_mm,
-            height_mm: self.engine.doc.board.height_mm,
+            width_mm: doc.board.width_mm,
+            height_mm: doc.board.height_mm,
             mark_length_mm: marks.length_mm,
             mark_thickness_mm: marks.thickness_mm,
             mark_inset_mm: marks.inset_mm,
@@ -286,11 +292,11 @@ impl StencilApp {
 
     /// Shapes and images that reach into the marks (outside the safe area).
     pub fn shapes_over_marks(&self) -> usize {
-        let doc = &self.engine.doc;
+        let doc = self.live_print_doc();
         let safe = self
             .shown_marks()
             .safe_area(doc.board.width_mm, doc.board.height_mm);
-        self.print_bounds()
+        self.print_bounds_in_doc(&doc)
             .filter(|b| b.x0 < safe.x0 || b.y0 < safe.y0 || b.x1 > safe.x1 || b.y1 > safe.y1)
             .count()
     }
