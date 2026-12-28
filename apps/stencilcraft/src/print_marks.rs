@@ -143,7 +143,11 @@ impl StencilApp {
         } else {
             source_doc.clone()
         };
-        let rects = self.page_marks_for_doc(&doc, doc.board.width_mm, doc.board.height_mm);
+        let rects = self.page_marks_for_doc(
+            source_doc,
+            source_doc.board.width_mm,
+            source_doc.board.height_mm,
+        );
         stencilcraft_svg::export_print_sheet(&doc, &rects, marks.print_cut_lines)
             .map_err(|e| e.to_string())
     }

@@ -36,7 +36,13 @@ impl StencilApp {
             self.print_via_pdf();
             return;
         }
-        let preview_doc = self.preview_document_with_live_pen_draft();
+        let preview_doc = match self.try_document_with_live_pen_draft() {
+            Ok(doc) => doc,
+            Err(e) => {
+                self.status = format!("print preview: {e}");
+                return;
+            }
+        };
         let (w, h) = (preview_doc.board.width_mm, preview_doc.board.height_mm);
         let marks = self
             .prefs

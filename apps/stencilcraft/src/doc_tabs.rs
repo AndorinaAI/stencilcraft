@@ -212,6 +212,8 @@ impl StencilApp {
         self.clear_kerf_preview_state();
         self.gcode_preview_cache = Default::default();
         self.snap_lines.clear();
+        self.pending_revert = false;
+        self.pending_revert_target = None;
     }
 
     /// The live document moves into a slot; the fields hold a blank document after.

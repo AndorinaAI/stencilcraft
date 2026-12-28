@@ -178,16 +178,24 @@ impl OffsetDraft {
     }
 }
 
+#[derive(Clone, Debug, PartialEq)]
+struct OffsetShapeInput {
+    id: u64,
+    path: BezPath,
+    hidden: bool,
+    locked: bool,
+}
+
 /// Preview outlines and what they were made from, so they are not rebuilt every frame.
 #[derive(Clone, Debug, PartialEq)]
 pub struct OffsetPreview {
     pub source: Vec<BezPath>,
     pub draft: OffsetDraft,
     pub result: Result<Vec<BezPath>, String>,
-    selected_shapes: Vec<u64>,
-    source_doc: stencilcraft_doc::Document,
+    selected_inputs: Vec<OffsetShapeInput>,
     pen_draft: Option<craft_draw::ui::pen::EditSubpath>,
     pen_resumed: Option<crate::PenResumedPath>,
+    resumed_container_locked: bool,
 }
 
 /// State of the Silhouette-style panels.
@@ -1226,19 +1234,49 @@ impl StencilApp {
     /// Rebuild the offset preview when the selection, its paths or the draft changed.
     pub fn refresh_offset_preview(&mut self) {
         let draft = self.panels.offset.clone();
+        let selected_inputs: Vec<OffsetShapeInput> = self
+            .selected_shapes
+            .iter()
+            .filter_map(|&id| {
+                self.engine.doc.get_shape(id).map(|s| OffsetShapeInput {
+                    id,
+                    path: s.path.clone(),
+                    hidden: s.hidden,
+                    locked: s.locked,
+                })
+            })
+            .collect();
+        let resumed_selected = self
+            .pen_resumed
+            .as_ref()
+            .is_some_and(|r| self.selected_shapes.contains(&r.shape_id));
+        let resumed_container_locked = if resumed_selected {
+            self.pen_resumed.as_ref().is_some_and(|r| {
+                self.engine
+                    .doc
+                    .layers
+                    .iter()
+                    .any(|l| l.locked && l.members.contains(&r.shape_id))
+                    || self
+                        .engine
+                        .doc
+                        .operations
+                        .iter()
+                        .any(|o| o.locked && o.members.contains(&r.shape_id))
+            })
+        } else {
+            false
+        };
         if self.panels.offset_preview.as_ref().is_some_and(|p| {
             p.draft == draft
-                && p.selected_shapes == self.selected_shapes
-                && p.source_doc == self.engine.doc
+                && p.selected_inputs == selected_inputs
+                && p.resumed_container_locked == resumed_container_locked
                 && p.pen_draft == self.pen_draft
                 && p.pen_resumed == self.pen_resumed
         }) {
             return;
         }
-        let preview_doc = self
-            .pen_resumed
-            .is_some()
-            .then(|| self.preview_document_with_live_pen_draft());
+        let preview_doc = resumed_selected.then(|| self.preview_document_with_live_pen_draft());
         let doc = preview_doc.as_ref().unwrap_or(&self.engine.doc);
         let source: Vec<BezPath> = self
             .selected_shapes
@@ -1278,10 +1316,10 @@ impl StencilApp {
             source,
             draft,
             result,
-            selected_shapes: self.selected_shapes.clone(),
-            source_doc: self.engine.doc.clone(),
+            selected_inputs,
             pen_draft: self.pen_draft.clone(),
             pen_resumed: self.pen_resumed.clone(),
+            resumed_container_locked,
         });
     }
 

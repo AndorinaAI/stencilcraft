@@ -213,11 +213,27 @@ impl StencilApp {
         Some(doc)
     }
 
+    fn selection_depends_on_live_pen_draft(&self) -> bool {
+        self.pen_resumed
+            .as_ref()
+            .is_some_and(|r| self.selected_shapes.contains(&r.shape_id))
+    }
+
+    fn try_selection_document_with_live_pen_draft(
+        &self,
+    ) -> Result<Option<stencilcraft_doc::Document>, String> {
+        if self.selection_depends_on_live_pen_draft() {
+            let source = self.try_document_with_live_pen_draft()?;
+            Ok(self.selection_document_from(&source))
+        } else {
+            Ok(self.selection_document())
+        }
+    }
+
     /// Export only the selected shapes and images in the format named by `extension`.
     pub fn export_selection_bytes(&self, extension: &str) -> Result<Vec<u8>, String> {
-        let source = self.try_document_with_live_pen_draft()?;
         let doc = self
-            .selection_document_from(&source)
+            .try_selection_document_with_live_pen_draft()?
             .ok_or_else(|| "select shapes or images to export".to_string())?;
         stencilcraft_import::write_document(&doc, extension, EXPORT_DPI).map_err(|e| e.to_string())
     }
@@ -226,16 +242,12 @@ impl StencilApp {
     /// document.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn export_selection_dialog(&mut self) {
-        let has_selection = if self.pen_resumed.is_some() {
-            match self.try_document_with_live_pen_draft() {
-                Ok(source) => self.selection_document_from(&source).is_some(),
-                Err(error) => {
-                    self.status = format!("selection export failed: {error}");
-                    return;
-                }
+        let has_selection = match self.try_selection_document_with_live_pen_draft() {
+            Ok(doc) => doc.is_some(),
+            Err(error) => {
+                self.status = format!("selection export failed: {error}");
+                return;
             }
-        } else {
-            self.selection_document().is_some()
         };
         if !has_selection {
             self.status = "select shapes or images to export".to_string();
@@ -269,11 +281,12 @@ impl StencilApp {
     /// File › Revert: reload the open file from disk, asking first when there are unsaved changes.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn request_revert_document(&mut self) {
-        if self.open_path.is_none() {
+        let Some(path) = self.open_path.clone() else {
             return;
-        }
+        };
         if self.active_tab_has_unsaved_work() {
             self.pending_revert = true;
+            self.pending_revert_target = Some((self.engine.instance_id(), path));
         } else {
             self.revert_document_now();
         }
@@ -314,6 +327,17 @@ impl StencilApp {
         if !self.pending_revert {
             return;
         }
+        let matches_target = self
+            .pending_revert_target
+            .as_ref()
+            .is_none_or(|(id, path)| {
+                *id == self.engine.instance_id() && self.open_path.as_deref() == Some(path.as_str())
+            });
+        if !matches_target {
+            self.pending_revert = false;
+            self.pending_revert_target = None;
+            return;
+        }
         let mut open = true;
         let shown = Dialog::new("Revert to saved version?")
             .id_salt("confirm-revert")
@@ -329,9 +353,11 @@ impl StencilApp {
             });
         if shown.output.picked == Some(0) {
             self.pending_revert = false;
+            self.pending_revert_target = None;
             self.revert_document_now();
         } else if !open || shown.output.closed.is_some() {
             self.pending_revert = false;
+            self.pending_revert_target = None;
         }
     }
 
@@ -339,16 +365,12 @@ impl StencilApp {
     /// document and its file are unchanged.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn save_selection_dialog(&mut self) {
-        let has_selection = if self.pen_resumed.is_some() {
-            match self.try_document_with_live_pen_draft() {
-                Ok(source) => self.selection_document_from(&source).is_some(),
-                Err(error) => {
-                    self.status = error;
-                    return;
-                }
+        let has_selection = match self.try_selection_document_with_live_pen_draft() {
+            Ok(doc) => doc.is_some(),
+            Err(error) => {
+                self.status = error;
+                return;
             }
-        } else {
-            self.selection_document().is_some()
         };
         if !has_selection {
             self.status = "select shapes to save".to_string();
@@ -366,14 +388,13 @@ impl StencilApp {
             self.status = "Choose a different file; this document is already open".to_owned();
             return;
         }
-        let source = match self.try_document_with_live_pen_draft() {
+        let Some(doc) = (match self.try_selection_document_with_live_pen_draft() {
             Ok(doc) => doc,
             Err(error) => {
                 self.status = error;
                 return;
             }
-        };
-        let Some(doc) = self.selection_document_from(&source) else {
+        }) else {
             self.status = "select shapes to save".to_string();
             return;
         };

@@ -2203,6 +2203,7 @@ pub struct StencilApp {
     pub pending_quit: bool,
     /// File › Revert was requested while the active document has unsaved changes.
     pub pending_revert: bool,
+    pending_revert_target: Option<(u64, String)>,
     /// The user explicitly confirmed discarding unsaved changes before quitting.
     pub quit_confirmed: bool,
     /// File › New's dialog.
@@ -2947,6 +2948,7 @@ impl StencilApp {
             quit_requested: false,
             pending_quit: false,
             pending_revert: false,
+            pending_revert_target: None,
             quit_confirmed: false,
             new_doc: new_doc::NewDocState::default(),
             saved_document,
@@ -3771,11 +3773,26 @@ impl StencilApp {
             self.status = "Choose a different file; this document is already open".to_owned();
             return;
         }
-        if self.has_unsaved_pen_draft() && !self.commit_live_pen_draft() {
-            return;
-        }
-        match stencilcraft_doc::save_to(&self.engine.doc, &path) {
+        let has_draft = self.has_unsaved_pen_draft();
+        let draft_doc = if has_draft {
+            match self.try_document_with_live_pen_draft() {
+                Ok(doc) => Some(doc),
+                Err(error) => {
+                    self.status = error;
+                    return;
+                }
+            }
+        } else {
+            None
+        };
+        let doc_to_save = draft_doc.as_ref().unwrap_or(&self.engine.doc);
+        match stencilcraft_doc::save_to(doc_to_save, &path) {
             Ok(()) => {
+                if has_draft && !self.commit_live_pen_draft() {
+                    return;
+                }
+                self.pending_revert = false;
+                self.pending_revert_target = None;
                 self.open_path = Some(path.clone());
                 if let Some(title) = file_stem_title(&path) {
                     self.doc_title = title;
@@ -20571,6 +20588,215 @@ profiles = [
             "failed resumed Pen commit must not clear the trace area"
         );
         assert!(app.pen_resumed.is_some());
+    }
+
+    #[test]
+    fn pen_print_sheet_svg_compact_marks_do_not_double_count_bleed() {
+        let mut app = StencilApp::new(None);
+        app.run_command(Command::ShapeAddRect {
+            x: 40.0,
+            y: 40.0,
+            width: 50.0,
+            height: 30.0,
+        });
+        let id = app.engine.doc.shapes().next().expect("rect").id;
+        app.engine
+            .doc
+            .get_shape_mut(id)
+            .expect("rect")
+            .production
+            .fill_color = Some("#ff0000".to_string());
+        app.send.model = machine_catalog::DESIGN_ONLY;
+        app.prefs.marks.bleed = true;
+        app.prefs.marks.bleed_mm = 1.27;
+        app.prefs.marks.compact = true;
+        app.prefs.marks.print_cut_lines = false;
+
+        let actual = app.print_sheet_svg().expect("print sheet svg");
+        let bleed_doc = print_marks::with_bleed(&app.engine.doc, app.prefs.marks.bleed_mm);
+        let expected_marks = app.page_marks_for_doc(
+            &app.engine.doc,
+            app.engine.doc.board.width_mm,
+            app.engine.doc.board.height_mm,
+        );
+        let expected = stencilcraft_svg::export_print_sheet(&bleed_doc, &expected_marks, false)
+            .expect("expected svg");
+        assert_eq!(
+            actual, expected,
+            "compact print marks must match source_doc without double-counting bleed"
+        );
+    }
+
+    #[test]
+    fn pen_save_to_failed_write_preserves_live_draft_and_redo_branch() {
+        let (ctx, mut app) = pen_harness();
+        let mut open = stencilcraft_geom::BezPath::new();
+        open.move_to((100.0, 120.0));
+        open.line_to((180.0, 120.0));
+        app.run_command(Command::ShapeAddPath {
+            path: open,
+            style: CutStyle::Cut,
+        });
+        let a_id = app.engine.doc.shapes().next().expect("path A").id;
+        app.run_command(Command::ShapeAddRect {
+            x: 20.0,
+            y: 20.0,
+            width: 30.0,
+            height: 30.0,
+        });
+        assert!(app.engine.undo());
+        assert_eq!(app.engine.redo_labels().len(), 1);
+
+        frame(&ctx, &mut app, vec![], StencilApp::canvas_body);
+        let p_end = app
+            .view
+            .world_to_screen(stencilcraft_geom::Point::new(180.0, 120.0));
+        let p_new = app
+            .view
+            .world_to_screen(stencilcraft_geom::Point::new(220.0, 160.0));
+        pen_click(&ctx, &mut app, p_end);
+        pen_click(&ctx, &mut app, p_new);
+        assert!(app.has_unsaved_pen_draft());
+
+        let missing = std::env::temp_dir()
+            .join(format!("sc-missing-dir-{}-{}", std::process::id(), 1))
+            .join("out.stencilcraft")
+            .to_string_lossy()
+            .into_owned();
+        app.save_to(missing);
+        assert_ne!(app.status, "saved");
+        assert!(app.pen_draft.is_some());
+        assert!(app.pen_resumed.is_some());
+        assert_eq!(app.engine.redo_labels().len(), 1);
+        let live_subs = stencilcraft_ui_egui::bezpath_to_edit_subpaths(
+            &app.engine.doc.get_shape(a_id).expect("live shape").path,
+        );
+        assert_eq!(live_subs.first().map(|s| s.knots.len()), Some(2));
+    }
+
+    #[test]
+    fn pen_selection_export_ignores_unrelated_locked_resumed_draft() {
+        let (ctx, mut app) = pen_harness();
+        let mut open = stencilcraft_geom::BezPath::new();
+        open.move_to((100.0, 120.0));
+        open.line_to((180.0, 120.0));
+        app.run_command(Command::ShapeAddPath {
+            path: open,
+            style: CutStyle::Cut,
+        });
+        let a_id = app.engine.doc.shapes().last().expect("path A").id;
+        app.run_command(Command::ShapeAddRect {
+            x: 20.0,
+            y: 20.0,
+            width: 30.0,
+            height: 30.0,
+        });
+        let b_id = app.engine.doc.shapes().last().expect("rect B").id;
+        frame(&ctx, &mut app, vec![], StencilApp::canvas_body);
+        let p_end = app
+            .view
+            .world_to_screen(stencilcraft_geom::Point::new(180.0, 120.0));
+        let p_new = app
+            .view
+            .world_to_screen(stencilcraft_geom::Point::new(220.0, 160.0));
+        pen_click(&ctx, &mut app, p_end);
+        pen_click(&ctx, &mut app, p_new);
+        app.engine.doc.get_shape_mut(a_id).expect("path A").locked = true;
+        app.set_selection([b_id]);
+
+        let svg = String::from_utf8(
+            app.export_selection_bytes("svg")
+                .expect("unrelated locked draft must not block exporting B"),
+        )
+        .expect("utf8");
+        assert!(svg.contains("<svg"));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn pen_pending_revert_invalidates_when_another_document_opens() {
+        let dir = std::env::temp_dir().join(format!(
+            "sc-pen-revert-target-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
+        ));
+        std::fs::create_dir(&dir).expect("temp dir");
+        let file1 = dir.join("doc1.stencilcraft").to_string_lossy().into_owned();
+        let file2 = dir.join("doc2.stencilcraft").to_string_lossy().into_owned();
+
+        let (ctx, mut app) = pen_harness();
+        let mut open = stencilcraft_geom::BezPath::new();
+        open.move_to((100.0, 120.0));
+        open.line_to((180.0, 120.0));
+        app.run_command(Command::ShapeAddPath {
+            path: open,
+            style: CutStyle::Cut,
+        });
+        let doc1 = app.engine.doc.clone();
+        stencilcraft_doc::save_to(&doc1, &file1).expect("save doc1");
+        app.open_path = Some(file1.clone());
+        app.saved_document = doc1;
+
+        let mut doc2_engine = stencilcraft_engine::Engine::default();
+        doc2_engine
+            .run(Command::ShapeAddRect {
+                x: 10.0,
+                y: 10.0,
+                width: 25.0,
+                height: 25.0,
+            })
+            .expect("rect in doc2");
+        stencilcraft_doc::save_to(&doc2_engine.doc, &file2).expect("save doc2");
+
+        frame(&ctx, &mut app, vec![], StencilApp::canvas_body);
+        let p_end = app
+            .view
+            .world_to_screen(stencilcraft_geom::Point::new(180.0, 120.0));
+        let p_new = app
+            .view
+            .world_to_screen(stencilcraft_geom::Point::new(220.0, 160.0));
+        pen_click(&ctx, &mut app, p_end);
+        pen_click(&ctx, &mut app, p_new);
+        assert!(app.has_unsaved_pen_draft());
+
+        app.request_revert_document();
+        assert!(app.pending_revert);
+        assert_eq!(
+            app.pending_revert_target,
+            Some((app.engine.instance_id(), file1.clone()))
+        );
+
+        // Opening another document via control invalidates the stale revert confirmation.
+        let open_req =
+            serde_json::json!({"id": 1, "method": "doc.open", "params": {"path": file2}})
+                .to_string();
+        assert!(control_reply_succeeded(
+            &app.handle_control_document_request(&open_req)
+        ));
+        assert!(!app.pending_revert);
+        assert!(app.pending_revert_target.is_none());
+
+        // Even if the engine is swapped directly, revert_question clears the stale prompt.
+        let old_id = app.engine.instance_id().wrapping_add(999);
+        app.pending_revert = true;
+        app.pending_revert_target = Some((old_id, file1));
+        app.run_command(Command::ShapeAddRect {
+            x: 50.0,
+            y: 50.0,
+            width: 10.0,
+            height: 10.0,
+        });
+        let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+            app.revert_question(ui);
+        });
+        assert!(!app.pending_revert);
+        assert!(app.pending_revert_target.is_none());
+        assert_eq!(app.engine.doc.shape_count(), 2);
+
+        std::fs::remove_dir_all(dir).expect("cleanup");
     }
 }
 
