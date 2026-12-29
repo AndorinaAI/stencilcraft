@@ -1074,29 +1074,31 @@ pub(crate) fn smallest_open_gap_mm(path: &PathData) -> Option<f64> {
 }
 
 /// Returns true if a closed contour encloses at least `min_area_mm2` (mm^2).
-/// Uses exact planar decomposition (`vectorcraft_pathops::try_area`) only when net signed
-/// area is below the threshold while the bounding box is large enough that self-intersecting
-/// lobes could have cancelled out.
+/// Rejects contours whose bounding box is already below `min_area_mm2` (including
+/// multiply-wound specks whose signed area sums across laps), then measures the exact
+/// nonzero-fill area via `vectorcraft_pathops::try_area` so both multiply-wound contours
+/// and self-intersecting contours with cancelling lobes are judged accurately.
 fn closed_contour_meets_min_area(sp: &SubPath, min_area_mm2: f64) -> bool {
-    let net_area = sp.signed_area().abs();
-    if !net_area.is_finite() {
-        return false;
-    }
-    if net_area >= min_area_mm2 {
-        return true;
-    }
     let single = PathData::single(sp.clone());
     let Some(bounds) = single.bounds() else {
         return false;
     };
-    let bbox_area = bounds.width() * bounds.height();
-    if !bbox_area.is_finite() || bbox_area < min_area_mm2 {
+    let width = bounds.width();
+    let height = bounds.height();
+    if !width.is_finite() || !height.is_finite() {
+        return false;
+    }
+    let bbox_area = width * height;
+    if bbox_area.is_nan() || bbox_area < min_area_mm2 {
         return false;
     }
     match vectorcraft_pathops::try_area(&single, vectorcraft_geom::FillRule::NonZero) {
         Ok(area) => area.is_finite() && area >= min_area_mm2,
         Err(vectorcraft_pathops::PathOpsError::TooComplex) => true,
-        Err(_) => false,
+        Err(_) => {
+            let net_area = sp.signed_area().abs();
+            net_area.is_finite() && net_area >= min_area_mm2
+        }
     }
 }
 
@@ -1928,5 +1930,72 @@ mod tests {
             .counts;
         assert_eq!(counts.dropped_loops, 1);
         assert!(tiny_path.subpaths.is_empty());
+    }
+
+    #[test]
+    fn repair_drops_multiply_wound_tiny_loops_by_filled_area() {
+        // 0.4 x 0.4 mm square traversed twice: signed area 0.32 >= 0.25, bbox area 0.16 < 0.25.
+        let mut double_sq = PathData::single(SubPath::polyline(
+            &[
+                Point::new(0.0, 0.0),
+                Point::new(0.4, 0.0),
+                Point::new(0.4, 0.4),
+                Point::new(0.0, 0.4),
+                Point::new(0.0, 0.0),
+                Point::new(0.4, 0.0),
+                Point::new(0.4, 0.4),
+                Point::new(0.0, 0.4),
+            ],
+            true,
+        ));
+        assert!((double_sq.subpaths[0].signed_area().abs() - 0.32).abs() < 1e-6);
+        let counts = repair_path(&mut double_sq, PathRepairOptions::default())
+            .unwrap()
+            .counts;
+        assert_eq!(counts.dropped_loops, 1);
+        assert!(double_sq.subpaths.is_empty());
+
+        // Rotated 0.4 x 0.4 mm diamond traversed twice: signed area 0.32 >= 0.25 AND
+        // bbox area 0.32 >= 0.25, but NonZero filled area is 0.16 < 0.25.
+        let d = 0.4 / 2.0_f64.sqrt();
+        let mut double_diamond = PathData::single(SubPath::polyline(
+            &[
+                Point::new(0.0, -d),
+                Point::new(d, 0.0),
+                Point::new(0.0, d),
+                Point::new(-d, 0.0),
+                Point::new(0.0, -d),
+                Point::new(d, 0.0),
+                Point::new(0.0, d),
+                Point::new(-d, 0.0),
+            ],
+            true,
+        ));
+        assert!((double_diamond.subpaths[0].signed_area().abs() - 0.32).abs() < 1e-6);
+        let counts = repair_path(&mut double_diamond, PathRepairOptions::default())
+            .unwrap()
+            .counts;
+        assert_eq!(counts.dropped_loops, 1);
+        assert!(double_diamond.subpaths.is_empty());
+
+        // 10 x 10 mm square traversed twice: filled area 100.0 >= 0.25, must be retained.
+        let mut double_large = PathData::single(SubPath::polyline(
+            &[
+                Point::new(0.0, 0.0),
+                Point::new(10.0, 0.0),
+                Point::new(10.0, 10.0),
+                Point::new(0.0, 10.0),
+                Point::new(0.0, 0.0),
+                Point::new(10.0, 0.0),
+                Point::new(10.0, 10.0),
+                Point::new(0.0, 10.0),
+            ],
+            true,
+        ));
+        let counts = repair_path(&mut double_large, PathRepairOptions::default())
+            .unwrap()
+            .counts;
+        assert_eq!(counts.dropped_loops, 0);
+        assert_eq!(double_large.subpaths.len(), 1);
     }
 }
