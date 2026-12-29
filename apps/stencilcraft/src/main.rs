@@ -9816,6 +9816,10 @@ impl StencilApp {
             self.engine.doc.shape_count()
         );
         let status_msg = self.status.clone();
+        let tool = i18n::fill(
+            "Tool: {tool}",
+            &[("tool", &i18n::t(self.active_tool.label()))],
+        );
         let mut zoom_value = f64::from((self.view.zoom * 100.0).round().clamp(5.0, 40000.0));
 
         // The old bar's leading and trailing cells, in reading order in the bar's body.
@@ -9868,15 +9872,17 @@ impl StencilApp {
                     self.pending_zoom = Some((self.view.zoom * 1.2).clamp(0.05, 400.0));
                 }
                 Divider::vertical().show(ui);
-                let _ = Text::new(info.clone()).shade(Shade::Muted).show(ui);
+                let _ = Text::new(info.clone())
+                    .shade(Shade::Muted)
+                    .elide(craft_ui::display::Elide::End)
+                    .show(ui);
                 let _ = StatusMessage::new(status_msg.clone()).show(ui);
                 Divider::vertical().show(ui);
-                let _ = Text::new(i18n::fill(
-                    "Tool: {tool}",
-                    &[("tool", &i18n::t(self.active_tool.label()))],
-                ))
-                .tooltip(i18n::t("Space+drag or middle-drag to pan · wheel to zoom"))
-                .show(ui);
+                // Reserve one line for the active tool. The board summary can shorten first.
+                let _ = Text::new(tool.clone())
+                    .sample(tool.clone())
+                    .tooltip(i18n::t("Space+drag or middle-drag to pan · wheel to zoom"))
+                    .show(ui);
             });
     }
 }
