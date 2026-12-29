@@ -86,69 +86,67 @@ pub enum AreaGrab {
     Edge(u8),
 }
 
-/// The trace box after dragging `grab` by `d` (millimetres). Moving preserves valid positive
-/// bounds (including narrow Full Image boxes below `MIN_AREA_MM`); resizing enforces
-/// `MIN_AREA_MM` per axis (capped at the box's existing extent when narrower).
-pub fn edit_area(area: [f64; 4], grab: AreaGrab, d: stencilcraft_geom::Vec2) -> [f64; 4] {
-    let [x, y, w, h] = area;
-    if matches!(grab, AreaGrab::Move) {
-        let (nx, ny) = (x + d.x, y + d.y);
-        return if nx.is_finite()
-            && ny.is_finite()
-            && w.is_finite()
-            && h.is_finite()
-            && w > 0.0
-            && h > 0.0
-        {
-            [nx, ny, w, h]
-        } else {
-            area
-        };
+fn resize_axis(pos: f64, len: f64, drag: Option<(bool, f64)>) -> Option<(f64, f64)> {
+    if !(pos.is_finite() && len.is_finite()) {
+        return None;
     }
-    let (mut x0, mut y0, mut x1, mut y1) = (x, y, x + w, y + h);
-    match grab {
-        AreaGrab::Move => return area,
-        AreaGrab::Corner(c) => {
-            if c == 0 || c == 3 {
-                x0 += d.x;
+    let min_len = if len > 0.0 {
+        MIN_AREA_MM.min(len)
+    } else {
+        MIN_AREA_MM
+    };
+    let (npos, nlen) = match drag {
+        None => (pos, len),
+        Some((true, delta)) => {
+            let signed = len - delta;
+            if signed >= 0.0 {
+                (pos + delta, signed)
             } else {
-                x1 += d.x;
-            }
-            if c < 2 {
-                y0 += d.y;
-            } else {
-                y1 += d.y;
+                (pos + len, -signed)
             }
         }
-        AreaGrab::Edge(0) => y0 += d.y,
-        AreaGrab::Edge(1) => x1 += d.x,
-        AreaGrab::Edge(2) => y1 += d.y,
-        AreaGrab::Edge(_) => x0 += d.x,
-    }
-    let (nx0, ny0) = (x0.min(x1), y0.min(y1));
-    let (nw, nh) = ((x0 - x1).abs(), (y0 - y1).abs());
-    let min_w = if w > 0.0 {
-        MIN_AREA_MM.min(w)
-    } else {
-        MIN_AREA_MM
+        Some((false, delta)) => {
+            let signed = len + delta;
+            if signed >= 0.0 {
+                (pos, signed)
+            } else {
+                (pos + signed, -signed)
+            }
+        }
     };
-    let min_h = if h > 0.0 {
-        MIN_AREA_MM.min(h)
-    } else {
-        MIN_AREA_MM
+    (npos.is_finite() && nlen.is_finite() && nlen > 0.0 && nlen >= min_len).then_some((npos, nlen))
+}
+
+/// The trace box after dragging `grab` by `d` (millimetres). Moving preserves valid positive
+/// bounds (including narrow Full Image boxes below `MIN_AREA_MM`); resizing derives each axis
+/// from its original extent and drag delta so untouched narrow axes do not suffer rounding
+/// errors, enforcing `MIN_AREA_MM` per axis (capped at the box's existing extent when narrower).
+pub fn edit_area(area: [f64; 4], grab: AreaGrab, d: stencilcraft_geom::Vec2) -> [f64; 4] {
+    let [x, y, w, h] = area;
+    let (x_drag, y_drag) = match grab {
+        AreaGrab::Move => {
+            let (nx, ny) = (x + d.x, y + d.y);
+            return if nx.is_finite()
+                && ny.is_finite()
+                && w.is_finite()
+                && h.is_finite()
+                && w > 0.0
+                && h > 0.0
+            {
+                [nx, ny, w, h]
+            } else {
+                area
+            };
+        }
+        AreaGrab::Corner(c) => (Some((c == 0 || c == 3, d.x)), Some((c < 2, d.y))),
+        AreaGrab::Edge(0) => (None, Some((true, d.y))),
+        AreaGrab::Edge(1) => (Some((false, d.x)), None),
+        AreaGrab::Edge(2) => (None, Some((false, d.y))),
+        AreaGrab::Edge(_) => (Some((true, d.x)), None),
     };
-    if nx0.is_finite()
-        && ny0.is_finite()
-        && nw.is_finite()
-        && nh.is_finite()
-        && nw > 0.0
-        && nh > 0.0
-        && nw >= min_w
-        && nh >= min_h
-    {
-        [nx0, ny0, nw, nh]
-    } else {
-        area
+    match (resize_axis(x, w, x_drag), resize_axis(y, h, y_drag)) {
+        (Some((nx, nw)), Some((ny, nh))) => [nx, ny, nw, nh],
+        _ => area,
     }
 }
 
@@ -2040,7 +2038,7 @@ mod tests {
         use craft_raster_codecs::common::{Pixel, Pixels};
         use stencilcraft_geom::Vec2;
         let mut app = StencilApp::new(None);
-        let pixels = Pixels::from_fn(5, 100, |_, _| Pixel([0, 0, 0, 255]));
+        let pixels = Pixels::from_fn(3, 100, |_, _| Pixel([0, 0, 0, 255]));
         let image = stencilcraft_raster::place(&pixels, "narrow", 300.0).expect("placed");
         let b = image.bounds();
         assert!(b.x1 - b.x0 < MIN_AREA_MM, "fixture must be below drag min");
@@ -2048,8 +2046,9 @@ mod tests {
         app.place_image(image);
         assert!(app.select_full_image_for_trace());
         assert_eq!(app.panels.trace.area, Some(expected));
+        let moved = edit_area(expected, AreaGrab::Move, Vec2::new(5.0, 2.0));
         assert_eq!(
-            edit_area(expected, AreaGrab::Move, Vec2::new(5.0, 2.0)),
+            moved,
             [
                 expected[0] + 5.0,
                 expected[1] + 2.0,
@@ -2058,8 +2057,12 @@ mod tests {
             ]
         );
         assert_eq!(
-            edit_area(expected, AreaGrab::Edge(2), Vec2::new(0.0, -1.0)),
-            [expected[0], expected[1], expected[2], expected[3] - 1.0]
+            edit_area(moved, AreaGrab::Edge(2), Vec2::new(0.0, -1.0)),
+            [moved[0], moved[1], moved[2], moved[3] - 1.0]
+        );
+        assert_eq!(
+            edit_area(moved, AreaGrab::Corner(2), Vec2::new(0.0, -1.0)),
+            [moved[0], moved[1], moved[2], moved[3] - 1.0]
         );
     }
 

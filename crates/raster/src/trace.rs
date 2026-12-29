@@ -156,9 +156,10 @@ pub struct TraceOutput {
 }
 
 /// Run despeckle, optional largest-only filtering, and optional hole fill (`OuterEdge`) on a
-/// prebuilt row-major binary mask (`true` = foreground). Common cleanup and subject selection
-/// run before mode-specific hole filling so `AllEdges` and `OuterEdge` always pick the same
-/// region.
+/// prebuilt row-major binary mask (`true` = foreground). When `largest_only` is enabled, common
+/// cleanup and subject selection run before mode-specific hole filling so `AllEdges` and
+/// `OuterEdge` always pick the same region; otherwise `despeckle` runs in a single pass with
+/// `OuterEdge` hole filling enabled to preserve existing behaviour.
 pub fn process_binary_mask(
     mask: &mut [bool],
     w: u32,
@@ -174,14 +175,19 @@ pub fn process_binary_mask(
         return Err(bad("trace: mask length does not match dimensions"));
     }
     if uw > 0 && uh > 0 {
-        if options.despeckle > 0 {
-            despeckle(mask, uw, uh, options.despeckle as usize, false);
-        }
         if options.largest_only {
+            if options.despeckle > 0 {
+                despeckle(mask, uw, uh, options.despeckle as usize, false);
+            }
             keep_largest_component(mask, uw, uh);
-        }
-        if options.mode == TraceMode::OuterEdge {
-            despeckle(mask, uw, uh, 0, true);
+            if options.mode == TraceMode::OuterEdge {
+                despeckle(mask, uw, uh, 0, true);
+            }
+        } else {
+            let fill_holes = options.mode == TraceMode::OuterEdge;
+            if options.despeckle > 0 || fill_holes {
+                despeckle(mask, uw, uh, options.despeckle as usize, fill_holes);
+            }
         }
     }
     Ok(())
@@ -2157,5 +2163,36 @@ mod tests {
             ..opts
         };
         assert_eq!(scalar_histogram(&bw, &alpha_opts).unwrap(), None);
+    }
+
+    #[test]
+    fn outer_edge_without_largest_only_keeps_single_pass_hole_fill() {
+        let img = rgba_image(10, 10, |x, y| {
+            let on_outer = (1..=8).contains(&x) && (1..=8).contains(&y);
+            let on_inner = (2..=7).contains(&x) && (2..=7).contains(&y);
+            if on_outer && !on_inner {
+                [0, 0, 0, 255]
+            } else {
+                [255, 255, 255, 255]
+            }
+        });
+        let opts = TraceOptions {
+            mode: TraceMode::OuterEdge,
+            largest_only: false,
+            despeckle: 30,
+            ..TraceOptions::default()
+        };
+        let mask = trace_mask(&img, &opts).unwrap();
+        let count = mask.iter().filter(|&&fg| fg).count();
+        assert_eq!(count, 36, "single-pass OuterEdge fills the 6x6 interior");
+        for y in 0..10_usize {
+            for x in 0..10_usize {
+                let expected = (2..=7).contains(&x) && (2..=7).contains(&y);
+                assert_eq!(mask[y * 10 + x], expected, "pixel ({x}, {y})");
+            }
+        }
+        let traced = trace(&img, &opts).unwrap();
+        assert_eq!(traced.contours.len(), 1);
+        assert!(!traced.contours[0].hole);
     }
 }
