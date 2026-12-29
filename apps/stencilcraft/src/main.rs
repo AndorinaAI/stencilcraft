@@ -1573,19 +1573,19 @@ fn resolve_control_token(
     Ok(Some(token))
 }
 
-/// Selects the `eframe` persistence file without moving stable state when `viewport.app_id`
+/// Selects the `eframe` persistence file without moving existing state when `viewport.app_id`
 /// changes to the reverse-DNS desktop entry ID.
 #[cfg(not(target_arch = "wasm32"))]
 fn eframe_persistence_path(
     flavor: build_flavor::BuildFlavor,
     nightly_config_dir: Option<std::path::PathBuf>,
-    stable_storage_dir: Option<std::path::PathBuf>,
+    fallback_storage_dir: Option<std::path::PathBuf>,
 ) -> Option<std::path::PathBuf> {
     match flavor {
-        build_flavor::BuildFlavor::NightlyV1 => {
-            nightly_config_dir.map(|dir| dir.join("eframe.ron"))
-        }
-        build_flavor::BuildFlavor::Stable => stable_storage_dir.map(|dir| dir.join("app.ron")),
+        build_flavor::BuildFlavor::NightlyV1 => nightly_config_dir
+            .map(|dir| dir.join("eframe.ron"))
+            .or_else(|| fallback_storage_dir.map(|dir| dir.join("app.ron"))),
+        build_flavor::BuildFlavor::Stable => fallback_storage_dir.map(|dir| dir.join("app.ron")),
     }
 }
 
@@ -10530,13 +10530,13 @@ mod tests {
     #[test]
     fn eframe_persistence_path_preserves_stable_and_nightly_locations() {
         let nightly_dir = std::path::PathBuf::from("/tmp/stencilcraft-nightly-profile");
-        let stable_dir = std::path::PathBuf::from("/tmp/stencilcraft-stable-data");
+        let fallback_dir = std::path::PathBuf::from("/tmp/stencilcraft-storage-data");
 
         assert_eq!(
             eframe_persistence_path(
                 build_flavor::BuildFlavor::NightlyV1,
                 Some(nightly_dir.clone()),
-                Some(stable_dir.clone()),
+                Some(fallback_dir.clone()),
             ),
             Some(nightly_dir.join("eframe.ron"))
         );
@@ -10544,12 +10544,20 @@ mod tests {
             eframe_persistence_path(
                 build_flavor::BuildFlavor::Stable,
                 Some(nightly_dir),
-                Some(stable_dir.clone()),
+                Some(fallback_dir.clone()),
             ),
-            Some(stable_dir.join("app.ron"))
+            Some(fallback_dir.join("app.ron"))
         );
         assert_eq!(
-            eframe_persistence_path(build_flavor::BuildFlavor::NightlyV1, None, Some(stable_dir)),
+            eframe_persistence_path(
+                build_flavor::BuildFlavor::NightlyV1,
+                None,
+                Some(fallback_dir.clone())
+            ),
+            Some(fallback_dir.join("app.ron"))
+        );
+        assert_eq!(
+            eframe_persistence_path(build_flavor::BuildFlavor::NightlyV1, None, None),
             None
         );
         assert_eq!(
