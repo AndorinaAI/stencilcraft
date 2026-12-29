@@ -1075,10 +1075,14 @@ pub(crate) fn smallest_open_gap_mm(path: &PathData) -> Option<f64> {
 
 /// Returns true if a closed contour encloses at least `min_area_mm2` (mm^2).
 /// Rejects contours whose bounding box is below `min_area_mm2` (including multiply-wound
-/// specks whose signed area sums across laps), then normalizes the measurement copy to the
-/// unit square before calling `vectorcraft_pathops::try_area` so extreme aspect ratios or
-/// large offsets from the origin do not collapse under sweep tolerance.
+/// specks whose signed area sums across laps), then measures the nonzero-fill area via
+/// `vectorcraft_pathops::try_area` on a copy normalized to `1e7 x 1e7` (maximizing sweep
+/// resolution relative to the `1e-6` floor) and falls back to the origin-shifted geometry
+/// if the normalized measurement falls below `min_area_mm2` or fails.
 fn closed_contour_meets_min_area(sp: &SubPath, min_area_mm2: f64) -> bool {
+    const NORM_SPAN: f64 = 1e7;
+    const NORM_AREA: f64 = NORM_SPAN * NORM_SPAN;
+
     let single = PathData::single(sp.clone());
     let Some(bounds) = single.bounds() else {
         return false;
@@ -1092,19 +1096,24 @@ fn closed_contour_meets_min_area(sp: &SubPath, min_area_mm2: f64) -> bool {
     if bbox_area.is_nan() || bbox_area < min_area_mm2 {
         return false;
     }
-    let scale_x = 1.0 / width;
-    let scale_y = 1.0 / height;
-    if !scale_x.is_finite() || !scale_y.is_finite() {
-        let net_area = sp.signed_area().abs();
-        return net_area.is_finite() && net_area >= min_area_mm2;
-    }
     let shifted = single.transformed(kurbo::Affine::translate((-bounds.x0, -bounds.y0)));
-    let normalized = shifted.transformed(kurbo::Affine::scale_non_uniform(scale_x, scale_y));
-    match vectorcraft_pathops::try_area(&normalized, vectorcraft_geom::FillRule::NonZero) {
-        Ok(unit_area) => {
-            let area = unit_area * bbox_area;
-            unit_area.is_finite() && area >= min_area_mm2
+    let scale_x = NORM_SPAN / width;
+    let scale_y = NORM_SPAN / height;
+    if scale_x.is_finite() && scale_y.is_finite() {
+        let normalized = shifted.transformed(kurbo::Affine::scale_non_uniform(scale_x, scale_y));
+        match vectorcraft_pathops::try_area(&normalized, vectorcraft_geom::FillRule::NonZero) {
+            Ok(norm_area) if norm_area.is_finite() => {
+                let area = (norm_area / NORM_AREA) * bbox_area;
+                if area >= min_area_mm2 {
+                    return true;
+                }
+            }
+            Err(vectorcraft_pathops::PathOpsError::TooComplex) => return true,
+            Ok(_) | Err(_) => {}
         }
+    }
+    match vectorcraft_pathops::try_area(&shifted, vectorcraft_geom::FillRule::NonZero) {
+        Ok(area) => area.is_finite() && area >= min_area_mm2,
         Err(vectorcraft_pathops::PathOpsError::TooComplex) => true,
         Err(_) => {
             let net_area = sp.signed_area().abs();
@@ -2059,5 +2068,48 @@ mod tests {
         let counts = repair_path(&mut double_thin_tri, only_area).unwrap().counts;
         assert_eq!(counts.dropped_loops, 1);
         assert!(double_thin_tri.subpaths.is_empty());
+    }
+
+    #[test]
+    fn repair_preserves_thin_diagonal_strip_and_drops_slit() {
+        let only_area = opts(0.0, 0.0, 0.0, 0.25);
+
+        // Diagonal quadrilateral with area 0.8 mm^2 whose narrow thickness collapses if scaled
+        // down to the unit square under a 1e-6 sweep floor.
+        let mut diag_strip = PathData::single(SubPath::polyline(
+            &[
+                Point::new(0.0, 0.0),
+                Point::new(1000.0, 1000.0),
+                Point::new(999.9996, 1000.0004),
+                Point::new(-0.0004, 0.0004),
+            ],
+            true,
+        ));
+        let counts = repair_path(&mut diag_strip, only_area).unwrap().counts;
+        assert_eq!(counts.dropped_loops, 0);
+        assert_eq!(diag_strip.subpaths.len(), 1);
+
+        // Same thin diagonal strip shifted far from the origin (+1e9, +1e9).
+        let mut far_diag_strip = PathData::single(SubPath::polyline(
+            &[
+                Point::new(1e9, 1e9),
+                Point::new(1e9 + 1000.0, 1e9 + 1000.0),
+                Point::new(1e9 + 999.9996, 1e9 + 1000.0004),
+                Point::new(1e9 - 0.0004, 1e9 + 0.0004),
+            ],
+            true,
+        ));
+        let counts = repair_path(&mut far_diag_strip, only_area).unwrap().counts;
+        assert_eq!(counts.dropped_loops, 0);
+        assert_eq!(far_diag_strip.subpaths.len(), 1);
+
+        // Collapsed zero-area diagonal slit must still be dropped.
+        let mut slit = PathData::single(SubPath::polyline(
+            &[Point::new(0.0, 0.0), Point::new(10.0, 10.0)],
+            true,
+        ));
+        let counts = repair_path(&mut slit, only_area).unwrap().counts;
+        assert_eq!(counts.dropped_loops, 1);
+        assert!(slit.subpaths.is_empty());
     }
 }
