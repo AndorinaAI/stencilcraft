@@ -394,21 +394,19 @@ struct CroppedImage<'a> {
     oy: u32,
 }
 
-fn pooled_otsu_threshold<'a>(
-    crops: impl IntoIterator<Item = &'a stencilcraft_raster::RgbaImage>,
+fn add_crop_histogram(
+    pooled: &mut [u64; 256],
+    crop: &stencilcraft_raster::RgbaImage,
     options: &TraceOptions,
-) -> Result<Option<f64>, String> {
-    let mut pooled = [0_u64; 256];
-    for crop in crops {
-        if let Some(hist) =
-            stencilcraft_raster::scalar_histogram(crop, options).map_err(|e| e.to_string())?
-        {
-            for (dst, src) in pooled.iter_mut().zip(hist) {
-                *dst = dst.saturating_add(src);
-            }
+) -> Result<(), String> {
+    if let Some(hist) =
+        stencilcraft_raster::scalar_histogram(crop, options).map_err(|e| e.to_string())?
+    {
+        for (dst, src) in pooled.iter_mut().zip(hist) {
+            *dst = dst.saturating_add(src);
         }
     }
-    Ok(stencilcraft_raster::otsu_from_histogram(&pooled))
+    Ok(())
 }
 
 fn colour_outline_stroke(rgb: [u8; 3]) -> egui::Color32 {
@@ -807,7 +805,48 @@ impl StencilApp {
         let mut computed_threshold = None;
         let mut has_transparency = false;
         let mut colour_layers = 0;
-        let mut crops = Vec::new();
+        let needs_auto = !is_colour
+            && options.auto_threshold
+            && !options.alpha
+            && options.colour_range.is_none();
+        let colour_cfg = colour_palette
+            .as_deref()
+            .map(|palette| (palette, colour_merge));
+        let mut effective_options = options;
+        if needs_auto && key.images.len() > 1 {
+            // Stream crops into a 2 KB histogram so only one decoded image is held at a time.
+            let mut pooled = [0_u64; 256];
+            let mut pool_ok = true;
+            for image in &self.engine.doc.images {
+                if !key.images.iter().any(|(id, ..)| *id == image.id) {
+                    continue;
+                }
+                let pixels = match stencilcraft_raster::image_pixels(image) {
+                    Ok(pixels) => pixels,
+                    Err(e) => {
+                        error = Some(e.to_string());
+                        continue;
+                    }
+                };
+                let cropped = stencilcraft_raster::crop_to_area(image, &pixels, area);
+                drop(pixels);
+                if let Some((crop, _, _)) = cropped
+                    && let Err(e) = add_crop_histogram(&mut pooled, &crop, &options)
+                {
+                    error = Some(e);
+                    pool_ok = false;
+                    break;
+                }
+            }
+            if pool_ok {
+                computed_threshold = stencilcraft_raster::otsu_from_histogram(&pooled);
+                effective_options = TraceOptions {
+                    auto_threshold: false,
+                    threshold: computed_threshold.unwrap_or(options.threshold),
+                    ..options
+                };
+            }
+        }
         for image in &self.engine.doc.images {
             if !key.images.iter().any(|(id, ..)| *id == image.id) {
                 continue;
@@ -819,38 +858,41 @@ impl StencilApp {
                     continue;
                 }
             };
-            if let Some((crop, ox, oy)) = stencilcraft_raster::crop_to_area(image, &pixels, area) {
-                crops.push(CroppedImage {
-                    image,
-                    crop,
-                    ox,
-                    oy,
-                });
-            }
-        }
-        let mut effective_options = options;
-        if !is_colour && options.auto_threshold && !options.alpha && options.colour_range.is_none()
-        {
-            match pooled_otsu_threshold(crops.iter().map(|c| &c.crop), &options) {
-                Ok(shared) => {
-                    computed_threshold = shared;
-                    effective_options = TraceOptions {
-                        auto_threshold: false,
-                        threshold: shared.unwrap_or(options.threshold),
-                        ..options
-                    };
+            let cropped = stencilcraft_raster::crop_to_area(image, &pixels, area);
+            drop(pixels);
+            let Some((crop, ox, oy)) = cropped else {
+                continue;
+            };
+            let piece_options = if needs_auto && key.images.len() == 1 {
+                let mut hist = [0_u64; 256];
+                match add_crop_histogram(&mut hist, &crop, &options) {
+                    Ok(()) => {
+                        let single = stencilcraft_raster::otsu_from_histogram(&hist);
+                        computed_threshold = single;
+                        TraceOptions {
+                            auto_threshold: false,
+                            threshold: single.unwrap_or(options.threshold),
+                            ..options
+                        }
+                    }
+                    Err(e) => {
+                        error = Some(e);
+                        options
+                    }
                 }
-                Err(e) => error = Some(e),
-            }
-        }
-        for cropped in &crops {
-            let colour_cfg = colour_palette
-                .as_deref()
-                .map(|palette| (palette, colour_merge));
+            } else {
+                effective_options
+            };
+            let cropped = CroppedImage {
+                image,
+                crop,
+                ox,
+                oy,
+            };
             match build_piece(
                 ctx,
-                cropped,
-                &effective_options,
+                &cropped,
+                &piece_options,
                 outline,
                 preview_colour,
                 colour_cfg,
@@ -1053,19 +1095,29 @@ impl StencilApp {
             && options.colour_range.is_none()
             && images.len() > 1
         {
-            let crops: Vec<stencilcraft_raster::RgbaImage> = images
-                .iter()
-                .filter_map(|id| self.engine.doc.get_image(*id))
-                .filter_map(|image| {
-                    let pixels = stencilcraft_raster::image_pixels(image).ok()?;
-                    stencilcraft_raster::crop_to_area(image, &pixels, area).map(|(crop, _, _)| crop)
-                })
-                .collect();
-            if !crops.is_empty()
-                && let Ok(shared) = pooled_otsu_threshold(crops.iter(), &options)
-            {
+            let mut pooled = [0_u64; 256];
+            let mut any_crop = false;
+            let mut ok = true;
+            for id in &images {
+                let Some(image) = self.engine.doc.get_image(*id) else {
+                    continue;
+                };
+                let Ok(pixels) = stencilcraft_raster::image_pixels(image) else {
+                    continue;
+                };
+                let cropped = stencilcraft_raster::crop_to_area(image, &pixels, area);
+                drop(pixels);
+                if let Some((crop, _, _)) = cropped {
+                    any_crop = true;
+                    if add_crop_histogram(&mut pooled, &crop, &options).is_err() {
+                        ok = false;
+                        break;
+                    }
+                }
+            }
+            if ok && any_crop {
                 options.auto_threshold = false;
-                if let Some(t) = shared {
+                if let Some(t) = stencilcraft_raster::otsu_from_histogram(&pooled) {
                     options.threshold = t;
                 }
             }
