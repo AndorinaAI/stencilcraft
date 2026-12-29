@@ -701,7 +701,9 @@ fn remove_duplicates_subpath(sp: &mut SubPath, eps: f64) -> usize {
     let mut kept: Vec<vectorcraft_geom::Anchor> = Vec::with_capacity(sp.anchors.len());
     let total = sp.anchors.len();
     for (i, curr) in sp.anchors.drain(..).enumerate() {
-        if let Some(prev) = kept.last_mut()
+        let remaining_after = total.saturating_sub(i + 1);
+        if kept.len().saturating_add(remaining_after) >= 2
+            && let Some(prev) = kept.last_mut()
             && prev.p.distance(curr.p) <= eps
             && prev.h_out.distance(prev.p) <= eps
             && curr.h_in.distance(curr.p) <= eps
@@ -719,19 +721,13 @@ fn remove_duplicates_subpath(sp: &mut SubPath, eps: f64) -> usize {
         kept.push(curr);
     }
     if sp.closed {
-        while kept.len() >= 2 {
+        while kept.len() > 2 {
             let Some(first) = kept.first().copied() else {
                 break;
             };
             let Some(last) = kept.last().copied() else {
                 break;
             };
-            // Keep 2-anchor curved closed loops intact.
-            if kept.len() == 2
-                && (first.has_out() || last.has_in() || last.has_out() || first.has_in())
-            {
-                break;
-            }
             if last.p.distance(first.p) <= eps
                 && last.h_out.distance(last.p) <= eps
                 && first.h_in.distance(first.p) <= eps
@@ -946,6 +942,33 @@ pub(crate) fn smallest_open_gap_mm(path: &PathData) -> Option<f64> {
     smallest
 }
 
+/// Returns true if a closed contour encloses at least `min_area_mm2` (mm^2).
+/// Uses exact planar decomposition (`vectorcraft_pathops::try_area`) only when net signed
+/// area is below the threshold while the bounding box is large enough that self-intersecting
+/// lobes could have cancelled out.
+fn closed_contour_meets_min_area(sp: &SubPath, min_area_mm2: f64) -> bool {
+    let net_area = sp.signed_area().abs();
+    if !net_area.is_finite() {
+        return false;
+    }
+    if net_area >= min_area_mm2 {
+        return true;
+    }
+    let single = PathData::single(sp.clone());
+    let Some(bounds) = single.bounds() else {
+        return false;
+    };
+    let bbox_area = bounds.width() * bounds.height();
+    if !bbox_area.is_finite() || bbox_area < min_area_mm2 {
+        return false;
+    }
+    match vectorcraft_pathops::try_area(&single, vectorcraft_geom::FillRule::NonZero) {
+        Ok(area) => area.is_finite() && area >= min_area_mm2,
+        Err(vectorcraft_pathops::PathOpsError::TooComplex) => true,
+        Err(_) => false,
+    }
+}
+
 /// Apply the enabled `path.repair` passes in idempotent order without flattening curves:
 /// remove duplicates, close small gaps, merge collinear straight runs, and drop tiny closed
 /// loops (plus degenerate contours with fewer than two anchors when `min_area_mm2 > 0`).
@@ -966,7 +989,6 @@ pub(crate) fn repair_path(
     let mut retained = Vec::with_capacity(path.subpaths.len());
     let mut kept_indices = Vec::with_capacity(path.subpaths.len());
     for (old_idx, mut sp) in path.subpaths.drain(..).enumerate() {
-        let was_valid = sp.anchors.len() >= 2;
         counts.removed_duplicates = counts
             .removed_duplicates
             .saturating_add(remove_duplicates_subpath(&mut sp, options.duplicate_mm));
@@ -984,18 +1006,16 @@ pub(crate) fn repair_path(
                 counts.dropped_loops = counts.dropped_loops.saturating_add(1);
                 continue;
             }
-            if !was_valid {
-                retained.push(sp);
-                kept_indices.push(old_idx);
-            }
+            retained.push(sp);
+            kept_indices.push(old_idx);
             continue;
         }
-        if options.min_area_mm2 > 0.0 && sp.closed {
-            let area = sp.signed_area().abs();
-            if !(area.is_finite() && area >= options.min_area_mm2) {
-                counts.dropped_loops = counts.dropped_loops.saturating_add(1);
-                continue;
-            }
+        if options.min_area_mm2 > 0.0
+            && sp.closed
+            && !closed_contour_meets_min_area(&sp, options.min_area_mm2)
+        {
+            counts.dropped_loops = counts.dropped_loops.saturating_add(1);
+            continue;
         }
         retained.push(sp);
         kept_indices.push(old_idx);
@@ -1100,6 +1120,32 @@ mod tests {
             .counts;
         assert_eq!(counts.removed_duplicates, 0);
         assert_eq!(petal.subpaths[0].anchors.len(), 2);
+
+        // Straight-first representation of the same 2-anchor teardrop must survive default repair.
+        let mut straight_first = PathData::single(SubPath::new(
+            vec![
+                Anchor {
+                    p: Point::new(0.0, 0.0),
+                    h_in: Point::new(-10.0, 10.0),
+                    h_out: Point::new(0.0, 0.0),
+                    kind: AnchorKind::Corner,
+                },
+                Anchor {
+                    p: Point::new(0.01, 0.0),
+                    h_in: Point::new(0.01, 0.0),
+                    h_out: Point::new(10.0, 10.0),
+                    kind: AnchorKind::Corner,
+                },
+            ],
+            true,
+        ));
+        let counts = repair_path(&mut straight_first, PathRepairOptions::default())
+            .unwrap()
+            .counts;
+        assert_eq!(counts.removed_duplicates, 0);
+        assert_eq!(counts.dropped_loops, 0);
+        assert_eq!(straight_first.subpaths.len(), 1);
+        assert_eq!(straight_first.subpaths[0].anchors.len(), 2);
 
         // Consecutive duplicate where incoming node has no out handle must not invent one.
         let mut path = PathData::single(SubPath::new(
@@ -1370,19 +1416,128 @@ mod tests {
         assert_eq!(single_node.subpaths.len(), 1);
         assert_eq!(single_node.subpaths[0].anchors.len(), 1);
 
-        let mut collapsed = PathData::single(SubPath::new(
+        let mut short_open = PathData::single(SubPath::new(
             vec![
                 Anchor::corner(Point::new(0.0, 0.0)),
                 Anchor::corner(Point::new(0.02, 0.0)),
             ],
             false,
         ));
-        let counts = repair_path(&mut collapsed, opts(0.0, 0.05, 0.0, 0.0))
+        let counts = repair_path(&mut short_open, opts(0.0, 0.05, 0.0, 0.0))
+            .unwrap()
+            .counts;
+        assert_eq!(counts.removed_duplicates, 0);
+        assert_eq!(counts.dropped_loops, 0);
+        assert_eq!(short_open.subpaths.len(), 1);
+        assert_eq!(short_open.subpaths[0].anchors.len(), 2);
+
+        let counts = repair_path(&mut short_open, PathRepairOptions::default())
+            .unwrap()
+            .counts;
+        assert_eq!(counts.removed_duplicates, 0);
+        assert_eq!(counts.dropped_loops, 0);
+        assert_eq!(short_open.subpaths.len(), 1);
+        assert_eq!(short_open.subpaths[0].anchors.len(), 2);
+
+        let mut three_node_open = PathData::single(SubPath::new(
+            vec![
+                Anchor::corner(Point::new(0.0, 0.0)),
+                Anchor::corner(Point::new(0.01, 0.0)),
+                Anchor::corner(Point::new(0.02, 0.0)),
+            ],
+            false,
+        ));
+        let counts = repair_path(&mut three_node_open, opts(0.0, 0.05, 0.0, 0.0))
             .unwrap()
             .counts;
         assert_eq!(counts.removed_duplicates, 1);
         assert_eq!(counts.dropped_loops, 0);
-        assert!(collapsed.subpaths.is_empty());
+        assert_eq!(three_node_open.subpaths.len(), 1);
+        assert_eq!(three_node_open.subpaths[0].anchors.len(), 2);
+    }
+
+    #[test]
+    fn repair_keeps_self_intersecting_bowtie_and_drops_collapsed_slit() {
+        // 10 x 10 mm bowtie: two 25 mm^2 lobes whose signed areas cancel to 0.
+        let mut bowtie = PathData::single(SubPath::polyline(
+            &[
+                Point::new(0.0, 0.0),
+                Point::new(10.0, 10.0),
+                Point::new(0.0, 10.0),
+                Point::new(10.0, 0.0),
+            ],
+            true,
+        ));
+        assert!(bowtie.subpaths[0].signed_area().abs() < 1e-6);
+        let counts = repair_path(&mut bowtie, PathRepairOptions::default())
+            .unwrap()
+            .counts;
+        assert_eq!(counts.dropped_loops, 0);
+        assert_eq!(bowtie.subpaths.len(), 1);
+
+        // Curved figure-8 symmetric across y = 5 so net signed area cancels to 0.
+        let mut fig8 = PathData::single(SubPath::new(
+            vec![
+                Anchor {
+                    p: Point::new(0.0, 0.0),
+                    h_in: Point::new(0.0, 0.0),
+                    h_out: Point::new(4.0, 0.0),
+                    kind: AnchorKind::Corner,
+                },
+                Anchor {
+                    p: Point::new(10.0, 10.0),
+                    h_in: Point::new(6.0, 10.0),
+                    h_out: Point::new(10.0, 10.0),
+                    kind: AnchorKind::Corner,
+                },
+                Anchor {
+                    p: Point::new(0.0, 10.0),
+                    h_in: Point::new(0.0, 10.0),
+                    h_out: Point::new(4.0, 10.0),
+                    kind: AnchorKind::Corner,
+                },
+                Anchor {
+                    p: Point::new(10.0, 0.0),
+                    h_in: Point::new(6.0, 0.0),
+                    h_out: Point::new(10.0, 0.0),
+                    kind: AnchorKind::Corner,
+                },
+            ],
+            true,
+        ));
+        assert!(fig8.subpaths[0].signed_area().abs() < 1e-6);
+        let counts = repair_path(&mut fig8, PathRepairOptions::default())
+            .unwrap()
+            .counts;
+        assert_eq!(counts.dropped_loops, 0);
+        assert_eq!(fig8.subpaths.len(), 1);
+
+        // Tiny 0.4 x 0.4 mm bowtie: total enclosed area is 0.08 mm^2 (< 0.25).
+        let mut tiny_bowtie = PathData::single(SubPath::polyline(
+            &[
+                Point::new(0.0, 0.0),
+                Point::new(0.4, 0.4),
+                Point::new(0.0, 0.4),
+                Point::new(0.4, 0.0),
+            ],
+            true,
+        ));
+        let counts = repair_path(&mut tiny_bowtie, PathRepairOptions::default())
+            .unwrap()
+            .counts;
+        assert_eq!(counts.dropped_loops, 1);
+        assert!(tiny_bowtie.subpaths.is_empty());
+
+        // Collapsed diagonal slit: large bounding box (100 mm^2) but 0 actual area.
+        let mut slit = PathData::single(SubPath::polyline(
+            &[Point::new(0.0, 0.0), Point::new(10.0, 10.0)],
+            true,
+        ));
+        let counts = repair_path(&mut slit, PathRepairOptions::default())
+            .unwrap()
+            .counts;
+        assert_eq!(counts.dropped_loops, 1);
+        assert!(slit.subpaths.is_empty());
     }
 
     #[test]

@@ -3098,6 +3098,15 @@ impl StencilApp {
             || self.engine.revision() != prev_revision
         {
             self.clear_kerf_preview_state();
+            self.path_selection.anchors.clear();
+            self.path_selection.segment = None;
+            if self
+                .path_selection
+                .path
+                .is_some_and(|id| self.engine.doc.get_shape(id).is_none())
+            {
+                self.path_selection.path = None;
+            }
         } else {
             self.kerf_preview_cache = None;
         }
@@ -16274,6 +16283,89 @@ profiles = [
         assert_eq!(app.kerf_draft, None);
         assert_eq!(app.kerf_draft_source, None);
         assert!((app.engine.doc.kerf.width_mm - 0.4).abs() < 1e-9);
+    }
+
+    #[test]
+    fn control_path_repair_clears_direct_select_selection_while_read_only_keeps_it() {
+        use craft_draw::ui::pen::KnotRef;
+        use stencilcraft_engine::Effect;
+
+        let mut app = StencilApp::new(None);
+        let mut broken = stencilcraft_geom::BezPath::new();
+        broken.move_to(kurbo::Point::new(0.0, 0.0));
+        broken.line_to(kurbo::Point::new(5.0, 0.0));
+        broken.line_to(kurbo::Point::new(5.02, 0.0));
+        broken.line_to(kurbo::Point::new(10.0, 0.0));
+        broken.line_to(kurbo::Point::new(10.0, 10.0));
+        broken.line_to(kurbo::Point::new(0.0, 10.0));
+        broken.line_to(kurbo::Point::new(0.0, 0.1));
+        let Effect::ShapeAdded { id } = app
+            .engine
+            .run(Command::ShapeAddPath {
+                path: broken,
+                style: stencilcraft_doc::CutStyle::Cut,
+            })
+            .unwrap()
+        else {
+            panic!("expected shape");
+        };
+        app.path_selection.path = Some(id);
+        app.path_selection.anchors.push(KnotRef::new(0, 1));
+        app.path_selection.segment = Some(KnotRef::new(0, 0));
+
+        let summary = app.handle_control_document_request(r#"{"id":1,"method":"doc.summary"}"#);
+        assert!(control_reply_succeeded(&summary), "{summary}");
+        assert_eq!(app.path_selection.path, Some(id));
+        assert_eq!(app.path_selection.anchors, vec![KnotRef::new(0, 1)]);
+        assert_eq!(app.path_selection.segment, Some(KnotRef::new(0, 0)));
+
+        let req = serde_json::json!({
+            "id": 2,
+            "method": "command.execute",
+            "params": {
+                "command": "path.repair",
+                "params": { "ids": [id] }
+            }
+        })
+        .to_string();
+        let reply = app.handle_control_document_request(&req);
+        assert!(control_reply_succeeded(&reply), "{reply}");
+        assert!(app.path_selection.anchors.is_empty());
+        assert!(app.path_selection.segment.is_none());
+        assert_eq!(app.path_selection.path, Some(id));
+
+        let mut speck = stencilcraft_geom::BezPath::new();
+        speck.move_to(kurbo::Point::new(0.0, 0.0));
+        speck.line_to(kurbo::Point::new(0.1, 0.0));
+        speck.line_to(kurbo::Point::new(0.1, 0.1));
+        speck.line_to(kurbo::Point::new(0.0, 0.1));
+        speck.close_path();
+        let Effect::ShapeAdded { id: speck_id } = app
+            .engine
+            .run(Command::ShapeAddPath {
+                path: speck,
+                style: stencilcraft_doc::CutStyle::Cut,
+            })
+            .unwrap()
+        else {
+            panic!("expected shape");
+        };
+        app.path_selection.path = Some(speck_id);
+        app.path_selection.anchors.push(KnotRef::new(0, 0));
+        let req = serde_json::json!({
+            "id": 3,
+            "method": "command.execute",
+            "params": {
+                "command": "path.repair",
+                "params": { "ids": [speck_id] }
+            }
+        })
+        .to_string();
+        let reply = app.handle_control_document_request(&req);
+        assert!(control_reply_succeeded(&reply), "{reply}");
+        assert!(app.engine.doc.get_shape(speck_id).is_none());
+        assert!(app.path_selection.path.is_none());
+        assert!(app.path_selection.anchors.is_empty());
     }
 
     #[test]

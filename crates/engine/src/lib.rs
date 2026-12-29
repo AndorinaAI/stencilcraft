@@ -2736,7 +2736,7 @@ impl Engine {
             .map_err(|e| EngineError::Invalid(format!("{NAME}: {e}")))?;
         let targets: Vec<u64> = if ids.is_empty() {
             self.selectable_shapes()
-                .filter(|s| s.text.is_none())
+                .filter(|s| s.text.is_none() && !self.doc.shape_locked(s.id))
                 .map(|s| s.id)
                 .collect()
         } else {
@@ -9029,5 +9029,71 @@ mod tests {
             engine.doc.get_shape(id).unwrap().production.hidden_contours,
             vec![2]
         );
+    }
+
+    #[test]
+    fn path_repair_skips_operation_locked_shapes_when_ids_empty() {
+        let mut engine = Engine::default();
+        let mut broken = BezPath::new();
+        broken.move_to(kurbo::Point::new(0.0, 0.0));
+        broken.line_to(kurbo::Point::new(10.0, 0.0));
+        broken.line_to(kurbo::Point::new(10.0, 10.0));
+        broken.line_to(kurbo::Point::new(0.0, 10.0));
+        broken.line_to(kurbo::Point::new(0.0, 0.1));
+        let Effect::ShapeAdded {
+            id: locked_op_shape,
+        } = engine
+            .run(Command::ShapeAddPath {
+                path: broken.clone(),
+                style: CutStyle::Cut,
+            })
+            .unwrap()
+        else {
+            panic!("expected shape");
+        };
+        let Effect::ShapeAdded {
+            id: unlocked_op_shape,
+        } = engine
+            .run(Command::ShapeAddPath {
+                path: broken.clone(),
+                style: CutStyle::Engrave,
+            })
+            .unwrap()
+        else {
+            panic!("expected shape");
+        };
+        engine
+            .doc
+            .operations
+            .iter_mut()
+            .find(|op| op.members.contains(&locked_op_shape))
+            .unwrap()
+            .locked = true;
+        let preview = engine
+            .preview_repair_paths(&[], PathRepairOptions::default())
+            .unwrap();
+        assert_eq!(preview.report.edited_ids, vec![unlocked_op_shape]);
+        let Effect::PathsRepaired(report) = engine
+            .run(Command::PathRepair {
+                ids: Vec::new(),
+                options: PathRepairOptions::default(),
+            })
+            .unwrap()
+        else {
+            panic!("expected repair report");
+        };
+        assert_eq!(report.edited_ids, vec![unlocked_op_shape]);
+        assert_eq!(engine.doc.get_shape(locked_op_shape).unwrap().path, broken);
+        let err = engine
+            .run(Command::PathRepair {
+                ids: vec![locked_op_shape],
+                options: PathRepairOptions::default(),
+            })
+            .unwrap_err();
+        assert!(err.to_string().contains("locked"), "{err}");
+        let err = engine
+            .preview_repair_paths(&[locked_op_shape], PathRepairOptions::default())
+            .unwrap_err();
+        assert!(err.to_string().contains("locked"), "{err}");
     }
 }
