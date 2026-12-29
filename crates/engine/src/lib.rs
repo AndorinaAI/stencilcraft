@@ -24,7 +24,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 pub use path_edit::{
-    NodeAxis, NodeCount, NodeRef, NodeType, PathEnd, SegmentType, StrokeCap, StrokeJoin,
+    NodeAxis, NodeCount, NodeRef, NodeType, PathEnd, PathRepairOptions, PathRepairPreview,
+    PathRepairReport, SegmentType, StrokeCap, StrokeJoin,
 };
 use vectorcraft_geom::PathData as AnchorPath;
 
@@ -451,6 +452,16 @@ pub enum Command {
         #[serde(default)]
         ids: Vec<u64>,
     },
+    /// Repair contours while preserving Bezier curves (remove duplicate nodes, close small
+    /// gaps, merge collinear straight runs, and drop tiny closed loops) on `ids`, or all
+    /// unlocked visible non-text shapes when `ids` is empty (`Object › Path › Repair Paths`).
+    #[serde(rename = "path.repair")]
+    PathRepair {
+        #[serde(default)]
+        ids: Vec<u64>,
+        #[serde(default)]
+        options: PathRepairOptions,
+    },
     /// Split each target shape's bounding box into a `rows × columns` grid of cut rectangles
     /// (`Object › Path › Split Into Grid…`).
     #[serde(rename = "path.split-into-grid")]
@@ -869,6 +880,8 @@ pub enum Effect {
     ShapesEdited {
         ids: Vec<u64>,
     },
+    /// `path.repair`: summary of repaired contours and shapes removed as empty.
+    PathsRepaired(PathRepairReport),
     /// Shapes were nested; `algorithm` is the packer that actually placed them (voxel can
     /// fall back to bounding boxes).
     ShapesNested {
@@ -1134,6 +1147,7 @@ impl Engine {
                 | Command::PathJoin { .. }
                 | Command::PathAverageAndJoin { .. }
                 | Command::PathCleanUp { .. }
+                | Command::PathRepair { .. }
                 | Command::PathSplitIntoGrid { .. }
                 | Command::ShapesCreateTrimMarks { .. }
                 | Command::PathClose { .. }
@@ -2144,6 +2158,7 @@ impl Engine {
                 b_end,
             } => self.average_and_join_paths((a, a_contour, a_end), (b, b_contour, b_end)),
             Command::PathCleanUp { ids } => self.clean_up_paths(&ids),
+            Command::PathRepair { ids, options } => self.repair_paths(&ids, options),
             Command::PathSplitIntoGrid {
                 ids,
                 rows,
@@ -2691,6 +2706,163 @@ impl Engine {
         } else {
             Ok(Effect::ShapesEdited { ids: edited })
         }
+    }
+
+    /// Dry-run `path.repair`: report what would change (and the smallest remaining open gap)
+    /// without mutating the document or pushing an undo step.
+    pub fn preview_repair_paths(
+        &self,
+        ids: &[u64],
+        options: PathRepairOptions,
+    ) -> Result<PathRepairPreview, EngineError> {
+        if !ids.is_empty()
+            && let Some(id) = ids.iter().copied().find(|id| self.doc.shape_locked(*id))
+        {
+            return Err(EngineError::Invalid(format!(
+                "shape {id} is locked; unlock it first"
+            )));
+        }
+        self.plan_repair(ids, options).map(|(preview, _)| preview)
+    }
+
+    fn plan_repair(
+        &self,
+        ids: &[u64],
+        options: PathRepairOptions,
+    ) -> Result<(PathRepairPreview, Vec<PlannedShapeRepair>), EngineError> {
+        const NAME: &str = "path.repair";
+        options
+            .validate()
+            .map_err(|e| EngineError::Invalid(format!("{NAME}: {e}")))?;
+        let targets: Vec<u64> = if ids.is_empty() {
+            self.selectable_shapes()
+                .filter(|s| s.text.is_none())
+                .map(|s| s.id)
+                .collect()
+        } else {
+            let unique = unique_ids(ids, NAME)?;
+            let mut any_non_text = false;
+            for id in &unique {
+                let shape = self
+                    .doc
+                    .get_shape(*id)
+                    .ok_or_else(|| EngineError::Invalid(format!("{NAME}: no shape has id {id}")))?;
+                if shape.text.is_none() {
+                    any_non_text = true;
+                }
+            }
+            if !any_non_text {
+                return Err(EngineError::Invalid(format!(
+                    "{NAME}: live text cannot be repaired; convert it to outlines first"
+                )));
+            }
+            unique
+        };
+        let mut preview = PathRepairPreview::default();
+        let mut edits = Vec::new();
+        for id in targets {
+            let Some(shape) = self.doc.get_shape(id) else {
+                continue;
+            };
+            if shape.text.is_some() {
+                continue;
+            }
+            preview.inspected_shapes = preview.inspected_shapes.saturating_add(1);
+            let mut anchor_path = AnchorPath::from_bezpath(&shape.path);
+            let old_contour_count = anchor_path.subpaths.len();
+            let outcome = path_edit::repair_path(&mut anchor_path, options)
+                .map_err(|e| EngineError::Invalid(format!("{NAME}: shape {id}: {e}")))?;
+            let counts = outcome.counts;
+            if let Some(gap) = path_edit::smallest_open_gap_mm(&anchor_path) {
+                preview.smallest_open_gap_mm =
+                    Some(preview.smallest_open_gap_mm.map_or(gap, |cur| cur.min(gap)));
+            }
+            if counts.total() == 0 {
+                continue;
+            }
+            preview.report.closed_contours = preview
+                .report
+                .closed_contours
+                .saturating_add(counts.closed_contours);
+            preview.report.removed_duplicates = preview
+                .report
+                .removed_duplicates
+                .saturating_add(counts.removed_duplicates);
+            preview.report.merged_collinear = preview
+                .report
+                .merged_collinear
+                .saturating_add(counts.merged_collinear);
+            preview.report.dropped_loops = preview
+                .report
+                .dropped_loops
+                .saturating_add(counts.dropped_loops);
+            if anchor_path.subpaths.is_empty() {
+                preview.report.removed_ids.push(id);
+            } else {
+                let bez = anchor_path.to_bezpath();
+                if bez.elements().is_empty() || !bez.elements().iter().all(path_element_is_finite) {
+                    return Err(EngineError::Invalid(format!(
+                        "{NAME}: shape {id}: the result has no finite geometry"
+                    )));
+                }
+                let remapped_hidden = if !shape.production.hidden_contours.is_empty()
+                    && outcome.kept_indices.len() != old_contour_count
+                {
+                    let mut next: Vec<usize> = outcome
+                        .kept_indices
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(new_idx, old_idx)| {
+                            shape
+                                .production
+                                .hidden_contours
+                                .contains(old_idx)
+                                .then_some(new_idx)
+                        })
+                        .collect();
+                    next.sort_unstable();
+                    next.dedup();
+                    Some(next)
+                } else {
+                    None
+                };
+                preview.report.edited_ids.push(id);
+                edits.push(PlannedShapeRepair {
+                    id,
+                    path: bez,
+                    hidden_contours: remapped_hidden,
+                });
+            }
+        }
+        Ok((preview, edits))
+    }
+
+    /// `path.repair`: run curve-preserving contour repairs on `ids`, or all unlocked visible
+    /// non-text shapes when `ids` is empty.
+    fn repair_paths(
+        &mut self,
+        ids: &[u64],
+        options: PathRepairOptions,
+    ) -> Result<Effect, EngineError> {
+        const NAME: &str = "path.repair";
+        let (preview, edits) = self.plan_repair(ids, options)?;
+        if preview.report.edited_ids.is_empty() && preview.report.removed_ids.is_empty() {
+            return Err(EngineError::Invalid(format!(
+                "{NAME}: nothing to repair with the current tolerances"
+            )));
+        }
+        for edit in edits {
+            if let Some(shape) = self.doc.get_shape_mut(edit.id) {
+                shape.path = edit.path;
+                if let Some(hidden) = edit.hidden_contours {
+                    shape.production.hidden_contours = hidden;
+                }
+            }
+        }
+        for id in &preview.report.removed_ids {
+            self.remove_shape_references(*id);
+        }
+        Ok(Effect::PathsRepaired(preview.report))
     }
 
     /// `path.split-into-grid`: replace each selected shape's bounding box with a `rows × columns`
@@ -4739,6 +4911,7 @@ fn edit_targets(command: &Command) -> Vec<u64> {
         | Command::PathReverse { ids }
         | Command::PathAddAnchorPoints { ids }
         | Command::PathCleanUp { ids }
+        | Command::PathRepair { ids, .. }
         | Command::PathSplitIntoGrid { ids, .. }
         | Command::PathOutlineStroke { ids, .. }
         | Command::ShapesToPath { ids }
@@ -4756,6 +4929,12 @@ fn edit_targets(command: &Command) -> Vec<u64> {
         Command::Production(c) => c.targets(),
         _ => Vec::new(),
     }
+}
+
+struct PlannedShapeRepair {
+    id: u64,
+    path: BezPath,
+    hidden_contours: Option<Vec<usize>>,
 }
 
 fn transform_path(path: &BezPath, transform: kurbo::Affine) -> BezPath {
@@ -8504,5 +8683,351 @@ mod tests {
             .run(Command::Production(ProductionCommand::Uncombine { id }))
             .unwrap();
         assert_eq!(engine.doc.groups, groups);
+    }
+
+    #[test]
+    fn path_repair_command_reports_changes_respects_locks_and_undoes_in_one_step() {
+        let mut engine = Engine::default();
+        let mut broken = BezPath::new();
+        broken.move_to(kurbo::Point::new(0.0, 0.0));
+        broken.line_to(kurbo::Point::new(5.0, 0.0));
+        broken.line_to(kurbo::Point::new(5.02, 0.0));
+        broken.line_to(kurbo::Point::new(10.0, 0.0));
+        broken.line_to(kurbo::Point::new(10.0, 10.0));
+        broken.line_to(kurbo::Point::new(0.0, 10.0));
+        broken.line_to(kurbo::Point::new(0.0, 0.1));
+        let Effect::ShapeAdded { id: good_id } = engine
+            .run(Command::ShapeAddPath {
+                path: broken.clone(),
+                style: CutStyle::Cut,
+            })
+            .unwrap()
+        else {
+            panic!("expected shape");
+        };
+        let Effect::ShapeAdded { id: locked_id } = engine
+            .run(Command::ShapeAddPath {
+                path: broken,
+                style: CutStyle::Cut,
+            })
+            .unwrap()
+        else {
+            panic!("expected shape");
+        };
+        engine
+            .run(Command::ShapesSetLocked {
+                ids: vec![locked_id],
+                locked: true,
+            })
+            .unwrap();
+        let before = engine.doc.clone();
+        let Effect::PathsRepaired(report) = engine
+            .run(Command::PathRepair {
+                ids: Vec::new(),
+                options: PathRepairOptions::default(),
+            })
+            .unwrap()
+        else {
+            panic!("expected repair report");
+        };
+        assert_eq!(report.edited_ids, vec![good_id]);
+        assert!(report.removed_ids.is_empty());
+        assert_eq!(report.closed_contours, 1);
+        assert_eq!(report.removed_duplicates, 1);
+        // Both (5, 0) on the bottom edge and (0, 0.1) on the closed left seam merge out.
+        assert_eq!(report.merged_collinear, 2);
+        assert!(
+            engine
+                .doc
+                .get_shape(good_id)
+                .unwrap()
+                .path
+                .elements()
+                .iter()
+                .any(|el| matches!(el, kurbo::PathEl::ClosePath))
+        );
+        assert_eq!(
+            engine.doc.get_shape(locked_id).unwrap().path,
+            before.get_shape(locked_id).unwrap().path,
+            "locked shape must be skipped when ids is empty"
+        );
+        assert!(engine.undo());
+        assert_eq!(
+            engine.doc.get_shape(good_id).unwrap().path,
+            before.get_shape(good_id).unwrap().path
+        );
+        assert!(engine.redo());
+        assert!(
+            engine
+                .run(Command::PathRepair {
+                    ids: vec![locked_id],
+                    options: PathRepairOptions::default(),
+                })
+                .is_err(),
+            "explicit locked target must fail"
+        );
+    }
+
+    #[test]
+    fn path_repair_removes_empty_speck_shape_and_prunes_references() {
+        let mut engine = Engine::default();
+        let mut speck = BezPath::new();
+        speck.move_to(kurbo::Point::new(0.0, 0.0));
+        speck.line_to(kurbo::Point::new(0.2, 0.0));
+        speck.line_to(kurbo::Point::new(0.2, 0.2));
+        speck.line_to(kurbo::Point::new(0.0, 0.2));
+        speck.close_path();
+        let Effect::ShapeAdded { id } = engine
+            .run(Command::ShapeAddPath {
+                path: speck,
+                style: CutStyle::Cut,
+            })
+            .unwrap()
+        else {
+            panic!("expected shape");
+        };
+        let Effect::PathsRepaired(report) = engine
+            .run(Command::PathRepair {
+                ids: vec![id],
+                options: PathRepairOptions::default(),
+            })
+            .unwrap()
+        else {
+            panic!("expected repair report");
+        };
+        assert_eq!(report.removed_ids, vec![id]);
+        assert_eq!(report.dropped_loops, 1);
+        assert!(engine.doc.get_shape(id).is_none());
+        assert!(engine.doc.validate().is_ok());
+        assert!(engine.undo());
+        assert!(engine.doc.get_shape(id).is_some());
+    }
+
+    #[test]
+    fn path_repair_rejects_invalid_options_and_noop_without_undo_step() {
+        let mut engine = Engine::default();
+        engine
+            .run(Command::ShapeAddRect {
+                x: 0.0,
+                y: 0.0,
+                width: 20.0,
+                height: 20.0,
+            })
+            .unwrap();
+        let rev = engine.revision();
+        assert!(
+            engine
+                .run(Command::PathRepair {
+                    ids: Vec::new(),
+                    options: PathRepairOptions {
+                        close_gap_mm: 0.0,
+                        duplicate_mm: 0.0,
+                        collinear_angle_deg: 0.0,
+                        min_area_mm2: 0.0,
+                    },
+                })
+                .is_err()
+        );
+        assert!(
+            engine
+                .run(Command::PathRepair {
+                    ids: Vec::new(),
+                    options: PathRepairOptions {
+                        close_gap_mm: f64::NAN,
+                        ..PathRepairOptions::default()
+                    },
+                })
+                .is_err()
+        );
+        assert!(
+            engine
+                .run(Command::PathRepair {
+                    ids: Vec::new(),
+                    options: PathRepairOptions::default(),
+                })
+                .is_err()
+        );
+        assert_eq!(engine.revision(), rev, "no empty undo step pushed");
+    }
+
+    #[test]
+    fn path_repair_skips_live_text_and_rejects_text_only_target() {
+        let mut engine = Engine::default();
+        let mut speck = BezPath::new();
+        speck.move_to(kurbo::Point::new(0.0, 0.0));
+        speck.line_to(kurbo::Point::new(0.2, 0.0));
+        speck.line_to(kurbo::Point::new(0.2, 0.2));
+        speck.line_to(kurbo::Point::new(0.0, 0.2));
+        speck.close_path();
+        let Effect::ShapeAdded { id: text_id } = engine
+            .run(Command::ShapeAddPath {
+                path: speck,
+                style: CutStyle::Cut,
+            })
+            .unwrap()
+        else {
+            panic!("expected shape");
+        };
+        engine.doc.get_shape_mut(text_id).unwrap().text =
+            Some(Box::new(stencilcraft_doc::TextSpec {
+                text: "A".to_string(),
+                font: stencilcraft_doc::FontSpec {
+                    family: "Arial".to_string(),
+                    style: "Regular".to_string(),
+                    file: None,
+                },
+                size: 12.0,
+                x: 0.0,
+                y: 0.0,
+                alignment: stencilcraft_doc::TextAlign::Left,
+                letter_spacing: 0.0,
+                line_spacing: 100.0,
+                kerning: false,
+                vertical: false,
+                weld: false,
+                flow: stencilcraft_doc::TextFlow::Straight,
+                letters: Vec::new(),
+                transform: stencilcraft_doc::IDENTITY_TRANSFORM,
+                wrap_width_mm: None,
+                underline: false,
+            }));
+        let err = engine
+            .run(Command::PathRepair {
+                ids: Vec::new(),
+                options: PathRepairOptions::default(),
+            })
+            .unwrap_err();
+        assert!(err.to_string().contains("nothing to repair"), "{err}");
+        assert!(engine.doc.get_shape(text_id).is_some());
+        let err = engine
+            .run(Command::PathRepair {
+                ids: vec![text_id],
+                options: PathRepairOptions::default(),
+            })
+            .unwrap_err();
+        assert!(err.to_string().contains("live text"), "{err}");
+    }
+
+    #[test]
+    fn path_repair_options_legacy_json_deserializes_with_defaults() {
+        let cmd: Command =
+            serde_json::from_str(r#"{"command":"path.repair","params":{}}"#).unwrap();
+        assert!(matches!(
+            cmd,
+            Command::PathRepair { ids, options }
+            if ids.is_empty() && options == PathRepairOptions::default()
+        ));
+    }
+
+    #[test]
+    fn path_repair_preview_reports_counts_and_smallest_open_gap_without_mutating_doc() {
+        let mut engine = Engine::default();
+        let mut open = BezPath::new();
+        open.move_to(kurbo::Point::new(0.0, 0.0));
+        open.line_to(kurbo::Point::new(20.0, 0.0));
+        open.line_to(kurbo::Point::new(20.0, 20.0));
+        open.line_to(kurbo::Point::new(0.0, 20.0));
+        open.line_to(kurbo::Point::new(0.0, 3.5));
+        let Effect::ShapeAdded { id } = engine
+            .run(Command::ShapeAddPath {
+                path: open.clone(),
+                style: CutStyle::Cut,
+            })
+            .unwrap()
+        else {
+            panic!("expected shape");
+        };
+        let rev = engine.revision();
+        let preview = engine
+            .preview_repair_paths(&[], PathRepairOptions::default())
+            .unwrap();
+        assert_eq!(preview.report.total_changes(), 0);
+        assert_eq!(preview.inspected_shapes, 1);
+        assert!(
+            preview
+                .smallest_open_gap_mm
+                .is_some_and(|gap| (gap - 3.5).abs() < 1e-6),
+            "{:?}",
+            preview.smallest_open_gap_mm
+        );
+        assert_eq!(engine.revision(), rev);
+        assert_eq!(engine.doc.get_shape(id).unwrap().path, open);
+
+        let wider = PathRepairOptions {
+            close_gap_mm: 4.0,
+            ..PathRepairOptions::default()
+        };
+        let preview = engine.preview_repair_paths(&[], wider).unwrap();
+        assert_eq!(preview.report.closed_contours, 1);
+        assert_eq!(preview.smallest_open_gap_mm, None);
+        assert_eq!(engine.revision(), rev);
+        assert_eq!(engine.doc.get_shape(id).unwrap().path, open);
+
+        engine
+            .run(Command::ShapesSetLocked {
+                ids: vec![id],
+                locked: true,
+            })
+            .unwrap();
+        let err = engine.preview_repair_paths(&[id], wider).unwrap_err();
+        assert!(err.to_string().contains("locked"), "{err}");
+    }
+
+    #[test]
+    fn path_repair_remaps_hidden_contours_when_tiny_loop_dropped() {
+        let mut engine = Engine::default();
+        let mut compound = BezPath::new();
+        // Contour 0: tiny 0.1 x 0.1 mm speck (dropped).
+        compound.move_to(kurbo::Point::new(0.0, 0.0));
+        compound.line_to(kurbo::Point::new(0.1, 0.0));
+        compound.line_to(kurbo::Point::new(0.1, 0.1));
+        compound.line_to(kurbo::Point::new(0.0, 0.1));
+        compound.close_path();
+        // Contour 1: 20 x 20 mm outer rect (becomes contour 0).
+        compound.move_to(kurbo::Point::new(10.0, 10.0));
+        compound.line_to(kurbo::Point::new(30.0, 10.0));
+        compound.line_to(kurbo::Point::new(30.0, 30.0));
+        compound.line_to(kurbo::Point::new(10.0, 30.0));
+        compound.close_path();
+        // Contour 2: 5 x 5 mm inner rect (hidden; becomes contour 1).
+        compound.move_to(kurbo::Point::new(15.0, 15.0));
+        compound.line_to(kurbo::Point::new(20.0, 15.0));
+        compound.line_to(kurbo::Point::new(20.0, 20.0));
+        compound.line_to(kurbo::Point::new(15.0, 20.0));
+        compound.close_path();
+        let Effect::ShapeAdded { id } = engine
+            .run(Command::ShapeAddPath {
+                path: compound,
+                style: CutStyle::Cut,
+            })
+            .unwrap()
+        else {
+            panic!("expected shape");
+        };
+        engine
+            .doc
+            .get_shape_mut(id)
+            .unwrap()
+            .production
+            .hidden_contours = vec![2];
+        let Effect::PathsRepaired(report) = engine
+            .run(Command::PathRepair {
+                ids: vec![id],
+                options: PathRepairOptions::default(),
+            })
+            .unwrap()
+        else {
+            panic!("expected repair report");
+        };
+        assert_eq!(report.dropped_loops, 1);
+        assert_eq!(
+            engine.doc.get_shape(id).unwrap().production.hidden_contours,
+            vec![1]
+        );
+        assert!(engine.undo());
+        assert_eq!(
+            engine.doc.get_shape(id).unwrap().production.hidden_contours,
+            vec![2]
+        );
     }
 }

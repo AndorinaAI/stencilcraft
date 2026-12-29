@@ -77,6 +77,111 @@ pub enum StrokeCap {
     Square,
 }
 
+/// Tolerances for `path.repair`. Setting any threshold to `0.0` disables that pass.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PathRepairOptions {
+    /// Close open contours whose ends are at most this far apart (mm, `0..=100`).
+    pub close_gap_mm: f64,
+    /// Fuse consecutive anchors within this distance when handles stay inside it (mm, `0..=100`).
+    pub duplicate_mm: f64,
+    /// Merge consecutive straight segments turning by at most this angle (degrees, `0..=45`).
+    pub collinear_angle_deg: f64,
+    /// Drop closed contours with exact Bezier area below this threshold (mm^2, `0..=10_000`).
+    pub min_area_mm2: f64,
+}
+
+impl Default for PathRepairOptions {
+    fn default() -> Self {
+        Self {
+            close_gap_mm: 0.25,
+            duplicate_mm: 0.05,
+            collinear_angle_deg: 1.0,
+            min_area_mm2: 0.25,
+        }
+    }
+}
+
+impl PathRepairOptions {
+    /// Returns true when at least one repair pass has a positive threshold.
+    pub fn any_enabled(&self) -> bool {
+        self.close_gap_mm > 0.0
+            || self.duplicate_mm > 0.0
+            || self.collinear_angle_deg > 0.0
+            || self.min_area_mm2 > 0.0
+    }
+
+    /// Check that every threshold is finite, in range, and that at least one pass is active.
+    pub fn validate(&self) -> Result<(), String> {
+        let check = |name: &str, value: f64, max: f64| -> Result<(), String> {
+            if !(value.is_finite() && (0.0..=max).contains(&value)) {
+                return Err(format!("{name} must be finite and between 0 and {max}"));
+            }
+            Ok(())
+        };
+        check("close_gap_mm", self.close_gap_mm, 100.0)?;
+        check("duplicate_mm", self.duplicate_mm, 100.0)?;
+        check("collinear_angle_deg", self.collinear_angle_deg, 45.0)?;
+        check("min_area_mm2", self.min_area_mm2, 10_000.0)?;
+        if !self.any_enabled() {
+            return Err("enable at least one repair pass (all tolerances are 0)".to_string());
+        }
+        Ok(())
+    }
+}
+
+/// Summary returned by `path.repair`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
+pub struct PathRepairReport {
+    pub edited_ids: Vec<u64>,
+    pub removed_ids: Vec<u64>,
+    pub closed_contours: usize,
+    pub removed_duplicates: usize,
+    pub merged_collinear: usize,
+    pub dropped_loops: usize,
+}
+
+impl PathRepairReport {
+    /// Total number of edits performed across all passes.
+    pub fn total_changes(&self) -> usize {
+        self.closed_contours
+            .saturating_add(self.removed_duplicates)
+            .saturating_add(self.merged_collinear)
+            .saturating_add(self.dropped_loops)
+    }
+}
+
+/// Dry-run diagnostic returned by [`crate::Engine::preview_repair_paths`].
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct PathRepairPreview {
+    pub report: PathRepairReport,
+    pub inspected_shapes: usize,
+    pub smallest_open_gap_mm: Option<f64>,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct PathRepairCounts {
+    pub closed_contours: usize,
+    pub removed_duplicates: usize,
+    pub merged_collinear: usize,
+    pub dropped_loops: usize,
+}
+
+impl PathRepairCounts {
+    pub(crate) fn total(self) -> usize {
+        self.closed_contours
+            .saturating_add(self.removed_duplicates)
+            .saturating_add(self.merged_collinear)
+            .saturating_add(self.dropped_loops)
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub(crate) struct PathRepairOutcome {
+    pub counts: PathRepairCounts,
+    pub kept_indices: Vec<usize>,
+}
+
 /// Node statistics for `query.node-count`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
 pub struct NodeCount {
@@ -549,4 +654,813 @@ pub(crate) fn outline_stroke(
         StrokeCap::Square => vectorcraft_pathops::Cap::Square,
     };
     vectorcraft_pathops::outline_stroke(path, width_mm, cap, join, miter_limit)
+}
+
+fn point_is_finite(p: Point) -> bool {
+    p.x.is_finite() && p.y.is_finite()
+}
+
+fn anchor_is_finite(a: &vectorcraft_geom::Anchor) -> bool {
+    point_is_finite(a.p) && point_is_finite(a.h_in) && point_is_finite(a.h_out)
+}
+
+fn recompute_kind(a: &mut vectorcraft_geom::Anchor) {
+    if a.has_in() && a.has_out() {
+        let va = a.h_in - a.p;
+        let vb = a.h_out - a.p;
+        let cross = va.cross(vb);
+        if cross.abs() <= 1e-6 * va.hypot().max(1.0) * vb.hypot().max(1.0) && va.dot(vb) < 0.0 {
+            a.kind = AnchorKind::Smooth;
+            return;
+        }
+    }
+    a.kind = AnchorKind::Corner;
+}
+
+fn unit_dir(from: Point, to: Point) -> Option<(f64, f64)> {
+    let dx = to.x - from.x;
+    let dy = to.y - from.y;
+    let len = dx.hypot(dy);
+    if !len.is_finite() || len <= COINCIDENT_MM {
+        return None;
+    }
+    Some((dx / len, dy / len))
+}
+
+fn dot(a: (f64, f64), b: (f64, f64)) -> f64 {
+    a.0 * b.0 + a.1 * b.1
+}
+
+/// Remove consecutive duplicate anchors (and seam duplicates on closed contours) while
+/// preserving curved segments and avoiding phantom handles or chained drift.
+fn remove_duplicates_subpath(sp: &mut SubPath, eps: f64) -> usize {
+    if eps <= 0.0 || sp.anchors.len() < 2 {
+        return 0;
+    }
+    let mut removed = 0usize;
+    let mut kept: Vec<vectorcraft_geom::Anchor> = Vec::with_capacity(sp.anchors.len());
+    let total = sp.anchors.len();
+    for (i, curr) in sp.anchors.drain(..).enumerate() {
+        if let Some(prev) = kept.last_mut()
+            && prev.p.distance(curr.p) <= eps
+            && prev.h_out.distance(prev.p) <= eps
+            && curr.h_in.distance(curr.p) <= eps
+        {
+            if !sp.closed && i + 1 == total {
+                prev.h_out = prev.p;
+                prev.kind = AnchorKind::Corner;
+            } else {
+                prev.h_out = if curr.has_out() { curr.h_out } else { prev.p };
+                recompute_kind(prev);
+            }
+            removed = removed.saturating_add(1);
+            continue;
+        }
+        kept.push(curr);
+    }
+    if sp.closed {
+        while kept.len() >= 2 {
+            let Some(first) = kept.first().copied() else {
+                break;
+            };
+            let Some(last) = kept.last().copied() else {
+                break;
+            };
+            // Keep 2-anchor curved closed loops intact.
+            if kept.len() == 2
+                && (first.has_out() || last.has_in() || last.has_out() || first.has_in())
+            {
+                break;
+            }
+            if last.p.distance(first.p) <= eps
+                && last.h_out.distance(last.p) <= eps
+                && first.h_in.distance(first.p) <= eps
+            {
+                kept.pop();
+                if let Some(f) = kept.first_mut() {
+                    f.h_in = if last.has_in() { last.h_in } else { f.p };
+                    recompute_kind(f);
+                }
+                removed = removed.saturating_add(1);
+            } else {
+                break;
+            }
+        }
+    }
+    sp.anchors = kept;
+    removed
+}
+
+/// Close an open contour when its endpoints lie within `close_gap_mm`, leaving isolated
+/// two-node straight lines open.
+fn close_open_subpath(sp: &mut SubPath, close_gap_mm: f64, duplicate_mm: f64) -> bool {
+    if close_gap_mm <= 0.0 || sp.closed || sp.anchors.len() < 2 {
+        return false;
+    }
+    if sp.anchors.len() == 2 && sp.segment_is_line(0) {
+        return false;
+    }
+    let (Some(first), Some(last)) = (sp.anchors.first().copied(), sp.anchors.last().copied())
+    else {
+        return false;
+    };
+    let gap = last.p.distance(first.p);
+    if !gap.is_finite() || gap > close_gap_mm {
+        return false;
+    }
+    let fuse_eps = COINCIDENT_MM.max(duplicate_mm);
+    if sp.anchors.len() >= 3 && gap <= fuse_eps {
+        sp.anchors.pop();
+        if let Some(f) = sp.anchors.first_mut() {
+            f.h_in = if last.has_in() { last.h_in } else { f.p };
+            recompute_kind(f);
+        }
+    } else {
+        if let Some(l) = sp.anchors.last_mut() {
+            l.h_out = l.p;
+            recompute_kind(l);
+        }
+        if let Some(f) = sp.anchors.first_mut() {
+            f.h_in = f.p;
+            recompute_kind(f);
+        }
+    }
+    sp.closed = true;
+    true
+}
+
+fn is_straight_interior(
+    prev: vectorcraft_geom::Anchor,
+    mid: vectorcraft_geom::Anchor,
+    next: vectorcraft_geom::Anchor,
+) -> bool {
+    !prev.has_out() && !mid.has_in() && !mid.has_out() && !next.has_in()
+}
+
+/// Merge consecutive collinear straight segments (including across a closed seam) while
+/// preserving curves and checking cumulative run direction so gentle polygons do not collapse.
+/// Runs maximal-run passes to a fixed point so the result is strictly idempotent.
+fn merge_collinear_subpath(sp: &mut SubPath, angle_deg: f64) -> usize {
+    if angle_deg <= 0.0 {
+        return 0;
+    }
+    let cos_tol = angle_deg.to_radians().cos();
+    let mut total = 0usize;
+    loop {
+        let step = merge_collinear_once(sp, cos_tol);
+        if step == 0 {
+            break;
+        }
+        total = total.saturating_add(step);
+    }
+    total
+}
+
+fn merge_collinear_once(sp: &mut SubPath, cos_tol: f64) -> usize {
+    let n = sp.anchors.len();
+    let has_curve = (0..sp.segment_count()).any(|i| !sp.segment_is_line(i));
+    let min_anchors = if sp.closed {
+        if has_curve { 2 } else { 3 }
+    } else {
+        2
+    };
+    if n <= min_anchors {
+        return 0;
+    }
+    let start = if sp.closed {
+        (0..n)
+            .find(|&i| {
+                let prev = sp.anchors[(i + n - 1) % n];
+                let curr = sp.anchors[i];
+                let next = sp.anchors[(i + 1) % n];
+                !is_straight_interior(prev, curr, next)
+                    || match (unit_dir(prev.p, curr.p), unit_dir(curr.p, next.p)) {
+                        (Some(d1), Some(d2)) => dot(d1, d2) < cos_tol,
+                        _ => true,
+                    }
+            })
+            .unwrap_or(0)
+    } else {
+        0
+    };
+    let anchor_at = |k: usize| sp.anchors[(start + k) % n];
+    let end = if sp.closed { n + 1 } else { n };
+    let first = anchor_at(0);
+    let mut kept = Vec::with_capacity(n);
+    kept.push(first);
+    let mut run_start = first;
+    let mut pending: Option<vectorcraft_geom::Anchor> = None;
+    let mut run_first_dir: Option<(f64, f64)> = None;
+    let mut prev_edge_dir: Option<(f64, f64)> = None;
+    let mut merged = 0usize;
+    for i in 1..end {
+        let next = anchor_at(i);
+        let is_closing = sp.closed && i == n;
+        if let Some(mid) = pending {
+            let projected = kept.len().saturating_add(n.saturating_sub(i));
+            let can_merge = projected >= min_anchors
+                && is_straight_interior(run_start, mid, next)
+                && match (
+                    run_first_dir,
+                    prev_edge_dir,
+                    unit_dir(mid.p, next.p),
+                    unit_dir(run_start.p, next.p),
+                ) {
+                    (Some(d_first), Some(d_prev), Some(d_next), Some(d_chord)) => {
+                        dot(d_prev, d_next) >= cos_tol
+                            && dot(d_first, d_next) >= cos_tol
+                            && dot(d_first, d_chord) >= cos_tol
+                    }
+                    _ => false,
+                };
+            if can_merge {
+                merged = merged.saturating_add(1);
+                if is_closing {
+                    pending = None;
+                } else {
+                    pending = Some(next);
+                    prev_edge_dir = unit_dir(mid.p, next.p);
+                }
+            } else {
+                kept.push(mid);
+                run_start = mid;
+                if is_closing {
+                    pending = None;
+                } else {
+                    pending = Some(next);
+                    run_first_dir = unit_dir(mid.p, next.p);
+                    prev_edge_dir = run_first_dir;
+                }
+            }
+        } else if !is_closing {
+            pending = Some(next);
+            run_first_dir = unit_dir(run_start.p, next.p);
+            prev_edge_dir = run_first_dir;
+        }
+    }
+    if let Some(last_node) = pending {
+        kept.push(last_node);
+    }
+    if sp.closed && start == 0 && kept.len() > min_anchors {
+        let (before, mid, next) = (kept[kept.len() - 1], kept[0], kept[1]);
+        if is_straight_interior(before, mid, next)
+            && let (Some(d1), Some(d2), Some(d_chord)) = (
+                unit_dir(before.p, mid.p),
+                unit_dir(mid.p, next.p),
+                unit_dir(before.p, next.p),
+            )
+            && dot(d1, d2) >= cos_tol
+            && dot(d1, d_chord) >= cos_tol
+            && dot(d2, d_chord) >= cos_tol
+        {
+            kept.remove(0);
+            merged = merged.saturating_add(1);
+        }
+    }
+    if merged > 0 {
+        sp.anchors = kept;
+    }
+    merged
+}
+
+/// Smallest endpoint gap among open contours eligible for closing (excluding isolated
+/// two-node straight lines and closed contours).
+pub(crate) fn smallest_open_gap_mm(path: &PathData) -> Option<f64> {
+    let mut smallest: Option<f64> = None;
+    for sp in &path.subpaths {
+        if sp.closed {
+            continue;
+        }
+        let eligible = sp.anchors.len() >= 3 || (sp.anchors.len() == 2 && !sp.segment_is_line(0));
+        if !eligible {
+            continue;
+        }
+        let (Some(first), Some(last)) = (sp.anchors.first(), sp.anchors.last()) else {
+            continue;
+        };
+        let gap = last.p.distance(first.p);
+        if gap.is_finite() {
+            smallest = Some(smallest.map_or(gap, |cur| cur.min(gap)));
+        }
+    }
+    smallest
+}
+
+/// Apply the enabled `path.repair` passes in idempotent order without flattening curves:
+/// remove duplicates, close small gaps, merge collinear straight runs, and drop tiny closed
+/// loops (plus degenerate contours with fewer than two anchors when `min_area_mm2 > 0`).
+pub(crate) fn repair_path(
+    path: &mut PathData,
+    options: PathRepairOptions,
+) -> Result<PathRepairOutcome, String> {
+    options.validate()?;
+    if path
+        .subpaths
+        .iter()
+        .flat_map(|sp| sp.anchors.iter())
+        .any(|a| !anchor_is_finite(a))
+    {
+        return Err("path contains non-finite coordinates".to_string());
+    }
+    let mut counts = PathRepairCounts::default();
+    let mut retained = Vec::with_capacity(path.subpaths.len());
+    let mut kept_indices = Vec::with_capacity(path.subpaths.len());
+    for (old_idx, mut sp) in path.subpaths.drain(..).enumerate() {
+        let was_valid = sp.anchors.len() >= 2;
+        counts.removed_duplicates = counts
+            .removed_duplicates
+            .saturating_add(remove_duplicates_subpath(&mut sp, options.duplicate_mm));
+        if close_open_subpath(&mut sp, options.close_gap_mm, options.duplicate_mm) {
+            counts.closed_contours = counts.closed_contours.saturating_add(1);
+        }
+        counts.merged_collinear = counts
+            .merged_collinear
+            .saturating_add(merge_collinear_subpath(
+                &mut sp,
+                options.collinear_angle_deg,
+            ));
+        if sp.anchors.len() < 2 {
+            if options.min_area_mm2 > 0.0 {
+                counts.dropped_loops = counts.dropped_loops.saturating_add(1);
+                continue;
+            }
+            if !was_valid {
+                retained.push(sp);
+                kept_indices.push(old_idx);
+            }
+            continue;
+        }
+        if options.min_area_mm2 > 0.0 && sp.closed {
+            let area = sp.signed_area().abs();
+            if !(area.is_finite() && area >= options.min_area_mm2) {
+                counts.dropped_loops = counts.dropped_loops.saturating_add(1);
+                continue;
+            }
+        }
+        retained.push(sp);
+        kept_indices.push(old_idx);
+    }
+    path.subpaths = retained;
+    Ok(PathRepairOutcome {
+        counts,
+        kept_indices,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use vectorcraft_geom::Anchor;
+
+    fn opts(close: f64, dup: f64, angle: f64, min_area: f64) -> PathRepairOptions {
+        PathRepairOptions {
+            close_gap_mm: close,
+            duplicate_mm: dup,
+            collinear_angle_deg: angle,
+            min_area_mm2: min_area,
+        }
+    }
+
+    #[test]
+    fn repair_closes_small_gap_and_keeps_isolated_line_open() {
+        let mut line = PathData::single(SubPath::new(
+            vec![
+                Anchor::corner(Point::new(0.0, 0.0)),
+                Anchor::corner(Point::new(0.1, 0.0)),
+            ],
+            false,
+        ));
+        let counts = repair_path(&mut line, opts(0.25, 0.0, 0.0, 0.0))
+            .unwrap()
+            .counts;
+        assert_eq!(counts.closed_contours, 0);
+        assert!(!line.subpaths[0].closed);
+
+        let mut open_sq = PathData::single(SubPath::new(
+            vec![
+                Anchor::corner(Point::new(0.0, 0.0)),
+                Anchor::corner(Point::new(10.0, 0.0)),
+                Anchor::corner(Point::new(10.0, 10.0)),
+                Anchor::corner(Point::new(0.0, 10.0)),
+                Anchor::corner(Point::new(0.0, 0.1)),
+            ],
+            false,
+        ));
+        let counts = repair_path(&mut open_sq, opts(0.25, 0.0, 0.0, 0.0))
+            .unwrap()
+            .counts;
+        assert_eq!(counts.closed_contours, 1);
+        assert!(open_sq.subpaths[0].closed);
+    }
+
+    #[test]
+    fn repair_closes_two_node_curve_without_losing_handles() {
+        let a = Anchor {
+            p: Point::new(0.0, 0.0),
+            h_in: Point::new(0.0, 0.0),
+            h_out: Point::new(0.0, 10.0),
+            kind: AnchorKind::Corner,
+        };
+        let b = Anchor {
+            p: Point::new(0.1, 0.0),
+            h_in: Point::new(10.0, 10.0),
+            h_out: Point::new(0.1, -2.0),
+            kind: AnchorKind::Corner,
+        };
+        let mut curve = PathData::single(SubPath::new(vec![a, b], false));
+        let counts = repair_path(&mut curve, opts(0.25, 0.0, 0.0, 0.0))
+            .unwrap()
+            .counts;
+        assert_eq!(counts.closed_contours, 1);
+        let sp = &curve.subpaths[0];
+        assert!(sp.closed);
+        assert_eq!(sp.anchors.len(), 2);
+        assert_eq!(sp.anchors[0].h_out, Point::new(0.0, 10.0));
+        assert_eq!(sp.anchors[1].h_in, Point::new(10.0, 10.0));
+        assert_eq!(sp.anchors[1].h_out, sp.anchors[1].p);
+    }
+
+    #[test]
+    fn repair_removes_duplicates_without_destroying_curved_loop_or_creating_ghost_handles() {
+        // Closed teardrop whose two ends are very close but separated by large curve handles.
+        let mut petal = PathData::single(SubPath::new(
+            vec![
+                Anchor {
+                    p: Point::new(0.0, 0.0),
+                    h_in: Point::new(-10.0, 10.0),
+                    h_out: Point::new(10.0, 10.0),
+                    kind: AnchorKind::Corner,
+                },
+                Anchor::corner(Point::new(0.01, 0.0)),
+            ],
+            true,
+        ));
+        let counts = repair_path(&mut petal, opts(0.0, 0.05, 0.0, 0.0))
+            .unwrap()
+            .counts;
+        assert_eq!(counts.removed_duplicates, 0);
+        assert_eq!(petal.subpaths[0].anchors.len(), 2);
+
+        // Consecutive duplicate where incoming node has no out handle must not invent one.
+        let mut path = PathData::single(SubPath::new(
+            vec![
+                Anchor::corner(Point::new(0.0, 0.0)),
+                Anchor::corner(Point::new(10.0, 0.0)),
+                Anchor::corner(Point::new(10.02, 0.0)),
+                Anchor::corner(Point::new(10.0, 10.0)),
+            ],
+            false,
+        ));
+        let counts = repair_path(&mut path, opts(0.0, 0.05, 0.0, 0.0))
+            .unwrap()
+            .counts;
+        assert_eq!(counts.removed_duplicates, 1);
+        assert_eq!(path.subpaths[0].anchors.len(), 3);
+        let mid = path.subpaths[0].anchors[1];
+        assert!(!mid.has_out(), "must not create a ghost outgoing handle");
+    }
+
+    #[test]
+    fn repair_bounds_drift_on_close_spaced_staircase() {
+        let anchors: Vec<Anchor> = (0..10)
+            .map(|i| Anchor::corner(Point::new(i as f64 * 0.04, 0.0)))
+            .collect();
+        let mut path = PathData::single(SubPath::new(anchors, false));
+        let counts = repair_path(&mut path, opts(0.0, 0.05, 0.0, 0.0))
+            .unwrap()
+            .counts;
+        assert!(counts.removed_duplicates > 0);
+        assert!(
+            path.subpaths[0].anchors.len() >= 5,
+            "comparing against kept.last() prevents collapsing the entire staircase"
+        );
+    }
+
+    #[test]
+    fn repair_handles_straddling_seam_duplicates_idempotently() {
+        let mut closed = PathData::single(SubPath::new(
+            vec![
+                Anchor::corner(Point::new(0.0, 0.0)),
+                Anchor::corner(Point::new(10.0, 0.0)),
+                Anchor::corner(Point::new(10.0, 10.0)),
+                Anchor::corner(Point::new(0.0, 10.0)),
+                Anchor::corner(Point::new(0.02, 0.0)),
+            ],
+            true,
+        ));
+        let first = repair_path(&mut closed, PathRepairOptions::default())
+            .unwrap()
+            .counts;
+        assert_eq!(first.removed_duplicates, 1);
+        assert_eq!(closed.subpaths[0].anchors.len(), 4);
+        let second = repair_path(&mut closed, PathRepairOptions::default())
+            .unwrap()
+            .counts;
+        assert_eq!(second.total(), 0);
+    }
+
+    #[test]
+    fn repair_merges_collinear_runs_including_closed_seam_and_preserves_curves() {
+        // Rectangle starting at the midpoint of its bottom edge.
+        let mut rect = PathData::single(SubPath::new(
+            vec![
+                Anchor::corner(Point::new(5.0, 0.0)),
+                Anchor::corner(Point::new(10.0, 0.0)),
+                Anchor::corner(Point::new(10.0, 10.0)),
+                Anchor::corner(Point::new(0.0, 10.0)),
+                Anchor::corner(Point::new(0.0, 0.0)),
+            ],
+            true,
+        ));
+        let counts = repair_path(&mut rect, opts(0.0, 0.0, 1.0, 0.0))
+            .unwrap()
+            .counts;
+        assert_eq!(counts.merged_collinear, 1);
+        assert_eq!(rect.subpaths[0].anchors.len(), 4);
+
+        // D-shape: split straight left edge plus a curved right arc stays curved with 2 anchors.
+        let mut d_shape = PathData::single(SubPath::new(
+            vec![
+                Anchor {
+                    p: Point::new(0.0, 0.0),
+                    h_in: Point::new(0.0, 0.0),
+                    h_out: Point::new(8.0, 0.0),
+                    kind: AnchorKind::Corner,
+                },
+                Anchor {
+                    p: Point::new(0.0, 10.0),
+                    h_in: Point::new(8.0, 10.0),
+                    h_out: Point::new(0.0, 10.0),
+                    kind: AnchorKind::Corner,
+                },
+                Anchor::corner(Point::new(0.0, 5.0)),
+            ],
+            true,
+        ));
+        let counts = repair_path(&mut d_shape, opts(0.0, 0.0, 1.0, 0.0))
+            .unwrap()
+            .counts;
+        assert_eq!(counts.merged_collinear, 1);
+        assert_eq!(d_shape.subpaths[0].anchors.len(), 2);
+        assert_eq!(d_shape.subpaths[0].anchors[0].h_out, Point::new(8.0, 0.0));
+        assert_eq!(d_shape.subpaths[0].anchors[1].h_in, Point::new(8.0, 10.0));
+    }
+
+    #[test]
+    fn repair_keeps_polygonal_circle_and_hairpin_intact() {
+        let sides = 360usize;
+        let circle: Vec<Anchor> = (0..sides)
+            .map(|i| {
+                let t = i as f64 / sides as f64 * std::f64::consts::TAU;
+                Anchor::corner(Point::new(t.cos() * 20.0, t.sin() * 20.0))
+            })
+            .collect();
+        let mut path = PathData::single(SubPath::new(circle, true));
+        let counts = repair_path(&mut path, opts(0.0, 0.0, 1.5, 0.0))
+            .unwrap()
+            .counts;
+        assert!(
+            path.subpaths[0].anchors.len() >= 180,
+            "cumulative run check prevents collapsing a polygonal circle: merged {}",
+            counts.merged_collinear
+        );
+
+        let mut hairpin = PathData::single(SubPath::new(
+            vec![
+                Anchor::corner(Point::new(0.0, 0.0)),
+                Anchor::corner(Point::new(10.0, 0.0)),
+                Anchor::corner(Point::new(0.0, 0.0)),
+            ],
+            false,
+        ));
+        let counts = repair_path(&mut hairpin, opts(0.0, 0.0, 45.0, 0.0))
+            .unwrap()
+            .counts;
+        assert_eq!(counts.merged_collinear, 0);
+        assert_eq!(hairpin.subpaths[0].anchors.len(), 3);
+    }
+
+    #[test]
+    fn repair_drops_tiny_closed_loops_using_bezier_area_and_keeps_open_lines() {
+        let speck = SubPath::polyline(
+            &[
+                Point::new(0.0, 0.0),
+                Point::new(0.2, 0.0),
+                Point::new(0.2, 0.2),
+                Point::new(0.0, 0.2),
+            ],
+            true,
+        );
+        // Two-anchor curved loop whose control-point polygon would be degenerate if flattened
+        // naively, but whose exact Bezier area is well above 0.25 mm^2.
+        let lens = SubPath::new(
+            vec![
+                Anchor {
+                    p: Point::new(5.0, 5.0),
+                    h_in: Point::new(5.0, 8.0),
+                    h_out: Point::new(5.0, 2.0),
+                    kind: AnchorKind::Smooth,
+                },
+                Anchor {
+                    p: Point::new(10.0, 5.0),
+                    h_in: Point::new(10.0, 2.0),
+                    h_out: Point::new(10.0, 8.0),
+                    kind: AnchorKind::Smooth,
+                },
+            ],
+            true,
+        );
+        let score_line = SubPath::polyline(&[Point::new(0.0, 20.0), Point::new(30.0, 20.0)], false);
+        let mut path = PathData::new(vec![speck, lens, score_line]);
+        let counts = repair_path(&mut path, opts(0.0, 0.0, 0.0, 0.25))
+            .unwrap()
+            .counts;
+        assert_eq!(counts.dropped_loops, 1);
+        assert_eq!(path.subpaths.len(), 2);
+        assert!(path.subpaths[0].closed);
+        assert!(!path.subpaths[1].closed);
+    }
+
+    #[test]
+    fn repair_is_strictly_idempotent() {
+        let mut path = PathData::new(vec![
+            SubPath::new(
+                vec![
+                    Anchor::corner(Point::new(0.0, 0.0)),
+                    Anchor::corner(Point::new(5.0, 0.0)),
+                    Anchor::corner(Point::new(5.02, 0.0)),
+                    Anchor::corner(Point::new(10.0, 0.0)),
+                    Anchor::corner(Point::new(10.0, 10.0)),
+                    Anchor::corner(Point::new(0.0, 10.0)),
+                    Anchor::corner(Point::new(0.0, 0.1)),
+                ],
+                false,
+            ),
+            SubPath::polyline(
+                &[
+                    Point::new(20.0, 0.0),
+                    Point::new(20.1, 0.0),
+                    Point::new(20.1, 0.1),
+                    Point::new(20.0, 0.1),
+                ],
+                true,
+            ),
+        ]);
+        let first = repair_path(&mut path, PathRepairOptions::default())
+            .unwrap()
+            .counts;
+        assert!(first.total() > 0);
+        let snapshot = path.clone();
+        let second = repair_path(&mut path, PathRepairOptions::default())
+            .unwrap()
+            .counts;
+        assert_eq!(second.total(), 0);
+        assert_eq!(path, snapshot);
+    }
+
+    #[test]
+    fn repair_closes_open_contour_with_dead_outer_handles_idempotently() {
+        let mut path = PathData::single(SubPath::new(
+            vec![
+                Anchor {
+                    p: Point::new(0.0, 0.0),
+                    h_in: Point::new(-5.0, -5.0),
+                    h_out: Point::new(3.0, 0.0),
+                    kind: AnchorKind::Corner,
+                },
+                Anchor::corner(Point::new(10.0, 0.0)),
+                Anchor::corner(Point::new(10.0, 10.0)),
+                Anchor {
+                    p: Point::new(0.02, 0.0),
+                    h_in: Point::new(0.0, 4.0),
+                    h_out: Point::new(5.0, 5.0),
+                    kind: AnchorKind::Corner,
+                },
+            ],
+            false,
+        ));
+        let first = repair_path(&mut path, PathRepairOptions::default())
+            .unwrap()
+            .counts;
+        assert_eq!(first.closed_contours, 1);
+        assert_eq!(first.removed_duplicates, 0);
+        let sp = &path.subpaths[0];
+        assert!(sp.closed);
+        assert_eq!(sp.anchors.len(), 3);
+        assert_eq!(sp.anchors[0].h_in, Point::new(0.0, 4.0));
+        assert_eq!(sp.anchors[0].h_out, Point::new(3.0, 0.0));
+        let snapshot = path.clone();
+        let second = repair_path(&mut path, PathRepairOptions::default())
+            .unwrap()
+            .counts;
+        assert_eq!(second.total(), 0);
+        assert_eq!(path, snapshot);
+    }
+
+    #[test]
+    fn repair_with_drop_tiny_loops_disabled_does_not_report_dropped_loops() {
+        let mut single_node = PathData::single(SubPath::new(
+            vec![Anchor::corner(Point::new(1.0, 2.0))],
+            false,
+        ));
+        let counts = repair_path(&mut single_node, opts(0.0, 0.05, 0.0, 0.0))
+            .unwrap()
+            .counts;
+        assert_eq!(counts.dropped_loops, 0);
+        assert_eq!(single_node.subpaths.len(), 1);
+        assert_eq!(single_node.subpaths[0].anchors.len(), 1);
+
+        let mut collapsed = PathData::single(SubPath::new(
+            vec![
+                Anchor::corner(Point::new(0.0, 0.0)),
+                Anchor::corner(Point::new(0.02, 0.0)),
+            ],
+            false,
+        ));
+        let counts = repair_path(&mut collapsed, opts(0.0, 0.05, 0.0, 0.0))
+            .unwrap()
+            .counts;
+        assert_eq!(counts.removed_duplicates, 1);
+        assert_eq!(counts.dropped_loops, 0);
+        assert!(collapsed.subpaths.is_empty());
+    }
+
+    #[test]
+    fn repair_keeps_polygonal_circle_intact_at_larger_angle_and_is_idempotent() {
+        for sides in [360usize, 362usize, 720usize] {
+            let circle: Vec<Anchor> = (0..sides)
+                .map(|i| {
+                    let t = i as f64 / sides as f64 * std::f64::consts::TAU;
+                    Anchor::corner(Point::new(t.cos() * 20.0, t.sin() * 20.0))
+                })
+                .collect();
+            let mut path = PathData::single(SubPath::new(circle, true));
+            let first = repair_path(&mut path, opts(0.0, 0.0, 5.0, 0.0))
+                .unwrap()
+                .counts;
+            assert!(
+                path.subpaths[0].anchors.len() >= 36,
+                "sides={sides} collapsed too far: len={}, merged={}",
+                path.subpaths[0].anchors.len(),
+                first.merged_collinear
+            );
+            let snapshot = path.clone();
+            let second = repair_path(&mut path, opts(0.0, 0.0, 5.0, 0.0))
+                .unwrap()
+                .counts;
+            assert_eq!(second.total(), 0, "sides={sides} must be idempotent");
+            assert_eq!(path, snapshot);
+        }
+    }
+
+    #[test]
+    fn repair_smallest_open_gap_ignores_isolated_lines_and_closed_contours() {
+        let straight_line = SubPath::polyline(&[Point::new(0.0, 0.0), Point::new(5.0, 0.0)], false);
+        let closed_sq = SubPath::polyline(
+            &[
+                Point::new(0.0, 0.0),
+                Point::new(10.0, 0.0),
+                Point::new(10.0, 10.0),
+                Point::new(0.0, 10.0),
+            ],
+            true,
+        );
+        let path = PathData::new(vec![straight_line, closed_sq]);
+        assert_eq!(smallest_open_gap_mm(&path), None);
+
+        let arc = SubPath::new(
+            vec![
+                Anchor {
+                    p: Point::new(0.0, 0.0),
+                    h_in: Point::new(0.0, 0.0),
+                    h_out: Point::new(0.0, 10.0),
+                    kind: AnchorKind::Corner,
+                },
+                Anchor {
+                    p: Point::new(4.2, 0.0),
+                    h_in: Point::new(4.2, 10.0),
+                    h_out: Point::new(4.2, 0.0),
+                    kind: AnchorKind::Corner,
+                },
+            ],
+            false,
+        );
+        assert!(
+            smallest_open_gap_mm(&PathData::single(arc.clone()))
+                .is_some_and(|g| (g - 4.2).abs() < 1e-6)
+        );
+
+        let open_poly = SubPath::polyline(
+            &[
+                Point::new(0.0, 0.0),
+                Point::new(20.0, 0.0),
+                Point::new(20.0, 20.0),
+                Point::new(0.0, 20.0),
+                Point::new(0.0, 2.5),
+            ],
+            false,
+        );
+        let multi = PathData::new(vec![arc, open_poly]);
+        assert!(smallest_open_gap_mm(&multi).is_some_and(|g| (g - 2.5).abs() < 1e-6));
+    }
 }

@@ -911,6 +911,18 @@ fn engine_tool_schema(command: &str) -> (serde_json::Value, serde_json::Value) {
             json!(["ids", "direction"]),
         ),
         "generate.release" => (json!({"ids": ids}), json!(["ids"])),
+        "path.repair" => (
+            json!({
+                "ids": ids,
+                "options": {"type": "object", "properties": {
+                    "close_gap_mm": number,
+                    "duplicate_mm": number,
+                    "collinear_angle_deg": number,
+                    "min_area_mm2": number,
+                }},
+            }),
+            json!([]),
+        ),
         "image.trace" => (
             json!({
                 "id": {"type": "integer"},
@@ -1262,6 +1274,11 @@ const ENGINE_TOOLS: &[(&str, &str, &str)] = &[
         "path_simplify",
         "path.simplify",
         "Simplify paths to fewer nodes within a tolerance. Args: ids, tolerance_mm.",
+    ),
+    (
+        "path_repair",
+        "path.repair",
+        "Repair paths while preserving Bezier curves (remove duplicate nodes, close small gaps, merge collinear lines, drop tiny closed loops). Args: ids? (all unlocked visible non-text shapes when omitted or empty), options? {close_gap_mm, duplicate_mm, collinear_angle_deg, min_area_mm2; 0 disables a pass}.",
     ),
     (
         "path_outline_stroke",
@@ -3310,5 +3327,49 @@ mod tests {
             "<svg/>"
         );
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn mcp_path_repair_repairs_shape_and_returns_report() {
+        let mut session = Session::default();
+        let mut broken = stencilcraft_geom::BezPath::new();
+        broken.move_to(stencilcraft_geom::Point::new(0.0, 0.0));
+        broken.line_to(stencilcraft_geom::Point::new(5.0, 0.0));
+        broken.line_to(stencilcraft_geom::Point::new(5.02, 0.0));
+        broken.line_to(stencilcraft_geom::Point::new(10.0, 0.0));
+        broken.line_to(stencilcraft_geom::Point::new(10.0, 10.0));
+        broken.line_to(stencilcraft_geom::Point::new(0.0, 10.0));
+        broken.line_to(stencilcraft_geom::Point::new(0.0, 0.1));
+        session
+            .engine
+            .run(stencilcraft_engine::Command::ShapeAddPath {
+                path: broken,
+                style: stencilcraft_doc::CutStyle::Cut,
+            })
+            .unwrap();
+        let req = serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {
+                "name": "path_repair",
+                "arguments": {
+                    "options": {
+                        "close_gap_mm": 0.25,
+                        "duplicate_mm": 0.05,
+                        "collinear_angle_deg": 1.0,
+                        "min_area_mm2": 0.25
+                    }
+                }
+            }
+        });
+        let reply = session
+            .handle_stdio_line(&req.to_string())
+            .unwrap()
+            .unwrap();
+        assert!(reply.contains("PathsRepaired"), "{reply}");
+        assert!(reply.contains("\\\"closed_contours\\\":1"), "{reply}");
+        assert!(reply.contains("\\\"removed_duplicates\\\":1"), "{reply}");
+        assert!(reply.contains("\\\"merged_collinear\\\":2"), "{reply}");
     }
 }

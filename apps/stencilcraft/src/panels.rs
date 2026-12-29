@@ -9,16 +9,18 @@ use craft_theme::{ControlSize, Variant};
 use craft_ui::bars::AlignAction;
 use craft_ui::buttons::{Button, IconButton};
 use craft_ui::choice::{Checkbox, Segmented};
-use craft_ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _};
+use craft_ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _, Sizing};
 use craft_ui::display::{Divider, Shade, Text};
+use craft_ui::form::{FieldDecimals, SliderField, SliderFieldLayout};
 use craft_ui::layout_components::Row;
 use craft_ui::sections::{Panel, Section};
 use craft_ui::text::NumberField;
+use craft_ui::value_drag::SliderScale;
 use eframe::egui;
 use stencilcraft_engine::document::{DocumentCommand, TransformRequest};
 use stencilcraft_engine::{
-    BooleanOperation, Command, DistributionAxis, Effect, NodeAxis, NodeRef, NodeType, SegmentType,
-    Side,
+    BooleanOperation, Command, DistributionAxis, Effect, NodeAxis, NodeRef, NodeType,
+    PathRepairOptions, PathRepairPreview, PathRepairReport, SegmentType, Side,
 };
 use stencilcraft_geom::BezPath;
 use stencilcraft_kerf::JoinStyle;
@@ -117,6 +119,8 @@ pub enum EditAction {
     AverageAndJoin,
     /// Remove stray points and empty contours.
     CleanUp,
+    /// Run curve-preserving contour repairs using the Point Editing panel's tolerances.
+    RepairPaths,
     /// Average the selected nodes.
     Average(NodeAxis),
     MergeNodes,
@@ -178,6 +182,192 @@ impl OffsetDraft {
     }
 }
 
+/// Settings for the Point Editing panel's Repair section.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PathRepairDraft {
+    pub close_gaps_on: bool,
+    pub close_gap_mm: f64,
+    pub remove_duplicates_on: bool,
+    pub duplicate_mm: f64,
+    pub merge_collinear_on: bool,
+    pub collinear_angle_deg: f64,
+    pub drop_tiny_loops_on: bool,
+    pub min_area_mm2: f64,
+}
+
+impl Default for PathRepairDraft {
+    fn default() -> Self {
+        let defaults = PathRepairOptions::default();
+        Self {
+            close_gaps_on: true,
+            close_gap_mm: defaults.close_gap_mm,
+            remove_duplicates_on: true,
+            duplicate_mm: defaults.duplicate_mm,
+            merge_collinear_on: true,
+            collinear_angle_deg: defaults.collinear_angle_deg,
+            drop_tiny_loops_on: true,
+            min_area_mm2: defaults.min_area_mm2,
+        }
+    }
+}
+
+impl PathRepairDraft {
+    /// Engine options with disabled passes zeroed and finite values clamped to valid ranges.
+    pub fn options(&self) -> PathRepairOptions {
+        let clamped = |on: bool, value: f64, max: f64, fallback: f64| -> f64 {
+            if !on {
+                return 0.0;
+            }
+            if value.is_finite() {
+                value.clamp(0.0, max)
+            } else {
+                fallback
+            }
+        };
+        let defaults = PathRepairOptions::default();
+        PathRepairOptions {
+            close_gap_mm: clamped(
+                self.close_gaps_on,
+                self.close_gap_mm,
+                100.0,
+                defaults.close_gap_mm,
+            ),
+            duplicate_mm: clamped(
+                self.remove_duplicates_on,
+                self.duplicate_mm,
+                100.0,
+                defaults.duplicate_mm,
+            ),
+            collinear_angle_deg: clamped(
+                self.merge_collinear_on,
+                self.collinear_angle_deg,
+                45.0,
+                defaults.collinear_angle_deg,
+            ),
+            min_area_mm2: clamped(
+                self.drop_tiny_loops_on,
+                self.min_area_mm2,
+                10_000.0,
+                defaults.min_area_mm2,
+            ),
+        }
+    }
+}
+
+/// Cached dry-run result for the Point Editing panel's Repair section.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PathRepairPreviewCache {
+    pub instance_id: u64,
+    pub revision: u64,
+    pub ids: Vec<u64>,
+    pub options: PathRepairOptions,
+    pub result: Result<PathRepairPreview, String>,
+}
+
+fn format_repair_summary(report: &PathRepairReport, prefix: &str) -> String {
+    let mut parts = Vec::new();
+    if report.removed_duplicates > 0 {
+        let word = if report.removed_duplicates == 1 {
+            "duplicate"
+        } else {
+            "duplicates"
+        };
+        parts.push(format!("{} {word}", report.removed_duplicates));
+    }
+    if report.closed_contours > 0 {
+        parts.push(format!("{} closed", report.closed_contours));
+    }
+    if report.merged_collinear > 0 {
+        parts.push(format!("{} collinear", report.merged_collinear));
+    }
+    if report.dropped_loops > 0 {
+        let word = if report.dropped_loops == 1 {
+            "tiny loop"
+        } else {
+            "tiny loops"
+        };
+        parts.push(format!("{} {word}", report.dropped_loops));
+    }
+    if parts.is_empty() {
+        String::new()
+    } else {
+        format!("{prefix}: {}", parts.join(", "))
+    }
+}
+
+fn format_repair_status(report: &PathRepairReport) -> String {
+    let summary = format_repair_summary(report, "repaired");
+    if summary.is_empty() {
+        "paths repaired".to_string()
+    } else {
+        summary
+    }
+}
+
+struct RepairSliderSpec<'a> {
+    check_id: &'a str,
+    slider_id: &'a str,
+    label: &'a str,
+    default_value: f64,
+    slider_range: std::ops::RangeInclusive<f64>,
+    typed_range: std::ops::RangeInclusive<f64>,
+    step: f64,
+    unit: &'a str,
+}
+
+fn repair_slider(
+    ui: &mut egui::Ui,
+    spec: RepairSliderSpec<'_>,
+    enabled: &mut bool,
+    value: &mut f64,
+) {
+    let _ = Checkbox::new(Bind::bound(enabled))
+        .label(spec.label.to_owned())
+        .id_salt(spec.check_id.to_owned())
+        .show(ui);
+    let current = if value.is_finite() {
+        *value
+    } else {
+        spec.default_value
+    };
+    let (_, typed_shown, unit_tpl, per) = in_display(current, spec.typed_range.clone(), spec.unit);
+    let mut shown = (current * per).clamp(*typed_shown.start(), *typed_shown.end());
+    let slider_shown = (*spec.slider_range.start() * per)..=(*spec.slider_range.end() * per);
+    let default_shown = (spec.default_value * per).clamp(*typed_shown.start(), *typed_shown.end());
+    let step_shown = (spec.step * per).max(1e-4);
+    let decimals = if spec.unit == "{n} mm" {
+        stencilcraft_ui_egui::length_unit()
+            .decimals()
+            .saturating_add(2)
+            .min(4)
+    } else {
+        3
+    };
+    let out = SliderField::new(
+        spec.label.to_owned(),
+        Bind::bound(&mut shown).reset(default_shown),
+        slider_shown,
+    )
+    .id_salt(spec.slider_id.to_owned())
+    .layout(SliderFieldLayout::Inline)
+    .scale(SliderScale::Log)
+    .short(true)
+    .sizing(Sizing::Fill)
+    .typed_range(typed_shown)
+    .step(step_shown)
+    .typed_decimals(decimals)
+    .field_decimals(FieldDecimals::AtMost(decimals))
+    .unit(unit_text(unit_tpl))
+    .enabled(*enabled)
+    .show(ui);
+    if let Some(v) = out.edit.events.landed().copied()
+        && v.is_finite()
+        && per > 0.0
+    {
+        *value = (v / per).clamp(*spec.typed_range.start(), *spec.typed_range.end());
+    }
+}
+
 /// Preview outlines and what they were made from, so they are not rebuilt every frame.
 #[derive(Clone, Debug, PartialEq)]
 pub struct OffsetPreview {
@@ -197,6 +387,8 @@ pub struct PanelState {
     /// The canvas paints the preview only in a frame the Offset panel was drawn in.
     pub offset_preview_shown: bool,
     pub simplify_mm: f64,
+    pub repair: PathRepairDraft,
+    pub repair_preview: Option<PathRepairPreviewCache>,
     pub stroke_mm: f64,
     pub move_mm: [f64; 2],
     pub rotate_deg: f64,
@@ -285,6 +477,8 @@ impl Default for PanelState {
             trace: crate::trace_panel::TraceDraft::default(),
             trace_shown: false,
             simplify_mm: 0.1,
+            repair: PathRepairDraft::default(),
+            repair_preview: None,
             stroke_mm: 1.0,
             move_mm: [10.0, 10.0],
             rotate_deg: 45.0,
@@ -983,6 +1177,36 @@ impl StencilApp {
                 self.run_command(Command::PathCleanUp { ids });
                 self.retain_valid_selection();
             }
+            EditAction::RepairPaths => {
+                let options = self.panels.repair.options();
+                match self.engine.run(Command::PathRepair { ids, options }) {
+                    Ok(Effect::PathsRepaired(report)) => {
+                        self.path_selection.anchors.clear();
+                        self.path_selection.segment = None;
+                        self.retain_valid_selection();
+                        if self
+                            .path_selection
+                            .path
+                            .is_some_and(|id| self.engine.doc.get_shape(id).is_none())
+                        {
+                            self.path_selection.path = None;
+                        }
+                        self.status = format_repair_status(&report);
+                    }
+                    Ok(_) => {
+                        self.retain_valid_selection();
+                        if self
+                            .path_selection
+                            .path
+                            .is_some_and(|id| self.engine.doc.get_shape(id).is_none())
+                        {
+                            self.path_selection.path = None;
+                        }
+                        self.status = "paths repaired".to_string();
+                    }
+                    Err(error) => self.status = error.to_string(),
+                }
+            }
             EditAction::Close => {
                 let Some(id) = self.node_shape() else { return };
                 let contour = self.path_selection.anchors.first().map_or(0, |k| k.subpath);
@@ -1464,7 +1688,10 @@ impl StencilApp {
             .flatten();
         let numbers = self.locale_numbers.clone();
         let mut action = None;
+        let engine = &self.engine;
         let tolerance = &mut self.panels.simplify_mm;
+        let repair = &mut self.panels.repair;
+        let repair_preview = &mut self.panels.repair_preview;
         let _ = Panel::new("Point Editing")
             .id_salt("stencilcraft-points-panel")
             .show(ui, |ui, _| {
@@ -1552,6 +1779,139 @@ impl StencilApp {
                                 action = Some(EditAction::ToPath);
                             }
                         });
+                    });
+                let _ = Section::new("Repair")
+                    .id_salt("points-repair")
+                    .show(ui, |ui, _| {
+                        let defaults = PathRepairOptions::default();
+                        repair_slider(
+                            ui,
+                            RepairSliderSpec {
+                                check_id: "repair-dup-on",
+                                slider_id: "repair-dup-mm",
+                                label: "Remove Duplicates",
+                                default_value: defaults.duplicate_mm,
+                                slider_range: 0.01..=5.0,
+                                typed_range: 0.001..=100.0,
+                                step: 0.01,
+                                unit: "{n} mm",
+                            },
+                            &mut repair.remove_duplicates_on,
+                            &mut repair.duplicate_mm,
+                        );
+                        repair_slider(
+                            ui,
+                            RepairSliderSpec {
+                                check_id: "repair-close-on",
+                                slider_id: "repair-close-mm",
+                                label: "Close Gaps",
+                                default_value: defaults.close_gap_mm,
+                                slider_range: 0.05..=20.0,
+                                typed_range: 0.001..=100.0,
+                                step: 0.05,
+                                unit: "{n} mm",
+                            },
+                            &mut repair.close_gaps_on,
+                            &mut repair.close_gap_mm,
+                        );
+                        repair_slider(
+                            ui,
+                            RepairSliderSpec {
+                                check_id: "repair-collinear-on",
+                                slider_id: "repair-collinear-deg",
+                                label: "Merge Collinear",
+                                default_value: defaults.collinear_angle_deg,
+                                slider_range: 0.1..=45.0,
+                                typed_range: 0.01..=45.0,
+                                step: 0.1,
+                                unit: "{n}°",
+                            },
+                            &mut repair.merge_collinear_on,
+                            &mut repair.collinear_angle_deg,
+                        );
+                        repair_slider(
+                            ui,
+                            RepairSliderSpec {
+                                check_id: "repair-tiny-on",
+                                slider_id: "repair-tiny-mm2",
+                                label: "Drop Tiny Loops",
+                                default_value: defaults.min_area_mm2,
+                                slider_range: 0.05..=50.0,
+                                typed_range: 0.001..=10_000.0,
+                                step: 0.05,
+                                unit: "{n} mm²",
+                            },
+                            &mut repair.drop_tiny_loops_on,
+                            &mut repair.min_area_mm2,
+                        );
+                        let options = repair.options();
+                        let can_repair = if !options.any_enabled() {
+                            hint(ui, "Enable at least one repair pass.");
+                            false
+                        } else {
+                            let instance_id = engine.instance_id();
+                            let revision = engine.revision();
+                            let cache_hit = repair_preview.as_ref().is_some_and(|c| {
+                                c.instance_id == instance_id
+                                    && c.revision == revision
+                                    && c.ids == ids
+                                    && c.options == options
+                            });
+                            if !cache_hit {
+                                let result = engine
+                                    .preview_repair_paths(&ids, options)
+                                    .map_err(|e| e.to_string());
+                                *repair_preview = Some(PathRepairPreviewCache {
+                                    instance_id,
+                                    revision,
+                                    ids: ids.clone(),
+                                    options,
+                                    result,
+                                });
+                            }
+                            match repair_preview.as_ref().map(|c| &c.result) {
+                                Some(Ok(p)) if p.report.total_changes() > 0 => {
+                                    hint(ui, &format_repair_summary(&p.report, "Will repair"));
+                                    if ids.is_empty() {
+                                        hint(
+                                            ui,
+                                            "With nothing selected, repairs all unlocked visible paths.",
+                                        );
+                                    }
+                                    true
+                                }
+                                Some(Ok(p)) => {
+                                    if p.inspected_shapes == 0 {
+                                        hint(ui, "No editable paths to repair.");
+                                    } else if repair.close_gaps_on
+                                        && let Some(gap) = p.smallest_open_gap_mm
+                                    {
+                                        hint(
+                                            ui,
+                                            &format!(
+                                                "Nothing to repair (smallest open gap: {}).",
+                                                stencilcraft_ui_egui::length_unit()
+                                                    .format(gap, 1)
+                                            ),
+                                        );
+                                    } else {
+                                        hint(ui, "Nothing to repair at current tolerances.");
+                                    }
+                                    false
+                                }
+                                Some(Err(err)) => {
+                                    let msg = err
+                                        .strip_prefix("path.repair: ")
+                                        .unwrap_or(err.as_str());
+                                    hint(ui, msg);
+                                    false
+                                }
+                                None => false,
+                            }
+                        };
+                        if button(ui, "Repair Paths", can_repair) {
+                            action = Some(EditAction::RepairPaths);
+                        }
                     });
             });
         if let Some(a) = action {
@@ -1870,6 +2230,185 @@ mod tests {
             draft.command(vec![1]),
             Command::ShapesOffset { distance_mm, .. } if distance_mm == 2.0
         ));
+    }
+
+    #[test]
+    fn repair_draft_options_zero_disabled_passes_and_clamp_ranges() {
+        let mut draft = PathRepairDraft {
+            close_gaps_on: false,
+            close_gap_mm: 5.0,
+            remove_duplicates_on: true,
+            duplicate_mm: f64::NAN,
+            merge_collinear_on: true,
+            collinear_angle_deg: 90.0,
+            drop_tiny_loops_on: true,
+            min_area_mm2: -1.0,
+        };
+        let opts = draft.options();
+        assert_eq!(opts.close_gap_mm, 0.0);
+        assert_eq!(opts.duplicate_mm, PathRepairOptions::default().duplicate_mm);
+        assert_eq!(opts.collinear_angle_deg, 45.0);
+        assert_eq!(opts.min_area_mm2, 0.0);
+        assert!(opts.any_enabled());
+
+        draft.remove_duplicates_on = false;
+        draft.merge_collinear_on = false;
+        draft.drop_tiny_loops_on = false;
+        assert!(!draft.options().any_enabled());
+    }
+
+    #[test]
+    fn repair_action_clears_node_selection_and_updates_status() {
+        let mut app = StencilApp::new(None);
+        let mut broken = BezPath::new();
+        broken.move_to(kurbo::Point::new(0.0, 0.0));
+        broken.line_to(kurbo::Point::new(5.0, 0.0));
+        broken.line_to(kurbo::Point::new(5.02, 0.0));
+        broken.line_to(kurbo::Point::new(10.0, 0.0));
+        broken.line_to(kurbo::Point::new(10.0, 10.0));
+        broken.line_to(kurbo::Point::new(0.0, 10.0));
+        broken.line_to(kurbo::Point::new(0.0, 0.1));
+        let Effect::ShapeAdded { id } = app
+            .engine
+            .run(Command::ShapeAddPath {
+                path: broken,
+                style: stencilcraft_doc::CutStyle::Cut,
+            })
+            .unwrap()
+        else {
+            panic!("expected shape");
+        };
+        app.set_selection(vec![id]);
+        app.path_selection.path = Some(id);
+        app.path_selection
+            .anchors
+            .push(craft_draw::ui::pen::KnotRef::new(0, 1));
+        app.path_selection.segment = Some(craft_draw::ui::pen::KnotRef::new(0, 0));
+        app.handle_edit_action(EditAction::RepairPaths);
+        assert!(app.path_selection.anchors.is_empty());
+        assert!(app.path_selection.segment.is_none());
+        assert!(app.status.starts_with("repaired:"), "{}", app.status);
+
+        // A speck-only shape removed by repair must also clear path_selection.path.
+        let mut speck = BezPath::new();
+        speck.move_to(kurbo::Point::new(0.0, 0.0));
+        speck.line_to(kurbo::Point::new(0.1, 0.0));
+        speck.line_to(kurbo::Point::new(0.1, 0.1));
+        speck.line_to(kurbo::Point::new(0.0, 0.1));
+        speck.close_path();
+        let Effect::ShapeAdded { id: speck_id } = app
+            .engine
+            .run(Command::ShapeAddPath {
+                path: speck,
+                style: stencilcraft_doc::CutStyle::Cut,
+            })
+            .unwrap()
+        else {
+            panic!("expected shape");
+        };
+        app.set_selection(vec![speck_id]);
+        app.path_selection.path = Some(speck_id);
+        app.handle_edit_action(EditAction::RepairPaths);
+        assert!(app.engine.doc.get_shape(speck_id).is_none());
+        assert!(app.path_selection.path.is_none());
+    }
+
+    #[test]
+    fn repair_panel_previews_open_gap_and_enables_when_tolerance_covers_it() {
+        use egui_kittest::{
+            Harness,
+            kittest::{NodeT as _, Queryable as _},
+        };
+
+        let mut app = StencilApp::new(None);
+        let mut open = BezPath::new();
+        open.move_to(kurbo::Point::new(0.0, 0.0));
+        open.line_to(kurbo::Point::new(20.0, 0.0));
+        open.line_to(kurbo::Point::new(20.0, 20.0));
+        open.line_to(kurbo::Point::new(0.0, 20.0));
+        open.line_to(kurbo::Point::new(0.0, 3.5));
+        let Effect::ShapeAdded { id } = app
+            .engine
+            .run(Command::ShapeAddPath {
+                path: open,
+                style: stencilcraft_doc::CutStyle::Cut,
+            })
+            .unwrap()
+        else {
+            panic!("expected shape");
+        };
+        let mut h = Harness::builder()
+            .with_size([240.0, 700.0])
+            .with_context_setup(|ctx| crate::framework::install_headless(ctx).expect("runtime"))
+            .build_ui_state(|ui, app: &mut StencilApp| app.points_panel(ui), app);
+        h.run();
+
+        let preview = h
+            .state()
+            .panels
+            .repair_preview
+            .as_ref()
+            .expect("preview cached")
+            .result
+            .as_ref()
+            .expect("preview ok");
+        assert_eq!(preview.report.total_changes(), 0);
+        assert!(
+            preview
+                .smallest_open_gap_mm
+                .is_some_and(|gap| (gap - 3.5).abs() < 1e-6),
+            "{:?}",
+            preview.smallest_open_gap_mm
+        );
+        assert!(
+            h.get_by_label("Repair Paths")
+                .accesskit_node()
+                .is_disabled()
+        );
+
+        h.state_mut().panels.repair.close_gap_mm = 4.0;
+        h.run();
+        let preview = h
+            .state()
+            .panels
+            .repair_preview
+            .as_ref()
+            .expect("preview refreshed")
+            .result
+            .as_ref()
+            .expect("preview ok");
+        assert_eq!(preview.report.closed_contours, 1);
+        assert!(
+            !h.get_by_label("Repair Paths")
+                .accesskit_node()
+                .is_disabled()
+        );
+
+        let rev_before = h.state().engine.revision();
+        h.get_by_label("Repair Paths").click();
+        h.run();
+        assert_eq!(h.state().engine.revision(), rev_before.wrapping_add(1));
+        assert!(
+            h.state()
+                .engine
+                .doc
+                .get_shape(id)
+                .unwrap()
+                .path
+                .elements()
+                .iter()
+                .any(|el| matches!(el, kurbo::PathEl::ClosePath))
+        );
+        let preview = h
+            .state()
+            .panels
+            .repair_preview
+            .as_ref()
+            .expect("post-repair preview cached")
+            .result
+            .as_ref()
+            .expect("preview ok");
+        assert_eq!(preview.report.total_changes(), 0);
     }
 }
 
