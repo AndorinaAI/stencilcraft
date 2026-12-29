@@ -4,7 +4,7 @@ These packages enter the native dependency graph through craft-update. Cargo.loc
 
 | Component | Declared license | License used |
 | --- | --- | --- |
-| [craft-update 0.1.0](https://github.com/storytold/craft-libs/tree/5e5c55bd307bb2446c19c4a10037e222a72655af/crates/update) | `MIT OR Apache-2.0` | `MIT` |
+| [craft-update 0.1.0](https://github.com/storytold/craft-libs/tree/23104aa32251628b6932b64f77d358001714fc1e/crates/update) | `MIT OR Apache-2.0` | `MIT` |
 | [curve25519-dalek 5.1.0](https://crates.io/crates/curve25519-dalek/5.1.0) | `BSD-3-Clause` | `BSD-3-Clause` |
 | [curve25519-dalek-derive 0.1.1](https://crates.io/crates/curve25519-dalek-derive/0.1.1) | `MIT/Apache-2.0` | `MIT` |
 | [dunce 1.0.5](https://crates.io/crates/dunce/1.0.5) | `CC0-1.0 OR MIT-0 OR Apache-2.0` | `CC0-1.0` |
