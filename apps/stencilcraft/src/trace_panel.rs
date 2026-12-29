@@ -1164,9 +1164,9 @@ impl StencilApp {
                 }
             }
         }
-        let mut all_ok = true;
+        let mut first_error = None;
         for (i, id) in images.into_iter().enumerate() {
-            all_ok &= self.try_run_adding(
+            if !self.try_run_adding(
                 Command::ImageTrace {
                     id,
                     options,
@@ -1176,12 +1176,16 @@ impl StencilApp {
                 },
                 i > 0,
                 "traced",
-            );
+            ) && first_error.is_none()
+            {
+                first_error = Some(self.status.clone());
+            }
         }
-        if all_ok {
-            self.clear_trace_area();
-        } else {
+        if let Some(error) = first_error {
+            self.status = error;
             self.clear_trace_box();
+        } else {
+            self.clear_trace_area();
         }
     }
 
@@ -1263,9 +1267,9 @@ impl StencilApp {
         }
         let options = self.panels.trace.colour_options();
         let merge = self.panels.trace.colour_merge_settings();
-        let mut all_ok = true;
+        let mut first_error = None;
         for (i, id) in images.into_iter().enumerate() {
-            all_ok &= self.try_run_adding(
+            if !self.try_run_adding(
                 Command::ImageTraceColours {
                     id,
                     colours: colours.clone(),
@@ -1276,12 +1280,16 @@ impl StencilApp {
                 },
                 i > 0,
                 "traced by colour",
-            );
+            ) && first_error.is_none()
+            {
+                first_error = Some(self.status.clone());
+            }
         }
-        if all_ok {
-            self.clear_trace_area();
-        } else {
+        if let Some(error) = first_error {
+            self.status = error;
             self.clear_trace_box();
+        } else {
+            self.clear_trace_area();
         }
     }
 
@@ -2435,5 +2443,56 @@ mod tests {
             app.panels.trace.threshold, 33.0,
             "stale Otsu threshold must not overwrite manual threshold"
         );
+    }
+
+    #[test]
+    fn partial_multi_image_failure_preserves_first_error_status() {
+        use craft_raster_codecs::common::{Pixel, Pixels};
+        let mut app = StencilApp::new(None);
+        let pixels = Pixels::from_fn(20, 20, |x, y| {
+            if (4..16).contains(&x) && (4..16).contains(&y) {
+                Pixel([220, 30, 30, 255])
+            } else {
+                Pixel([255, 255, 255, 255])
+            }
+        });
+        let mut img1 = stencilcraft_raster::place(&pixels, "first", 25.4).expect("placed");
+        img1.x_mm = 0.0;
+        img1.y_mm = 0.0;
+        let mut img2 = stencilcraft_raster::place(&pixels, "second", 25.4).expect("placed");
+        img2.x_mm = 25.0;
+        img2.y_mm = 0.0;
+        app.place_image(img1);
+        app.place_image(img2);
+
+        let area = [0.0, 0.0, 45.0, 20.0];
+        app.panels.trace.area = Some(area);
+        app.panels.trace.colour_count = 2.0;
+        app.find_trace_colours();
+        let saved_palette = app.panels.trace.palette.clone();
+        let saved_bg = app.panels.trace.background_colour;
+        assert!(!saved_palette.is_empty());
+        assert!(saved_bg.is_some());
+
+        app.engine.doc.images[0].png_base64 = std::sync::Arc::from("invalid");
+        let before_single = app.engine.doc.shapes().count();
+        app.trace_area(TraceMode::AllEdges);
+        let after_single = app.engine.doc.shapes().count();
+        assert!(after_single > before_single, "second image still traces");
+        assert!(!app.status.is_empty() && app.status != "traced");
+        assert!(app.panels.trace.area.is_none());
+        assert_eq!(app.panels.trace.palette, saved_palette);
+        assert_eq!(app.panels.trace.background_colour, saved_bg);
+
+        app.panels.trace.area = Some(area);
+        app.trace_by_colour();
+        assert!(
+            app.engine.doc.shapes().count() > after_single,
+            "second image still traces by colour"
+        );
+        assert!(!app.status.is_empty() && app.status != "traced by colour");
+        assert!(app.panels.trace.area.is_none());
+        assert_eq!(app.panels.trace.palette, saved_palette);
+        assert_eq!(app.panels.trace.background_colour, saved_bg);
     }
 }
