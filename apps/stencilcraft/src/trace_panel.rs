@@ -461,6 +461,35 @@ fn preview_key(
     }
 }
 
+fn preview_key_for_draft(
+    doc: &stencilcraft_doc::Document,
+    draft: &TraceDraft,
+    preview_colour: egui::Color32,
+) -> Option<PreviewKey> {
+    let area = draft.area?;
+    let is_colour = draft.by_colour;
+    let options = if is_colour {
+        draft.colour_options()
+    } else {
+        draft.options(draft.effective_mode())
+    };
+    let colour_palette = is_colour.then(|| draft.palette.clone());
+    let colour_merge = if is_colour {
+        draft.colour_merge_settings()
+    } else {
+        stencilcraft_raster::ColourMerge::default()
+    };
+    Some(preview_key(
+        doc,
+        area,
+        options,
+        draft.outline_preview,
+        preview_colour,
+        colour_palette,
+        colour_merge,
+    ))
+}
+
 type ColourPreviewCfg<'a> = (&'a [([u8; 3], bool)], stencilcraft_raster::ColourMerge);
 
 fn build_piece(
@@ -712,15 +741,45 @@ fn build_piece(
 }
 
 impl StencilApp {
-    /// Clear the active trace area, picking state, found colour palette, and cached preview.
-    pub(crate) fn clear_trace_area(&mut self) {
+    /// Clear only the active trace box, drag state, and cached preview.
+    fn clear_trace_box(&mut self) {
         self.panels.trace.picking = false;
         self.panels.trace.area = None;
-        self.panels.trace.palette.clear();
-        self.panels.trace.background_colour = None;
         self.trace_area_drag = None;
         self.trace_area_grab = None;
         self.trace_preview = None;
+    }
+
+    /// Clear the active trace area, picking state, found colour palette, and cached preview.
+    pub(crate) fn clear_trace_area(&mut self) {
+        self.clear_trace_box();
+        self.panels.trace.palette.clear();
+        self.panels.trace.background_colour = None;
+    }
+
+    /// Return the cached preview only when it matches the current document and trace settings.
+    fn fresh_trace_preview(&self) -> Option<&TracePreview> {
+        let preview = self.trace_preview.as_ref()?;
+        let expected = preview_key_for_draft(
+            &self.engine.doc,
+            &self.panels.trace,
+            preview.key.preview_colour,
+        )?;
+        (preview.key == expected).then_some(preview)
+    }
+
+    /// Finalise a move or resize of the trace box, refreshing or clearing the palette when the
+    /// box changed.
+    fn finish_trace_area_edit(&mut self, original: [f64; 4], updated: [f64; 4]) {
+        self.trace_area_grab = None;
+        if updated != original {
+            if self.panels.trace.by_colour {
+                self.find_trace_colours();
+            } else {
+                self.panels.trace.palette.clear();
+                self.panels.trace.background_colour = None;
+            }
+        }
     }
 
     /// Bounding rectangle covering the selected image(s), or the topmost placed image when
@@ -769,37 +828,20 @@ impl StencilApp {
 
     /// Rebuild the live preview when the area, the options or the images under it changed.
     fn refresh_trace_preview(&mut self, ctx: &egui::Context, preview_colour: egui::Color32) {
-        let Some(area) = self.panels.trace.area else {
+        let Some(key) = preview_key_for_draft(&self.engine.doc, &self.panels.trace, preview_colour)
+        else {
             self.trace_preview = None;
             return;
         };
-        let is_colour = self.panels.trace.by_colour;
-        let options = if is_colour {
-            self.panels.trace.colour_options()
-        } else {
-            self.panels
-                .trace
-                .options(self.panels.trace.effective_mode())
-        };
-        let colour_palette = is_colour.then(|| self.panels.trace.palette.clone());
-        let colour_merge = if is_colour {
-            self.panels.trace.colour_merge_settings()
-        } else {
-            stencilcraft_raster::ColourMerge::default()
-        };
-        let outline = self.panels.trace.outline_preview;
-        let key = preview_key(
-            &self.engine.doc,
-            area,
-            options,
-            outline,
-            preview_colour,
-            colour_palette.clone(),
-            colour_merge,
-        );
         if self.trace_preview.as_ref().is_some_and(|p| p.key == key) {
             return;
         }
+        let area = key.area;
+        let is_colour = key.colour_palette.is_some();
+        let options = key.options;
+        let outline = key.outline;
+        let colour_palette = &key.colour_palette;
+        let colour_merge = key.colour_merge;
         let mut pieces = Vec::new();
         let mut error = None;
         let mut computed_threshold = None;
@@ -1012,7 +1054,7 @@ impl StencilApp {
                     self.panels.trace.area = Some(area);
                 }
                 if gesture.stopped {
-                    self.trace_area_grab = None;
+                    self.finish_trace_area_edit(original, area);
                 }
             }
         }
@@ -1122,8 +1164,9 @@ impl StencilApp {
                 }
             }
         }
+        let mut all_ok = true;
         for (i, id) in images.into_iter().enumerate() {
-            self.run_adding(
+            all_ok &= self.try_run_adding(
                 Command::ImageTrace {
                     id,
                     options,
@@ -1135,7 +1178,11 @@ impl StencilApp {
                 "traced",
             );
         }
-        self.clear_trace_area();
+        if all_ok {
+            self.clear_trace_area();
+        } else {
+            self.clear_trace_box();
+        }
     }
 
     /// Find Colours: the main colours of the first image under the area. The dominant
@@ -1149,6 +1196,8 @@ impl StencilApp {
             .and_then(|id| self.engine.doc.get_image(*id))
             .cloned()
         else {
+            self.panels.trace.palette.clear();
+            self.panels.trace.background_colour = None;
             return;
         };
         // In 2..=16 after the clamp, so the cast is exact.
@@ -1177,8 +1226,16 @@ impl StencilApp {
                     })
                     .collect();
             }
-            Some(Err(e)) => self.status = e.to_string(),
-            None => self.status = "the trace area misses the image".to_string(),
+            Some(Err(e)) => {
+                self.panels.trace.palette.clear();
+                self.panels.trace.background_colour = None;
+                self.status = e.to_string();
+            }
+            None => {
+                self.panels.trace.palette.clear();
+                self.panels.trace.background_colour = None;
+                self.status = "the trace area misses the image".to_string();
+            }
         }
     }
 
@@ -1187,6 +1244,11 @@ impl StencilApp {
         let Some(area) = self.panels.trace.area else {
             return;
         };
+        let images = images_under(&self.engine.doc, area);
+        if images.is_empty() {
+            self.status = "the trace area has no image under it".to_string();
+            return;
+        }
         let hex = |list: &[([u8; 3], bool)], on: bool| -> Vec<String> {
             list.iter()
                 .filter(|(_, traced)| *traced == on)
@@ -1201,8 +1263,9 @@ impl StencilApp {
         }
         let options = self.panels.trace.colour_options();
         let merge = self.panels.trace.colour_merge_settings();
-        for (i, id) in images_under(&self.engine.doc, area).into_iter().enumerate() {
-            self.run_adding(
+        let mut all_ok = true;
+        for (i, id) in images.into_iter().enumerate() {
+            all_ok &= self.try_run_adding(
                 Command::ImageTraceColours {
                     id,
                     colours: colours.clone(),
@@ -1215,7 +1278,11 @@ impl StencilApp {
                 "traced by colour",
             );
         }
-        self.clear_trace_area();
+        if all_ok {
+            self.clear_trace_area();
+        } else {
+            self.clear_trace_box();
+        }
     }
 
     pub fn trace_panel(&mut self, ui: &mut egui::Ui) {
@@ -1229,14 +1296,14 @@ impl StencilApp {
             .area
             .is_some_and(|area| !images_under(&self.engine.doc, area).is_empty());
         let (error, computed_threshold, preview_has_transparency, colour_layers) =
-            match &self.trace_preview {
+            match self.fresh_trace_preview() {
                 Some(preview) => (
                     preview.error.clone(),
                     preview.computed_threshold,
                     Some(preview.has_transparency),
-                    preview.colour_layers,
+                    Some(preview.colour_layers),
                 ),
-                None => (None, None, None, 0),
+                None => (None, None, None, None),
             };
         let mut full_image = false;
         let mut select_area = false;
@@ -1456,7 +1523,10 @@ impl StencilApp {
                                     has_area,
                                 );
                             });
-                            if has_image && !draft.palette.is_empty() {
+                            if has_image
+                                && !draft.palette.is_empty()
+                                && let Some(colour_layers) = colour_layers
+                            {
                                 let msg = if colour_layers == 1 {
                                     "Result: 1 cut layer".to_string()
                                 } else {
@@ -1512,7 +1582,16 @@ impl StencilApp {
                                 .id_salt("trace-auto-threshold")
                                 .enabled(filters_enabled)
                                 .show(ui);
-                            apply_auto_toggle(draft, was_auto, computed_threshold);
+                            let same_field = draft.source == before.source
+                                && draft.high_pass_on == before.high_pass_on
+                                && draft.high_pass == before.high_pass
+                                && draft.low_pass_on == before.low_pass_on
+                                && draft.low_pass == before.low_pass;
+                            apply_auto_toggle(
+                                draft,
+                                was_auto,
+                                same_field.then_some(computed_threshold).flatten(),
+                            );
                             labelled(ui, "Despeckle", |ui| {
                                 number_enabled(
                                     ui,
@@ -2192,6 +2271,169 @@ mod tests {
             paths_of(&auto_commit),
             paths_of(&manual_commit),
             "committed traces match before and after disabling Auto"
+        );
+    }
+
+    #[test]
+    fn moving_or_resizing_trace_area_refreshes_or_clears_colour_palette() {
+        use craft_raster_codecs::common::{Pixel, Pixels};
+        let mut app = StencilApp::new(None);
+        let red_img_px = Pixels::from_fn(20, 20, |x, y| {
+            if (4..16).contains(&x) && (4..16).contains(&y) {
+                Pixel([220, 30, 30, 255])
+            } else {
+                Pixel([255, 255, 255, 255])
+            }
+        });
+        let mut img1 = stencilcraft_raster::place(&red_img_px, "red", 25.4).expect("placed");
+        img1.x_mm = 0.0;
+        img1.y_mm = 0.0;
+        let blue_img_px = Pixels::from_fn(20, 20, |x, y| {
+            if (4..16).contains(&x) && (4..16).contains(&y) {
+                Pixel([30, 50, 220, 255])
+            } else {
+                Pixel([255, 255, 255, 255])
+            }
+        });
+        let mut img2 = stencilcraft_raster::place(&blue_img_px, "blue", 25.4).expect("placed");
+        img2.x_mm = 30.0;
+        img2.y_mm = 0.0;
+        app.place_image(img1);
+        app.place_image(img2);
+
+        app.panels.trace.by_colour = true;
+        app.panels.trace.colour_count = 2.0;
+        app.panels.trace.area = Some([0.0, 0.0, 20.0, 20.0]);
+        app.find_trace_colours();
+        assert!(
+            app.panels
+                .trace
+                .palette
+                .iter()
+                .any(|(c, _)| c[0] > 150 && c[2] < 100)
+        );
+
+        app.panels.trace.area = Some([30.0, 0.0, 20.0, 20.0]);
+        app.finish_trace_area_edit([0.0, 0.0, 20.0, 20.0], [30.0, 0.0, 20.0, 20.0]);
+        assert!(
+            app.panels
+                .trace
+                .palette
+                .iter()
+                .any(|(c, _)| c[2] > 150 && c[0] < 100),
+            "palette refreshes to the blue image"
+        );
+        assert!(
+            !app.panels
+                .trace
+                .palette
+                .iter()
+                .any(|(c, _)| c[0] > 150 && c[2] < 100),
+            "stale red swatch is removed"
+        );
+
+        // No-op gesture release preserves manual ticks.
+        let idx = app
+            .panels
+            .trace
+            .palette
+            .iter()
+            .position(|(_, on)| *on)
+            .expect("at least one ticked colour");
+        app.panels.trace.palette[idx].1 = false;
+        app.finish_trace_area_edit([30.0, 0.0, 20.0, 20.0], [30.0, 0.0, 20.0, 20.0]);
+        assert!(!app.panels.trace.palette[idx].1);
+
+        // Moving onto empty canvas clears the palette and background colour.
+        app.panels.trace.area = Some([100.0, 0.0, 20.0, 20.0]);
+        app.finish_trace_area_edit([30.0, 0.0, 20.0, 20.0], [100.0, 0.0, 20.0, 20.0]);
+        assert!(app.panels.trace.palette.is_empty());
+        assert!(app.panels.trace.background_colour.is_none());
+
+        // Switching out of By Colour and moving the box clears stale swatches too.
+        app.panels.trace.area = Some([0.0, 0.0, 20.0, 20.0]);
+        app.find_trace_colours();
+        assert!(!app.panels.trace.palette.is_empty());
+        app.panels.trace.by_colour = false;
+        app.panels.trace.area = Some([30.0, 0.0, 20.0, 20.0]);
+        app.finish_trace_area_edit([0.0, 0.0, 20.0, 20.0], [30.0, 0.0, 20.0, 20.0]);
+        assert!(app.panels.trace.palette.is_empty());
+        assert!(app.panels.trace.background_colour.is_none());
+    }
+
+    #[test]
+    fn failed_trace_keeps_colour_palette_and_background() {
+        use craft_raster_codecs::common::{Pixel, Pixels};
+        let mut app = StencilApp::new(None);
+        let pixels = Pixels::from_fn(20, 20, |x, y| {
+            if (4..16).contains(&x) && (4..16).contains(&y) {
+                Pixel([220, 30, 30, 255])
+            } else {
+                Pixel([255, 255, 255, 255])
+            }
+        });
+        let image = stencilcraft_raster::place(&pixels, "bad", 25.4).expect("placed");
+        let (w, h) = (image.width_mm, image.height_mm);
+        app.place_image(image);
+        app.panels.trace.area = Some([0.0, 0.0, w, h]);
+        app.panels.trace.colour_count = 2.0;
+        app.find_trace_colours();
+        let saved_palette = app.panels.trace.palette.clone();
+        let saved_bg = app.panels.trace.background_colour;
+        assert!(!saved_palette.is_empty());
+        assert!(saved_bg.is_some());
+
+        app.engine.doc.images[0].png_base64 = std::sync::Arc::from("invalid");
+        app.trace_area(TraceMode::AllEdges);
+        assert!(app.panels.trace.area.is_none());
+        assert_eq!(app.panels.trace.palette, saved_palette);
+        assert_eq!(app.panels.trace.background_colour, saved_bg);
+
+        app.panels.trace.area = Some([0.0, 0.0, w, h]);
+        app.trace_by_colour();
+        assert!(app.panels.trace.area.is_none());
+        assert_eq!(app.panels.trace.palette, saved_palette);
+        assert_eq!(app.panels.trace.background_colour, saved_bg);
+    }
+
+    #[test]
+    fn stale_preview_suppresses_computed_threshold_when_options_change() {
+        use craft_raster_codecs::common::{Pixel, Pixels};
+        let mut app = StencilApp::new(None);
+        let pixels = Pixels::from_fn(20, 20, |x, _| {
+            if x < 10 {
+                Pixel([0, 0, 0, 255])
+            } else {
+                Pixel([255, 255, 255, 255])
+            }
+        });
+        let image = stencilcraft_raster::place(&pixels, "bw", 25.4).expect("placed");
+        let (w, h) = (image.width_mm, image.height_mm);
+        app.place_image(image);
+        app.panels.trace.area = Some([0.0, 0.0, w, h]);
+        app.panels.trace.source = TraceSource::Brightness;
+        app.panels.trace.auto_threshold = true;
+        app.panels.trace.threshold = 33.0;
+        let ctx = egui::Context::default();
+        app.refresh_trace_preview(&ctx, egui::Color32::YELLOW);
+        assert!(
+            app.fresh_trace_preview()
+                .and_then(|p| p.computed_threshold)
+                .is_some()
+        );
+
+        app.panels.trace.source = TraceSource::Edges;
+        assert!(
+            app.fresh_trace_preview().is_none(),
+            "changing source invalidates the cached preview"
+        );
+        let was_auto = app.panels.trace.auto_threshold;
+        let computed = app.fresh_trace_preview().and_then(|p| p.computed_threshold);
+        app.panels.trace.auto_threshold = false;
+        apply_auto_toggle(&mut app.panels.trace, was_auto, computed);
+        assert_eq!(
+            app.panels.trace.threshold, 33.0,
+            "stale Otsu threshold must not overwrite manual threshold"
         );
     }
 }

@@ -607,7 +607,8 @@ pub(crate) fn hint(ui: &mut egui::Ui, text: &str) {
 
 impl StencilApp {
     /// Run `command`; when it adds shapes, select them (with the old selection when `keep`).
-    pub(crate) fn run_adding(&mut self, command: Command, keep: bool, done: &str) {
+    /// Returns `true` when the command succeeded.
+    pub(crate) fn try_run_adding(&mut self, command: Command, keep: bool, done: &str) -> bool {
         match self.engine.run(command) {
             Ok(Effect::ShapesAdded { ids } | Effect::Selection { ids }) => {
                 let mut selection = if keep {
@@ -618,13 +619,23 @@ impl StencilApp {
                 selection.extend(ids);
                 self.set_selection(selection);
                 self.status = done.to_string();
+                true
             }
             Ok(_) => {
                 self.retain_valid_selection();
                 self.status = done.to_string();
+                true
             }
-            Err(error) => self.status = error.to_string(),
+            Err(error) => {
+                self.status = error.to_string();
+                false
+            }
         }
+    }
+
+    /// Run `command`; when it adds shapes, select them (with the old selection when `keep`).
+    pub(crate) fn run_adding(&mut self, command: Command, keep: bool, done: &str) {
+        let _ = self.try_run_adding(command, keep, done);
     }
 
     fn node_shape(&self) -> Option<u64> {
