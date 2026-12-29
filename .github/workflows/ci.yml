@@ -28,3 +28,5 @@ jobs:
         libxkbcommon-dev libwayland-dev libx11-dev libxrandr-dev libxi-dev libgl1-mesa-dev libdbus-1-dev fonts-noto-cjk
       linux-env: |
         STENCILCRAFT_REQUIRE_CJK_TEST_FONT=1
+      # Block Harden-Runner egress to the shared list (craft-common-actions#611)
+      egress-policy: block
