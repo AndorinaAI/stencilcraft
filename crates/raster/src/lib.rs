@@ -23,8 +23,8 @@ mod corners;
 pub use corners::detect_page_corners;
 pub use trace::{
     ColourRange, Contour, TraceMask, TraceMode, TraceOptions, TraceOutput, contour_path,
-    has_transparency, process_binary_mask, trace, trace_binary_mask, trace_mask,
-    trace_mask_with_info,
+    has_transparency, otsu_from_histogram, process_binary_mask, scalar_histogram, trace,
+    trace_binary_mask, trace_mask, trace_mask_with_info,
 };
 
 /// Largest encoded file accepted.

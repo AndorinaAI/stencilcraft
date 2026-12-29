@@ -155,8 +155,10 @@ pub struct TraceOutput {
     pub computed_threshold: Option<f64>,
 }
 
-/// Run despeckle, optional hole fill (`OuterEdge`), and optional largest-only filtering on a
-/// prebuilt row-major binary mask (`true` = foreground).
+/// Run despeckle, optional largest-only filtering, and optional hole fill (`OuterEdge`) on a
+/// prebuilt row-major binary mask (`true` = foreground). Common cleanup and subject selection
+/// run before mode-specific hole filling so `AllEdges` and `OuterEdge` always pick the same
+/// region.
 pub fn process_binary_mask(
     mask: &mut [bool],
     w: u32,
@@ -171,11 +173,15 @@ pub fn process_binary_mask(
     if mask.len() != expected {
         return Err(bad("trace: mask length does not match dimensions"));
     }
-    let fill_holes = options.mode == TraceMode::OuterEdge;
     if uw > 0 && uh > 0 {
-        despeckle(mask, uw, uh, options.despeckle as usize, fill_holes);
+        if options.despeckle > 0 {
+            despeckle(mask, uw, uh, options.despeckle as usize, false);
+        }
         if options.largest_only {
-            keep_largest_component(mask, uw, uh, fill_holes);
+            keep_largest_component(mask, uw, uh);
+        }
+        if options.mode == TraceMode::OuterEdge {
+            despeckle(mask, uw, uh, 0, true);
         }
     }
     Ok(())
@@ -349,12 +355,17 @@ fn sobel_field(lum: &[f32], w: usize, h: usize) -> Vec<f32> {
     out
 }
 
-/// Otsu's between-class variance threshold (percent in `0.0..=100.0`) with mid-plateau
-/// tie-breaking. Returns `None` for empty or uniform fields.
-fn otsu_threshold_percent(values: &[f32]) -> Option<f64> {
-    if values.is_empty() {
-        return None;
+fn scalar_field(pixels: &RgbaImage, options: &TraceOptions) -> Vec<f32> {
+    let (w, h) = (pixels.width() as usize, pixels.height() as usize);
+    let lum = luminance_field(pixels, options);
+    if options.edges {
+        sobel_field(&lum, w, h)
+    } else {
+        lum
     }
+}
+
+fn histogram_of_field(values: &[f32]) -> [u64; 256] {
     let mut hist = [0_u64; 256];
     for &v in values {
         let clamped = if v.is_finite() {
@@ -365,7 +376,17 @@ fn otsu_threshold_percent(values: &[f32]) -> Option<f64> {
         let bin = (clamped * 255.0).round() as usize;
         hist[bin.min(255)] += 1;
     }
-    let total = values.len() as u64;
+    hist
+}
+
+/// Otsu's between-class variance threshold (percent in `0.0..=100.0`) computed from a 256-bin
+/// histogram, with contiguous mid-plateau tie-breaking. Returns `None` for empty or uniform
+/// histograms.
+pub fn otsu_from_histogram(hist: &[u64; 256]) -> Option<f64> {
+    let total = hist.iter().copied().fold(0_u64, u64::saturating_add);
+    if total == 0 {
+        return None;
+    }
     let total_sum: f64 = hist
         .iter()
         .enumerate()
@@ -377,11 +398,11 @@ fn otsu_threshold_percent(values: &[f32]) -> Option<f64> {
     let mut best_first = 0_usize;
     let mut best_last = 0_usize;
     for (t, &count) in hist.iter().enumerate().take(255) {
-        w_b += count;
+        w_b = w_b.saturating_add(count);
         if w_b == 0 {
             continue;
         }
-        let w_f = total - w_b;
+        let w_f = total.saturating_sub(w_b);
         if w_f == 0 {
             break;
         }
@@ -404,6 +425,34 @@ fn otsu_threshold_percent(values: &[f32]) -> Option<f64> {
     }
     let mid = (best_first + best_last) as f64 * 0.5 + 0.5;
     Some((mid / 255.0 * 100.0).clamp(0.0, 100.0))
+}
+
+/// 256-bin histogram of the scalar field used for thresholding (filtered luminance, or Sobel
+/// gradient magnitude when `options.edges` is set). Returns `Ok(None)` when the image is empty
+/// or when `options.alpha` / `options.colour_range` bypass scalar thresholding.
+pub fn scalar_histogram(
+    pixels: &RgbaImage,
+    options: &TraceOptions,
+) -> Result<Option<[u64; 256]>, RasterError> {
+    options.validate()?;
+    if pixels.width() == 0
+        || pixels.height() == 0
+        || options.alpha
+        || options.colour_range.is_some()
+    {
+        return Ok(None);
+    }
+    let field = scalar_field(pixels, options);
+    Ok(Some(histogram_of_field(&field)))
+}
+
+/// Otsu's between-class variance threshold (percent in `0.0..=100.0`) with mid-plateau
+/// tie-breaking. Returns `None` for empty or uniform fields.
+fn otsu_threshold_percent(values: &[f32]) -> Option<f64> {
+    if values.is_empty() {
+        return None;
+    }
+    otsu_from_histogram(&histogram_of_field(values))
 }
 
 fn foreground_with_threshold(
@@ -440,12 +489,7 @@ fn foreground_with_threshold(
         }
         return (mask, None);
     }
-    let lum = luminance_field(pixels, options);
-    let field = if options.edges {
-        sobel_field(&lum, w, h)
-    } else {
-        lum
-    };
+    let field = scalar_field(pixels, options);
     let computed = if options.auto_threshold {
         otsu_threshold_percent(&field)
     } else {
@@ -461,23 +505,18 @@ fn foreground_with_threshold(
     (mask, computed)
 }
 
-/// Keep only the single largest enclosing 4-connected foreground region. When holes are not
-/// yet filled, rank components on a hole-filled copy and intersect back with `mask`, so
-/// `AllEdges` and `OuterEdge` select the exact same subject.
-fn keep_largest_component(mask: &mut [bool], w: usize, h: usize, already_filled: bool) {
+/// Keep only the single largest enclosing 4-connected foreground region. Ranks components on a
+/// hole-filled copy and intersects back with `mask`, so `AllEdges` and `OuterEdge` select the
+/// exact same subject.
+fn keep_largest_component(mask: &mut [bool], w: usize, h: usize) {
     let Some(expected) = w.checked_mul(h) else {
         return;
     };
     if w == 0 || h == 0 || mask.len() != expected {
         return;
     }
-    let ranked: std::borrow::Cow<'_, [bool]> = if already_filled {
-        std::borrow::Cow::Borrowed(&*mask)
-    } else {
-        let mut filled = mask.to_vec();
-        despeckle(&mut filled, w, h, 0, true);
-        std::borrow::Cow::Owned(filled)
-    };
+    let mut ranked = mask.to_vec();
+    despeckle(&mut ranked, w, h, 0, true);
     let mut seen = vec![false; expected];
     let mut stack = Vec::new();
     let mut region = Vec::new();
@@ -2027,5 +2066,96 @@ mod tests {
         });
         let half_mask = trace_mask(&half, &opts).unwrap();
         assert_eq!(half_mask, vec![false, true, false, false]);
+    }
+
+    #[test]
+    fn largest_only_with_despeckle_selects_same_subject_in_all_and_outer_edge() {
+        let rows = [
+            ".#........",
+            "#.#...###.",
+            "#.#...###.",
+            "#.#...###.",
+            "#.#.......",
+            ".#........",
+            "..........",
+        ];
+        let (w, h) = (10_u32, rows.len() as u32);
+        let initial: Vec<bool> = rows
+            .iter()
+            .flat_map(|row| row.bytes().map(|b| b == b'#'))
+            .collect();
+        let mut all_mask = initial.clone();
+        process_binary_mask(
+            &mut all_mask,
+            w,
+            h,
+            &TraceOptions {
+                mode: TraceMode::AllEdges,
+                despeckle: 4,
+                largest_only: true,
+                ..TraceOptions::default()
+            },
+        )
+        .unwrap();
+        let mut outer_mask = initial;
+        process_binary_mask(
+            &mut outer_mask,
+            w,
+            h,
+            &TraceOptions {
+                mode: TraceMode::OuterEdge,
+                despeckle: 4,
+                largest_only: true,
+                ..TraceOptions::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(all_mask, outer_mask);
+        for y in 0..h as usize {
+            for x in 0..w as usize {
+                let on = all_mask[y * w as usize + x];
+                let expected = (1..=3).contains(&y) && (6..=8).contains(&x);
+                assert_eq!(on, expected, "pixel ({x}, {y})");
+            }
+        }
+    }
+
+    #[test]
+    fn scalar_histogram_and_otsu_from_histogram_match_single_and_pooled() {
+        let opts = TraceOptions {
+            auto_threshold: true,
+            ..TraceOptions::default()
+        };
+        assert_eq!(otsu_from_histogram(&[0_u64; 256]), None);
+        let uniform = rgba_image(6, 6, |_, _| [120, 120, 120, 255]);
+        let uniform_hist = scalar_histogram(&uniform, &opts).unwrap().unwrap();
+        assert_eq!(otsu_from_histogram(&uniform_hist), None);
+
+        let bw = rgba_image(10, 4, |x, _| {
+            if x < 5 {
+                [0, 0, 0, 255]
+            } else {
+                [255, 255, 255, 255]
+            }
+        });
+        let single_hist = scalar_histogram(&bw, &opts).unwrap().unwrap();
+        let direct = trace_mask_with_info(&bw, &opts).unwrap().computed_threshold;
+        assert_eq!(otsu_from_histogram(&single_hist), direct);
+
+        let dark = rgba_image(6, 6, |_, _| [50, 50, 50, 255]);
+        let light = rgba_image(6, 6, |_, _| [200, 200, 200, 255]);
+        let mut pooled = scalar_histogram(&dark, &opts).unwrap().unwrap();
+        let light_hist = scalar_histogram(&light, &opts).unwrap().unwrap();
+        for (dst, src) in pooled.iter_mut().zip(light_hist) {
+            *dst = dst.saturating_add(src);
+        }
+        let t = otsu_from_histogram(&pooled).expect("pooled histogram is bimodal");
+        assert!(t > 50.0 / 255.0 * 100.0 && t < 200.0 / 255.0 * 100.0);
+
+        let alpha_opts = TraceOptions {
+            alpha: true,
+            ..opts
+        };
+        assert_eq!(scalar_histogram(&bw, &alpha_opts).unwrap(), None);
     }
 }

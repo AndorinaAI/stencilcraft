@@ -86,17 +86,28 @@ pub enum AreaGrab {
     Edge(u8),
 }
 
-/// The trace box after dragging `grab` by `d` (millimetres), at least the minimum size.
+/// The trace box after dragging `grab` by `d` (millimetres). Moving preserves valid positive
+/// bounds (including narrow Full Image boxes below `MIN_AREA_MM`); resizing enforces
+/// `MIN_AREA_MM` per axis (capped at the box's existing extent when narrower).
 pub fn edit_area(area: [f64; 4], grab: AreaGrab, d: stencilcraft_geom::Vec2) -> [f64; 4] {
     let [x, y, w, h] = area;
+    if matches!(grab, AreaGrab::Move) {
+        let (nx, ny) = (x + d.x, y + d.y);
+        return if nx.is_finite()
+            && ny.is_finite()
+            && w.is_finite()
+            && h.is_finite()
+            && w > 0.0
+            && h > 0.0
+        {
+            [nx, ny, w, h]
+        } else {
+            area
+        };
+    }
     let (mut x0, mut y0, mut x1, mut y1) = (x, y, x + w, y + h);
     match grab {
-        AreaGrab::Move => {
-            x0 += d.x;
-            x1 += d.x;
-            y0 += d.y;
-            y1 += d.y;
-        }
+        AreaGrab::Move => return area,
         AreaGrab::Corner(c) => {
             if c == 0 || c == 3 {
                 x0 += d.x;
@@ -114,10 +125,31 @@ pub fn edit_area(area: [f64; 4], grab: AreaGrab, d: stencilcraft_geom::Vec2) -> 
         AreaGrab::Edge(2) => y1 += d.y,
         AreaGrab::Edge(_) => x0 += d.x,
     }
-    if !(x0.is_finite() && y0.is_finite() && x1.is_finite() && y1.is_finite()) {
-        return area;
+    let (nx0, ny0) = (x0.min(x1), y0.min(y1));
+    let (nw, nh) = ((x0 - x1).abs(), (y0 - y1).abs());
+    let min_w = if w > 0.0 {
+        MIN_AREA_MM.min(w)
+    } else {
+        MIN_AREA_MM
+    };
+    let min_h = if h > 0.0 {
+        MIN_AREA_MM.min(h)
+    } else {
+        MIN_AREA_MM
+    };
+    if nx0.is_finite()
+        && ny0.is_finite()
+        && nw.is_finite()
+        && nh.is_finite()
+        && nw > 0.0
+        && nh > 0.0
+        && nw >= min_w
+        && nh >= min_h
+    {
+        [nx0, ny0, nw, nh]
+    } else {
+        area
     }
-    area_between(Point::new(x0, y0), Point::new(x1, y1)).unwrap_or(area)
 }
 
 /// The eight handles of a trace box (screen space), with what each grabs.
@@ -270,7 +302,21 @@ impl TraceDraft {
 pub fn area_between(a: Point, b: Point) -> Option<[f64; 4]> {
     let (x0, y0) = (a.x.min(b.x), a.y.min(b.y));
     let (w, h) = ((a.x - b.x).abs(), (a.y - b.y).abs());
-    (w.is_finite() && h.is_finite() && w >= MIN_AREA_MM && h >= MIN_AREA_MM)
+    (x0.is_finite()
+        && y0.is_finite()
+        && w.is_finite()
+        && h.is_finite()
+        && w >= MIN_AREA_MM
+        && h >= MIN_AREA_MM)
+        .then_some([x0, y0, w, h])
+}
+
+/// The normalised rectangle (x, y, width, height) between two corners, requiring only finite
+/// positive dimensions (used by Full Image so narrow/short valid images are not rejected).
+fn exact_area_between(a: Point, b: Point) -> Option<[f64; 4]> {
+    let (x0, y0) = (a.x.min(b.x), a.y.min(b.y));
+    let (w, h) = ((a.x - b.x).abs(), (a.y - b.y).abs());
+    (x0.is_finite() && y0.is_finite() && w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0)
         .then_some([x0, y0, w, h])
 }
 
@@ -339,9 +385,32 @@ pub struct TracePreview {
 
 struct BuiltPiece {
     piece: PreviewPiece,
-    computed_threshold: Option<f64>,
     has_transparency: bool,
     colour_layers: usize,
+}
+
+struct CroppedImage<'a> {
+    image: &'a stencilcraft_doc::RasterImage,
+    crop: stencilcraft_raster::RgbaImage,
+    ox: u32,
+    oy: u32,
+}
+
+fn pooled_otsu_threshold<'a>(
+    crops: impl IntoIterator<Item = &'a stencilcraft_raster::RgbaImage>,
+    options: &TraceOptions,
+) -> Result<Option<f64>, String> {
+    let mut pooled = [0_u64; 256];
+    for crop in crops {
+        if let Some(hist) =
+            stencilcraft_raster::scalar_histogram(crop, options).map_err(|e| e.to_string())?
+        {
+            for (dst, src) in pooled.iter_mut().zip(hist) {
+                *dst = dst.saturating_add(src);
+            }
+        }
+    }
+    Ok(stencilcraft_raster::otsu_from_histogram(&pooled))
 }
 
 fn colour_outline_stroke(rgb: [u8; 3]) -> egui::Color32 {
@@ -400,18 +469,16 @@ type ColourPreviewCfg<'a> = (&'a [([u8; 3], bool)], stencilcraft_raster::ColourM
 
 fn build_piece(
     ctx: &egui::Context,
-    image: &stencilcraft_doc::RasterImage,
-    area: [f64; 4],
+    cropped: &CroppedImage<'_>,
     options: &TraceOptions,
     outline: bool,
     preview_colour: egui::Color32,
     colour_cfg: Option<ColourPreviewCfg<'_>>,
 ) -> Result<Option<BuiltPiece>, String> {
-    let pixels = stencilcraft_raster::image_pixels(image).map_err(|e| e.to_string())?;
-    let Some((crop, ox, oy)) = stencilcraft_raster::crop_to_area(image, &pixels, area) else {
-        return Ok(None);
-    };
-    let has_transparency = stencilcraft_raster::has_transparency(&crop);
+    let image = cropped.image;
+    let crop = &cropped.crop;
+    let (ox, oy) = (cropped.ox, cropped.oy);
+    let has_transparency = stencilcraft_raster::has_transparency(crop);
     let (sx, sy) = (
         image.width_mm / f64::from(image.width_px.max(1)),
         image.height_mm / f64::from(image.height_px.max(1)),
@@ -447,7 +514,6 @@ fn build_piece(
                         mask: None,
                         outlines: Vec::new(),
                     },
-                    computed_threshold: None,
                     has_transparency,
                     colour_layers: 0,
                 }));
@@ -468,12 +534,11 @@ fn build_piece(
                     mask: Some(texture),
                     outlines: Vec::new(),
                 },
-                computed_threshold: None,
                 has_transparency,
                 colour_layers: 0,
             }));
         }
-        let owners = stencilcraft_raster::colour_owners(&crop, &all).map_err(|e| e.to_string())?;
+        let owners = stencilcraft_raster::colour_owners(crop, &all).map_err(|e| e.to_string())?;
         let merged =
             stencilcraft_raster::merged_colour_masks(&owners, (cw, ch), &all, ticked_count, merge)
                 .map_err(|e| e.to_string())?;
@@ -509,7 +574,6 @@ fn build_piece(
                     mask: None,
                     outlines: groups,
                 },
-                computed_threshold: None,
                 has_transparency,
                 colour_layers,
             }));
@@ -591,14 +655,13 @@ fn build_piece(
                 mask: Some(texture),
                 outlines: Vec::new(),
             },
-            computed_threshold: None,
             has_transparency,
             colour_layers,
         }));
     }
 
     if outline {
-        let traced = stencilcraft_raster::trace(&crop, options).map_err(|e| e.to_string())?;
+        let traced = stencilcraft_raster::trace(crop, options).map_err(|e| e.to_string())?;
         let outlines = traced
             .contours
             .iter()
@@ -610,15 +673,11 @@ fn build_piece(
                 mask: None,
                 outlines: vec![(preview_colour, outlines)],
             },
-            computed_threshold: traced.computed_threshold,
             has_transparency,
             colour_layers: 0,
         }));
     }
-    let stencilcraft_raster::TraceMask {
-        mask,
-        computed_threshold,
-    } = stencilcraft_raster::trace_mask_with_info(&crop, options).map_err(|e| e.to_string())?;
+    let mask = stencilcraft_raster::trace_mask(crop, options).map_err(|e| e.to_string())?;
     let (Ok(w), Ok(h)) = (usize::try_from(cw), usize::try_from(ch)) else {
         return Ok(None);
     };
@@ -651,7 +710,6 @@ fn build_piece(
             mask: Some(texture),
             outlines: Vec::new(),
         },
-        computed_threshold,
         has_transparency,
         colour_layers: 0,
     }))
@@ -691,7 +749,7 @@ impl StencilApp {
                 .map(|image| image.bounds())
         }
         .or_else(|| self.engine.doc.images.last().map(|image| image.bounds()))?;
-        area_between(
+        exact_area_between(
             Point::new(bounds.x0, bounds.y0),
             Point::new(bounds.x1, bounds.y1),
         )
@@ -751,27 +809,56 @@ impl StencilApp {
         let mut computed_threshold = None;
         let mut has_transparency = false;
         let mut colour_layers = 0;
+        let mut crops = Vec::new();
         for image in &self.engine.doc.images {
             if !key.images.iter().any(|(id, ..)| *id == image.id) {
                 continue;
             }
+            let pixels = match stencilcraft_raster::image_pixels(image) {
+                Ok(pixels) => pixels,
+                Err(e) => {
+                    error = Some(e.to_string());
+                    continue;
+                }
+            };
+            if let Some((crop, ox, oy)) = stencilcraft_raster::crop_to_area(image, &pixels, area) {
+                crops.push(CroppedImage {
+                    image,
+                    crop,
+                    ox,
+                    oy,
+                });
+            }
+        }
+        let mut effective_options = options;
+        if !is_colour && options.auto_threshold && !options.alpha && options.colour_range.is_none()
+        {
+            match pooled_otsu_threshold(crops.iter().map(|c| &c.crop), &options) {
+                Ok(shared) => {
+                    computed_threshold = shared;
+                    effective_options = TraceOptions {
+                        auto_threshold: false,
+                        threshold: shared.unwrap_or(options.threshold),
+                        ..options
+                    };
+                }
+                Err(e) => error = Some(e),
+            }
+        }
+        for cropped in &crops {
             let colour_cfg = colour_palette
                 .as_deref()
                 .map(|palette| (palette, colour_merge));
             match build_piece(
                 ctx,
-                image,
-                area,
-                &options,
+                cropped,
+                &effective_options,
                 outline,
                 preview_colour,
                 colour_cfg,
             ) {
                 Ok(Some(built)) => {
                     has_transparency |= built.has_transparency;
-                    if computed_threshold.is_none() {
-                        computed_threshold = built.computed_threshold;
-                    }
                     colour_layers += built.colour_layers;
                     pieces.push(built.piece);
                 }
@@ -962,7 +1049,29 @@ impl StencilApp {
             self.status = "the trace area has no image under it".to_string();
             return;
         }
-        let options = self.panels.trace.options(mode);
+        let mut options = self.panels.trace.options(mode);
+        if options.auto_threshold
+            && !options.alpha
+            && options.colour_range.is_none()
+            && images.len() > 1
+        {
+            let crops: Vec<stencilcraft_raster::RgbaImage> = images
+                .iter()
+                .filter_map(|id| self.engine.doc.get_image(*id))
+                .filter_map(|image| {
+                    let pixels = stencilcraft_raster::image_pixels(image).ok()?;
+                    stencilcraft_raster::crop_to_area(image, &pixels, area).map(|(crop, _, _)| crop)
+                })
+                .collect();
+            if !crops.is_empty()
+                && let Ok(shared) = pooled_otsu_threshold(crops.iter(), &options)
+            {
+                options.auto_threshold = false;
+                if let Some(t) = shared {
+                    options.threshold = t;
+                }
+            }
+        }
         for (i, id) in images.into_iter().enumerate() {
             self.run_adding(
                 Command::ImageTrace {
@@ -1593,10 +1702,17 @@ mod tests {
         image.x_mm = 40.0;
         image.y_mm = 30.0;
         let area = [40.0, 30.0, 20.0, 20.0];
+        let (crop, ox, oy) =
+            stencilcraft_raster::crop_to_area(&image, &pixels, area).expect("overlap");
+        let cropped = CroppedImage {
+            image: &image,
+            crop,
+            ox,
+            oy,
+        };
         let piece = build_piece(
             &ctx,
-            &image,
-            area,
+            &cropped,
             &TraceOptions::default(),
             true,
             egui::Color32::YELLOW,
@@ -1916,6 +2032,111 @@ mod tests {
                 .count()
                 == 2,
             "logo colours start ticked"
+        );
+    }
+
+    #[test]
+    fn full_image_accepts_valid_narrow_image_below_drag_minimum() {
+        use craft_raster_codecs::common::{Pixel, Pixels};
+        use stencilcraft_geom::Vec2;
+        let mut app = StencilApp::new(None);
+        let pixels = Pixels::from_fn(5, 100, |_, _| Pixel([0, 0, 0, 255]));
+        let image = stencilcraft_raster::place(&pixels, "narrow", 300.0).expect("placed");
+        let b = image.bounds();
+        assert!(b.x1 - b.x0 < MIN_AREA_MM, "fixture must be below drag min");
+        let expected = [b.x0, b.y0, b.x1 - b.x0, b.y1 - b.y0];
+        app.place_image(image);
+        assert!(app.select_full_image_for_trace());
+        assert_eq!(app.panels.trace.area, Some(expected));
+        assert_eq!(
+            edit_area(expected, AreaGrab::Move, Vec2::new(5.0, 2.0)),
+            [
+                expected[0] + 5.0,
+                expected[1] + 2.0,
+                expected[2],
+                expected[3]
+            ]
+        );
+        assert_eq!(
+            edit_area(expected, AreaGrab::Edge(2), Vec2::new(0.0, -1.0)),
+            [expected[0], expected[1], expected[2], expected[3] - 1.0]
+        );
+    }
+
+    #[test]
+    fn multi_image_auto_threshold_uses_shared_otsu_and_handoff_preserves_masks() {
+        use craft_raster_codecs::common::{Pixel, Pixels};
+        let make_app = || {
+            let mut app = StencilApp::new(None);
+            let bw = Pixels::from_fn(20, 20, |x, _| {
+                if x < 10 {
+                    Pixel([0, 0, 0, 255])
+                } else {
+                    Pixel([255, 255, 255, 255])
+                }
+            });
+            let mut img1 = stencilcraft_raster::place(&bw, "bw", 25.4).expect("placed");
+            img1.x_mm = 0.0;
+            img1.y_mm = 0.0;
+            let mid = Pixels::from_fn(20, 20, |_, _| Pixel([120, 120, 120, 255]));
+            let mut img2 = stencilcraft_raster::place(&mid, "uniform", 25.4).expect("placed");
+            img2.x_mm = 25.0;
+            img2.y_mm = 0.0;
+            app.place_image(img1);
+            app.place_image(img2);
+            app.panels.trace.area = Some([0.0, 0.0, 45.0, 20.0]);
+            app.panels.trace.threshold = 45.0;
+            app.panels.trace.auto_threshold = true;
+            app.panels.trace.outline_preview = true;
+            app
+        };
+
+        let ctx = egui::Context::default();
+        let mut app = make_app();
+        app.refresh_trace_preview(&ctx, egui::Color32::YELLOW);
+        let preview_before = app.trace_preview.as_ref().expect("preview built");
+        let computed = preview_before
+            .computed_threshold
+            .expect("pooled Otsu computes threshold");
+        assert_eq!(preview_before.pieces.len(), 2);
+        let outlines_before: Vec<_> = preview_before
+            .pieces
+            .iter()
+            .map(|p| p.outlines.clone())
+            .collect();
+
+        let was_auto = app.panels.trace.auto_threshold;
+        app.panels.trace.auto_threshold = false;
+        apply_auto_toggle(&mut app.panels.trace, was_auto, Some(computed));
+        assert_eq!(app.panels.trace.threshold, computed);
+        app.refresh_trace_preview(&ctx, egui::Color32::YELLOW);
+        let outlines_after: Vec<_> = app
+            .trace_preview
+            .as_ref()
+            .expect("preview rebuilt")
+            .pieces
+            .iter()
+            .map(|p| p.outlines.clone())
+            .collect();
+        assert_eq!(
+            outlines_before, outlines_after,
+            "disabling Auto must preserve every image's preview identically"
+        );
+
+        let mut auto_commit = make_app();
+        auto_commit.trace_area(TraceMode::AllEdges);
+        let mut manual_commit = make_app();
+        let was_auto = manual_commit.panels.trace.auto_threshold;
+        manual_commit.panels.trace.auto_threshold = false;
+        apply_auto_toggle(&mut manual_commit.panels.trace, was_auto, Some(computed));
+        manual_commit.trace_area(TraceMode::AllEdges);
+        let paths_of = |a: &StencilApp| -> Vec<String> {
+            a.engine.doc.shapes().map(|s| s.path.to_svg()).collect()
+        };
+        assert_eq!(
+            paths_of(&auto_commit),
+            paths_of(&manual_commit),
+            "committed traces match before and after disabling Auto"
         );
     }
 }
