@@ -14,13 +14,17 @@ pub use craft_raster_codecs::common::Pixels as RgbaImage;
 use craft_raster_codecs::common::{self, DecodeLimits};
 use stencilcraft_doc::RasterImage;
 
-pub use palette::{MAX_COLOURS, colour_masks, hex, palette, reduce_colours};
+pub use palette::{
+    ColourMaskGroup, ColourMerge, MAX_COLOURS, border_background_index, colour_masks,
+    colour_owners, hex, merged_colour_masks, palette, reduce_colours,
+};
 
 mod corners;
 pub use corners::detect_page_corners;
 pub use trace::{
-    ColourRange, Contour, TraceMode, TraceOptions, TraceOutput, contour_path, has_transparency,
-    trace, trace_mask,
+    ColourRange, Contour, TraceMask, TraceMode, TraceOptions, TraceOutput, contour_path,
+    has_transparency, process_binary_mask, trace, trace_binary_mask, trace_mask,
+    trace_mask_with_info,
 };
 
 /// Largest encoded file accepted.

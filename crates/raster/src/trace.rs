@@ -67,9 +67,23 @@ pub struct TraceOptions {
     /// Vertices turning at least this many degrees (0–180) stay sharp corners.
     pub corner_threshold: f64,
     pub mode: TraceMode,
-    /// Trace the opaque area (alpha at least half) whatever its colour: Silhouette's PNG
-    /// Autotrace. Brightness, filters and colour range are ignored when set.
+    /// Trace the opaque area (alpha at least half) whatever its colour.
+    /// Precedence: `alpha` overrides `colour_range`, `edges`, `auto_threshold`, `invert`,
+    /// `threshold`, and filters.
     pub alpha: bool,
+    /// Compute the threshold automatically with Otsu's method on the filtered scalar field
+    /// (luminance after optional `high_pass`/`low_pass`, or Sobel field when `edges` is set).
+    /// Falls back to `threshold` on uniform images.
+    pub auto_threshold: bool,
+    /// Trace Sobel edge gradient magnitude instead of brightness.
+    pub edges: bool,
+    /// Invert the binary mask before despeckle, largest-only filtering, and hole filling
+    /// (useful for light artwork on dark backgrounds). Ignored when `alpha` is set.
+    pub invert: bool,
+    /// Keep only the single largest enclosing foreground region (with holes filled for
+    /// ranking, then intersected with the mask so `AllEdges` and `OuterEdge` pick the same
+    /// subject).
+    pub largest_only: bool,
 }
 
 impl Default for TraceOptions {
@@ -84,6 +98,10 @@ impl Default for TraceOptions {
             corner_threshold: 60.0,
             mode: TraceMode::AllEdges,
             alpha: false,
+            auto_threshold: false,
+            edges: false,
+            invert: false,
+            largest_only: false,
         }
     }
 }
@@ -120,30 +138,114 @@ pub struct Contour {
     pub hole: bool,
 }
 
+/// Binary trace mask paired with the automatic Otsu threshold percentage, if computed.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TraceMask {
+    pub mask: Vec<bool>,
+    pub computed_threshold: Option<f64>,
+}
+
 #[derive(Debug, Clone)]
 pub struct TraceOutput {
     pub contours: Vec<Contour>,
     /// Detach mode: the image with the traced pixels made transparent.
     pub detached: Option<RgbaImage>,
+    /// Automatic Otsu threshold percentage used, when `auto_threshold` ran on a non-uniform
+    /// scalar field.
+    pub computed_threshold: Option<f64>,
+}
+
+/// Run despeckle, optional hole fill (`OuterEdge`), and optional largest-only filtering on a
+/// prebuilt row-major binary mask (`true` = foreground).
+pub fn process_binary_mask(
+    mask: &mut [bool],
+    w: u32,
+    h: u32,
+    options: &TraceOptions,
+) -> Result<(), RasterError> {
+    options.validate()?;
+    let (uw, uh) = (w as usize, h as usize);
+    let Some(expected) = uw.checked_mul(uh) else {
+        return Err(bad("trace: mask dimensions overflow"));
+    };
+    if mask.len() != expected {
+        return Err(bad("trace: mask length does not match dimensions"));
+    }
+    let fill_holes = options.mode == TraceMode::OuterEdge;
+    if uw > 0 && uh > 0 {
+        despeckle(mask, uw, uh, options.despeckle as usize, fill_holes);
+        if options.largest_only {
+            keep_largest_component(mask, uw, uh, fill_holes);
+        }
+    }
+    Ok(())
+}
+
+/// Process a prebuilt binary mask and extract its simplified closed contours using the exact
+/// same pipeline as [`trace`].
+pub fn trace_binary_mask(
+    mask: &mut [bool],
+    w: u32,
+    h: u32,
+    options: &TraceOptions,
+) -> Result<Vec<Contour>, RasterError> {
+    process_binary_mask(mask, w, h, options)?;
+    let (uw, uh) = (w as usize, h as usize);
+    if uw == 0 || uh == 0 {
+        return Ok(Vec::new());
+    }
+    extract_contours(mask, uw, uh, options.smoothing)
+}
+
+fn extract_contours(
+    mask: &[bool],
+    w: usize,
+    h: usize,
+    smoothing: f64,
+) -> Result<Vec<Contour>, RasterError> {
+    Ok(follow_boundaries(mask, w, h)?
+        .into_iter()
+        .filter_map(|points| {
+            let area = stencilcraft_geom::signed_area(&points);
+            let mut simplified = simplify(points.clone(), smoothing);
+            // A contour only a few pixels across can collapse or self-cross under the tolerance;
+            // keep its exact pixel outline rather than lose, flip, or twist it.
+            let kept = stencilcraft_geom::signed_area(&simplified);
+            if kept * area <= 0.0
+                || kept.abs() < area.abs() * 0.5
+                || (smoothing > 0.0 && has_strict_self_intersection(&simplified))
+            {
+                simplified = simplify(points, 0.0);
+            }
+            (simplified.len() >= 3).then_some(Contour {
+                hole: area < 0.0,
+                points: simplified,
+            })
+        })
+        .collect())
+}
+
+/// The pixels a trace with `options` would take (row-major, `true` = traced) plus the
+/// computed Otsu threshold percentage when `auto_threshold` applies.
+pub fn trace_mask_with_info(
+    pixels: &RgbaImage,
+    options: &TraceOptions,
+) -> Result<TraceMask, RasterError> {
+    options.validate()?;
+    let (w, h) = pixels.dimensions();
+    let (mut mask, computed_threshold) = foreground_with_threshold(pixels, options);
+    process_binary_mask(&mut mask, w, h, options)?;
+    Ok(TraceMask {
+        mask,
+        computed_threshold,
+    })
 }
 
 /// The pixels a trace with `options` would take (row-major, `true` = traced): the
-/// foreground after filtering and despeckle, with holes filled in outer-edge mode. A live
-/// preview paints this.
+/// foreground after filtering, despeckle, optional hole fill and largest-only selection.
+/// A live preview paints this.
 pub fn trace_mask(pixels: &RgbaImage, options: &TraceOptions) -> Result<Vec<bool>, RasterError> {
-    options.validate()?;
-    let (w, h) = (pixels.width() as usize, pixels.height() as usize);
-    let mut mask = foreground(pixels, options);
-    if w > 0 && h > 0 {
-        despeckle(
-            &mut mask,
-            w,
-            h,
-            options.despeckle as usize,
-            options.mode == TraceMode::OuterEdge,
-        );
-    }
-    Ok(mask)
+    trace_mask_with_info(pixels, options).map(|result| result.mask)
 }
 
 /// Whether any pixel of `pixels` is less than fully opaque.
@@ -158,9 +260,13 @@ pub fn trace(pixels: &RgbaImage, options: &TraceOptions) -> Result<TraceOutput, 
         return Ok(TraceOutput {
             contours: Vec::new(),
             detached: None,
+            computed_threshold: None,
         });
     }
-    let mask = trace_mask(pixels, options)?;
+    let TraceMask {
+        mask,
+        computed_threshold,
+    } = trace_mask_with_info(pixels, options)?;
     let detached = (options.mode == TraceMode::Detach).then(|| {
         let mut out = pixels.clone();
         for (pixel, &fg) in out.pixels_mut().zip(&mask) {
@@ -170,51 +276,19 @@ pub fn trace(pixels: &RgbaImage, options: &TraceOptions) -> Result<TraceOutput, 
         }
         out
     });
-    let contours = follow_boundaries(&mask, w, h)?
-        .into_iter()
-        .filter_map(|points| {
-            let area = stencilcraft_geom::signed_area(&points);
-            let mut simplified = simplify(points.clone(), options.smoothing);
-            // A contour only a few pixels across can collapse or self-cross under the tolerance;
-            // keep its exact pixel outline rather than lose, flip, or twist it.
-            let kept = stencilcraft_geom::signed_area(&simplified);
-            if kept * area <= 0.0
-                || kept.abs() < area.abs() * 0.5
-                || (options.smoothing > 0.0 && has_strict_self_intersection(&simplified))
-            {
-                simplified = simplify(points, 0.0);
-            }
-            (simplified.len() >= 3).then_some(Contour {
-                hole: area < 0.0,
-                points: simplified,
-            })
-        })
-        .collect();
-    Ok(TraceOutput { contours, detached })
+    let contours = extract_contours(&mask, w, h, options.smoothing)?;
+    Ok(TraceOutput {
+        contours,
+        detached,
+        computed_threshold,
+    })
 }
 
-fn foreground(pixels: &RgbaImage, options: &TraceOptions) -> Vec<bool> {
-    if options.alpha {
-        return pixels.pixels().map(|p| p[3] >= 128).collect();
-    }
-    if let Some(range) = options.colour_range {
-        return pixels
-            .pixels()
-            .map(|p| {
-                let (hue, saturation) = hue_saturation(p[0], p[1], p[2]);
-                let in_hue = if range.hue_min <= range.hue_max {
-                    (range.hue_min..=range.hue_max).contains(&hue)
-                } else {
-                    hue >= range.hue_min || hue <= range.hue_max
-                };
-                p[3] >= 128
-                    && saturation > 0.0
-                    && saturation * 100.0 >= range.min_saturation
-                    && in_hue
-            })
-            .collect();
-    }
+fn luminance_field(pixels: &RgbaImage, options: &TraceOptions) -> Vec<f32> {
     let (w, h) = (pixels.width() as usize, pixels.height() as usize);
+    if w == 0 || h == 0 {
+        return Vec::new();
+    }
     let mut lum: Vec<f32> = pixels
         .pixels()
         .map(|p| {
@@ -234,8 +308,220 @@ fn foreground(pixels: &RgbaImage, options: &TraceOptions) -> Vec<bool> {
     if radius(options.low_pass) > 0 {
         lum = blur(&lum, w, h, radius(options.low_pass));
     }
-    let threshold = (options.threshold / 100.0) as f32;
-    lum.into_iter().map(|value| value < threshold).collect()
+    lum
+}
+
+/// 3x3 Sobel gradient magnitude with clamped borders, mapped to `1.0 - mag` so strong edges
+/// sit near `0.0` and flat regions sit at `1.0`, matching the brightness threshold direction.
+fn sobel_field(lum: &[f32], w: usize, h: usize) -> Vec<f32> {
+    let Some(expected) = w.checked_mul(h) else {
+        return Vec::new();
+    };
+    if w == 0 || h == 0 || lum.len() != expected {
+        return Vec::new();
+    }
+    let max_x = (w - 1) as isize;
+    let max_y = (h - 1) as isize;
+    let sample = |x: isize, y: isize| -> f32 {
+        let cx = x.clamp(0, max_x) as usize;
+        let cy = y.clamp(0, max_y) as usize;
+        lum[cy * w + cx]
+    };
+    let mut out = vec![1.0_f32; expected];
+    for y in 0..h {
+        let iy = y as isize;
+        for x in 0..w {
+            let ix = x as isize;
+            let tl = sample(ix - 1, iy - 1);
+            let tm = sample(ix, iy - 1);
+            let tr = sample(ix + 1, iy - 1);
+            let ml = sample(ix - 1, iy);
+            let mr = sample(ix + 1, iy);
+            let bl = sample(ix - 1, iy + 1);
+            let bm = sample(ix, iy + 1);
+            let br = sample(ix + 1, iy + 1);
+            let gx = -tl - 2.0 * ml - bl + tr + 2.0 * mr + br;
+            let gy = -tl - 2.0 * tm - tr + bl + 2.0 * bm + br;
+            let mag = (gx.hypot(gy) / 4.0).clamp(0.0, 1.0);
+            out[y * w + x] = 1.0 - mag;
+        }
+    }
+    out
+}
+
+/// Otsu's between-class variance threshold (percent in `0.0..=100.0`) with mid-plateau
+/// tie-breaking. Returns `None` for empty or uniform fields.
+fn otsu_threshold_percent(values: &[f32]) -> Option<f64> {
+    if values.is_empty() {
+        return None;
+    }
+    let mut hist = [0_u64; 256];
+    for &v in values {
+        let clamped = if v.is_finite() {
+            v.clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        let bin = (clamped * 255.0).round() as usize;
+        hist[bin.min(255)] += 1;
+    }
+    let total = values.len() as u64;
+    let total_sum: f64 = hist
+        .iter()
+        .enumerate()
+        .map(|(bin, &count)| bin as f64 * count as f64)
+        .sum();
+    let mut w_b = 0_u64;
+    let mut sum_b = 0.0_f64;
+    let mut max_var = 0.0_f64;
+    let mut best_first = 0_usize;
+    let mut best_last = 0_usize;
+    for (t, &count) in hist.iter().enumerate().take(255) {
+        w_b += count;
+        if w_b == 0 {
+            continue;
+        }
+        let w_f = total - w_b;
+        if w_f == 0 {
+            break;
+        }
+        sum_b += t as f64 * count as f64;
+        let m_b = sum_b / w_b as f64;
+        let m_f = (total_sum - sum_b) / w_f as f64;
+        let diff = m_b - m_f;
+        let var = w_b as f64 * w_f as f64 * diff * diff;
+        let eps = max_var * 1e-12;
+        if var > max_var + eps {
+            max_var = var;
+            best_first = t;
+            best_last = t;
+        } else if max_var > 0.0 && var >= max_var - eps && t == best_last + 1 {
+            best_last = t;
+        }
+    }
+    if max_var <= 0.0 {
+        return None;
+    }
+    let mid = (best_first + best_last) as f64 * 0.5 + 0.5;
+    Some((mid / 255.0 * 100.0).clamp(0.0, 100.0))
+}
+
+fn foreground_with_threshold(
+    pixels: &RgbaImage,
+    options: &TraceOptions,
+) -> (Vec<bool>, Option<f64>) {
+    let (w, h) = (pixels.width() as usize, pixels.height() as usize);
+    if w == 0 || h == 0 {
+        return (Vec::new(), None);
+    }
+    if options.alpha {
+        return (pixels.pixels().map(|p| p[3] >= 128).collect(), None);
+    }
+    if let Some(range) = options.colour_range {
+        let mut mask: Vec<bool> = pixels
+            .pixels()
+            .map(|p| {
+                let (hue, saturation) = hue_saturation(p[0], p[1], p[2]);
+                let in_hue = if range.hue_min <= range.hue_max {
+                    (range.hue_min..=range.hue_max).contains(&hue)
+                } else {
+                    hue >= range.hue_min || hue <= range.hue_max
+                };
+                p[3] >= 128
+                    && saturation > 0.0
+                    && saturation * 100.0 >= range.min_saturation
+                    && in_hue
+            })
+            .collect();
+        if options.invert {
+            for fg in &mut mask {
+                *fg = !*fg;
+            }
+        }
+        return (mask, None);
+    }
+    let lum = luminance_field(pixels, options);
+    let field = if options.edges {
+        sobel_field(&lum, w, h)
+    } else {
+        lum
+    };
+    let computed = if options.auto_threshold {
+        otsu_threshold_percent(&field)
+    } else {
+        None
+    };
+    let threshold = (computed.unwrap_or(options.threshold) / 100.0) as f32;
+    let mut mask: Vec<bool> = field.into_iter().map(|value| value < threshold).collect();
+    if options.invert {
+        for fg in &mut mask {
+            *fg = !*fg;
+        }
+    }
+    (mask, computed)
+}
+
+/// Keep only the single largest enclosing 4-connected foreground region. When holes are not
+/// yet filled, rank components on a hole-filled copy and intersect back with `mask`, so
+/// `AllEdges` and `OuterEdge` select the exact same subject.
+fn keep_largest_component(mask: &mut [bool], w: usize, h: usize, already_filled: bool) {
+    let Some(expected) = w.checked_mul(h) else {
+        return;
+    };
+    if w == 0 || h == 0 || mask.len() != expected {
+        return;
+    }
+    let ranked: std::borrow::Cow<'_, [bool]> = if already_filled {
+        std::borrow::Cow::Borrowed(&*mask)
+    } else {
+        let mut filled = mask.to_vec();
+        despeckle(&mut filled, w, h, 0, true);
+        std::borrow::Cow::Owned(filled)
+    };
+    let mut seen = vec![false; expected];
+    let mut stack = Vec::new();
+    let mut region = Vec::new();
+    let mut best: Vec<usize> = Vec::new();
+    for start in 0..expected {
+        if seen[start] || !ranked[start] {
+            continue;
+        }
+        region.clear();
+        seen[start] = true;
+        stack.push(start);
+        while let Some(i) = stack.pop() {
+            region.push(i);
+            let (x, y) = (i % w, i / w);
+            let neighbours = [
+                (x > 0).then(|| i - 1),
+                (x + 1 < w).then(|| i + 1),
+                (y > 0).then(|| i - w),
+                (y + 1 < h).then(|| i + w),
+            ];
+            for n in neighbours.into_iter().flatten() {
+                if !seen[n] && ranked[n] {
+                    seen[n] = true;
+                    stack.push(n);
+                }
+            }
+        }
+        if region.len() > best.len() {
+            std::mem::swap(&mut best, &mut region);
+        }
+    }
+    if best.is_empty() {
+        mask.fill(false);
+        return;
+    }
+    let mut keep = vec![false; expected];
+    for i in best {
+        keep[i] = true;
+    }
+    for (slot, in_best) in mask.iter_mut().zip(keep) {
+        if !in_best {
+            *slot = false;
+        }
+    }
 }
 
 fn hue_saturation(r: u8, g: u8, b: u8) -> (f64, f64) {
@@ -1398,5 +1684,348 @@ mod tests {
         crossing[3].y += 10.0;
         crossing[4].y += 10.0;
         assert!(has_strict_self_intersection(&crossing));
+    }
+
+    fn rgba_image(w: u32, h: u32, f: impl Fn(u32, u32) -> [u8; 4]) -> RgbaImage {
+        craft_raster_codecs::common::Pixels::from_fn(w, h, |x, y| {
+            craft_raster_codecs::common::Pixel(f(x, y))
+        })
+    }
+
+    #[test]
+    fn otsu_bimodal_pure_black_and_white_picks_midpoint_50_percent() {
+        let img = rgba_image(20, 10, |x, _| {
+            if x < 10 {
+                [0, 0, 0, 255]
+            } else {
+                [255, 255, 255, 255]
+            }
+        });
+        let options = TraceOptions {
+            auto_threshold: true,
+            despeckle: 0,
+            ..TraceOptions::default()
+        };
+        let result = trace_mask_with_info(&img, &options).unwrap();
+        let computed = result.computed_threshold.unwrap();
+        assert!((computed - 50.0).abs() < 1e-6, "got {computed}");
+        assert!(result.mask[0]);
+        assert!(!result.mask[15]);
+    }
+
+    #[test]
+    fn otsu_two_tone_grays_separates_cleanly() {
+        let values: Vec<f32> = (0..100)
+            .map(|i| if i < 50 { 100.0 / 255.0 } else { 101.0 / 255.0 })
+            .collect();
+        let computed = otsu_threshold_percent(&values).unwrap();
+        let expected = 100.5 / 255.0 * 100.0;
+        assert!(
+            (computed - expected).abs() < 1e-6,
+            "got {computed}, expected {expected}"
+        );
+    }
+
+    #[test]
+    fn otsu_symmetric_trimodal_stays_on_contiguous_plateau() {
+        let mut values = Vec::with_capacity(300);
+        values.extend(std::iter::repeat_n(0.0_f32, 100));
+        values.extend(std::iter::repeat_n(127.0_f32 / 255.0, 50));
+        values.extend(std::iter::repeat_n(128.0_f32 / 255.0, 50));
+        values.extend(std::iter::repeat_n(1.0_f32, 100));
+        let computed = otsu_threshold_percent(&values).unwrap();
+        let bin_limit = 127.0 / 255.0 * 100.0;
+        assert!(
+            computed > 0.0 && computed < bin_limit,
+            "expected threshold on first contiguous plateau (0..{bin_limit:.2}), got {computed:.2}"
+        );
+    }
+
+    #[test]
+    fn otsu_uniform_image_returns_none_and_falls_back_to_threshold() {
+        let img = rgba_image(12, 12, |_, _| [128, 128, 128, 255]);
+        let low = TraceOptions {
+            auto_threshold: true,
+            threshold: 30.0,
+            despeckle: 0,
+            ..TraceOptions::default()
+        };
+        let high = TraceOptions {
+            threshold: 70.0,
+            ..low
+        };
+        let low_mask = trace_mask_with_info(&img, &low).unwrap();
+        assert_eq!(low_mask.computed_threshold, None);
+        assert!(low_mask.mask.iter().all(|&fg| !fg));
+
+        let high_mask = trace_mask_with_info(&img, &high).unwrap();
+        assert_eq!(high_mask.computed_threshold, None);
+        assert!(high_mask.mask.iter().all(|&fg| fg));
+    }
+
+    #[test]
+    fn otsu_works_after_high_pass_and_low_pass() {
+        let img = rgba_image(40, 20, |x, y| {
+            let bg = (120 + x * 3).min(240) as u8;
+            if (14..26).contains(&x) && (5..15).contains(&y) {
+                [20, 20, 20, 255]
+            } else {
+                [bg, bg, bg, 255]
+            }
+        });
+        let hp = trace_mask_with_info(
+            &img,
+            &TraceOptions {
+                high_pass: 4.0,
+                auto_threshold: true,
+                despeckle: 0,
+                ..TraceOptions::default()
+            },
+        )
+        .unwrap();
+        assert!(hp.computed_threshold.is_some());
+        assert!(hp.mask[10 * 40 + 20]);
+        assert!(!hp.mask[2 * 40 + 2]);
+
+        let lp = trace_mask_with_info(
+            &img,
+            &TraceOptions {
+                low_pass: 1.0,
+                auto_threshold: true,
+                despeckle: 0,
+                ..TraceOptions::default()
+            },
+        )
+        .unwrap();
+        assert!(lp.computed_threshold.is_some());
+        assert!(lp.mask[10 * 40 + 20]);
+    }
+
+    #[test]
+    fn sobel_clamps_borders_without_creating_fake_frame_on_white() {
+        let img = rgba_image(16, 16, |_, _| [255, 255, 255, 255]);
+        let options = TraceOptions {
+            edges: true,
+            threshold: 50.0,
+            despeckle: 0,
+            ..TraceOptions::default()
+        };
+        let mask = trace_mask(&img, &options).unwrap();
+        assert!(mask.iter().all(|&fg| !fg));
+        assert!(trace(&img, &options).unwrap().contours.is_empty());
+    }
+
+    #[test]
+    fn sobel_detects_step_edge_and_respects_threshold_direction() {
+        let img = rgba_image(20, 10, |x, _| {
+            if x < 10 {
+                [0, 0, 0, 255]
+            } else {
+                [255, 255, 255, 255]
+            }
+        });
+        let low = trace_mask(
+            &img,
+            &TraceOptions {
+                edges: true,
+                threshold: 30.0,
+                despeckle: 0,
+                ..TraceOptions::default()
+            },
+        )
+        .unwrap();
+        let high = trace_mask(
+            &img,
+            &TraceOptions {
+                edges: true,
+                threshold: 80.0,
+                despeckle: 0,
+                ..TraceOptions::default()
+            },
+        )
+        .unwrap();
+        let low_count = low.iter().filter(|&&fg| fg).count();
+        let high_count = high.iter().filter(|&&fg| fg).count();
+        assert!(low_count > 0 && high_count >= low_count);
+        assert!(!high[5 * 20], "flat left side stays background");
+        assert!(!high[5 * 20 + 19], "flat right side stays background");
+        assert!(high[5 * 20 + 10], "step edge is detected");
+    }
+
+    #[test]
+    fn sobel_handles_1x1_and_2x2_images_without_panic() {
+        for (w, h) in [(0, 0), (1, 1), (2, 2), (1, 5), (5, 1)] {
+            let img = rgba_image(w, h, |x, y| {
+                let v = if (x + y) % 2 == 0 { 0 } else { 255 };
+                [v, v, v, 255]
+            });
+            let out = trace(
+                &img,
+                &TraceOptions {
+                    edges: true,
+                    auto_threshold: true,
+                    despeckle: 0,
+                    ..TraceOptions::default()
+                },
+            );
+            assert!(out.is_ok(), "{w}x{h} failed: {out:?}");
+        }
+    }
+
+    #[test]
+    fn invert_traces_light_shape_on_dark_background() {
+        let img = rgba_image(20, 20, |x, y| {
+            if (6..14).contains(&x) && (6..14).contains(&y) {
+                [255, 255, 255, 255]
+            } else {
+                [0, 0, 0, 255]
+            }
+        });
+        let out = trace(
+            &img,
+            &TraceOptions {
+                invert: true,
+                despeckle: 0,
+                ..TraceOptions::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(out.contours.len(), 1);
+        assert!(!out.contours[0].hole);
+    }
+
+    #[test]
+    fn invert_detach_removes_exact_inverted_mask() {
+        let img = rgba_image(20, 20, |x, y| {
+            if (6..14).contains(&x) && (6..14).contains(&y) {
+                [255, 255, 255, 255]
+            } else {
+                [0, 0, 0, 255]
+            }
+        });
+        let out = trace(
+            &img,
+            &TraceOptions {
+                mode: TraceMode::Detach,
+                invert: true,
+                despeckle: 0,
+                ..TraceOptions::default()
+            },
+        )
+        .unwrap();
+        let detached = out.detached.unwrap();
+        assert_eq!(detached.get_pixel(10, 10).0[3], 0);
+        assert_eq!(detached.get_pixel(1, 1).0[3], 255);
+    }
+
+    #[test]
+    fn largest_only_keeps_single_largest_component_with_deterministic_tie_break() {
+        let tied = rgba_image(20, 10, |x, y| {
+            let a = (1..5).contains(&x) && (1..5).contains(&y);
+            let b = (10..14).contains(&x) && (1..5).contains(&y);
+            if a || b {
+                [0, 0, 0, 255]
+            } else {
+                [255, 255, 255, 255]
+            }
+        });
+        let options = TraceOptions {
+            largest_only: true,
+            despeckle: 0,
+            ..TraceOptions::default()
+        };
+        let mask = trace_mask(&tied, &options).unwrap();
+        assert!(mask[2 * 20 + 2], "top-left tied square is kept");
+        assert!(!mask[2 * 20 + 11], "later tied square is dropped");
+
+        let unequal = rgba_image(20, 20, |x, y| {
+            let small = (1..5).contains(&x) && (1..5).contains(&y);
+            let big = (1..7).contains(&x) && (10..16).contains(&y);
+            if small || big {
+                [0, 0, 0, 255]
+            } else {
+                [255, 255, 255, 255]
+            }
+        });
+        let mask = trace_mask(&unequal, &options).unwrap();
+        assert!(!mask[2 * 20 + 2]);
+        assert!(mask[12 * 20 + 3]);
+    }
+
+    #[test]
+    fn largest_only_ring_vs_small_square_matches_between_all_edges_and_outer_edge() {
+        // Hollow ring: 16x16 outer (256 px enclosed), 12x12 inner hole (112 ring px).
+        // Solid square: 12x12 (144 px > 112 ring px, < 256 px enclosed).
+        let img = rgba_image(40, 22, |x, y| {
+            let in_ring_outer = (2..18).contains(&x) && (2..18).contains(&y);
+            let in_ring_hole = (4..16).contains(&x) && (4..16).contains(&y);
+            let in_ring = in_ring_outer && !in_ring_hole;
+            let in_square = (22..34).contains(&x) && (4..16).contains(&y);
+            if in_ring || in_square {
+                [0, 0, 0, 255]
+            } else {
+                [255, 255, 255, 255]
+            }
+        });
+        let all = trace(
+            &img,
+            &TraceOptions {
+                mode: TraceMode::AllEdges,
+                largest_only: true,
+                despeckle: 0,
+                ..TraceOptions::default()
+            },
+        )
+        .unwrap();
+        let outer = trace(
+            &img,
+            &TraceOptions {
+                mode: TraceMode::OuterEdge,
+                largest_only: true,
+                despeckle: 0,
+                ..TraceOptions::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(all.contours.len(), 2, "ring outer + inner hole");
+        assert_eq!(outer.contours.len(), 1, "ring outer only");
+        let all_outer = all.contours.iter().find(|c| !c.hole).unwrap();
+        let max_x = all_outer.points.iter().map(|p| p.x).fold(0.0_f64, f64::max);
+        assert!(max_x < 20.0, "AllEdges selected ring, not square: {max_x}");
+        let outer_max_x = outer.contours[0]
+            .points
+            .iter()
+            .map(|p| p.x)
+            .fold(0.0_f64, f64::max);
+        assert!(
+            outer_max_x < 20.0,
+            "OuterEdge selected ring, not square: {outer_max_x}"
+        );
+    }
+
+    #[test]
+    fn alpha_mode_opaque_transparent_and_half_threshold_127_128() {
+        let opaque = rgba_image(4, 4, |_, _| [255, 255, 255, 255]);
+        assert!(!has_transparency(&opaque));
+        let opts = TraceOptions {
+            alpha: true,
+            invert: true,
+            despeckle: 0,
+            ..TraceOptions::default()
+        };
+        let opaque_mask = trace_mask(&opaque, &opts).unwrap();
+        assert!(opaque_mask.iter().all(|&fg| fg), "alpha ignores invert");
+
+        let clear = rgba_image(4, 4, |_, _| [0, 0, 0, 0]);
+        assert!(has_transparency(&clear));
+        assert!(trace(&clear, &opts).unwrap().contours.is_empty());
+
+        let half = rgba_image(4, 1, |x, _| match x {
+            0 => [0, 0, 0, 127],
+            1 => [0, 0, 0, 128],
+            _ => [255, 255, 255, 0],
+        });
+        let half_mask = trace_mask(&half, &opts).unwrap();
+        assert_eq!(half_mask, vec![false, true, false, false]);
     }
 }

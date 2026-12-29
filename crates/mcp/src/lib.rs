@@ -919,6 +919,11 @@ fn engine_tool_schema(command: &str) -> (serde_json::Value, serde_json::Value) {
                     "colour_range": {"type": ["object", "null"], "properties": {"hue_min": number, "hue_max": number, "min_saturation": number}},
                     "smoothing": number, "corner_threshold": number,
                     "mode": {"type": "string", "enum": ["all-edges", "outer-edge", "detach"]},
+                    "alpha": {"type": "boolean"},
+                    "auto_threshold": {"type": "boolean"},
+                    "edges": {"type": "boolean"},
+                    "invert": {"type": "boolean"},
+                    "largest_only": {"type": "boolean"},
                 }},
                 "style": {"type": "string", "enum": ["cut", "engrave"]},
             }),
@@ -1446,7 +1451,7 @@ const ENGINE_TOOLS: &[(&str, &str, &str)] = &[
     (
         "image_trace",
         "image.trace",
-        "Trace a placed image into closed cut paths. options: threshold (0-100 %), despeckle (px area), low_pass and high_pass (radius px, 0-50), colour_range {hue_min, hue_max, min_saturation}, smoothing (px tolerance), corner_threshold (degrees), mode (all-edges, outer-edge, detach). style: cut or engrave.",
+        "Trace a placed image into closed cut paths. options: threshold (0-100 %), despeckle (px area), low_pass and high_pass (radius px, 0-50), colour_range {hue_min, hue_max, min_saturation}, smoothing (px tolerance), corner_threshold (degrees), mode (all-edges, outer-edge, detach), alpha (bool, trace opaque pixels), auto_threshold (bool, Otsu over filtered field), edges (bool, Sobel edge magnitude), invert (bool, light art on dark background; ignored when alpha is true), largest_only (bool, keep only the largest enclosing region). style: cut or engrave.",
     ),
     (
         "image_remove_background",
@@ -3310,5 +3315,64 @@ mod tests {
             "<svg/>"
         );
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn mcp_image_trace_accepts_new_options() {
+        let dir = std::env::temp_dir().join(format!("sc-mcp-trace-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let png = dir.join("inv.png");
+        let pixels = craft_raster_codecs::common::Pixels::from_fn(24, 24, |x, y| {
+            if (6..18).contains(&x) && (6..18).contains(&y) {
+                craft_raster_codecs::common::Pixel([255, 255, 255, 255])
+            } else {
+                craft_raster_codecs::common::Pixel([0, 0, 0, 255])
+            }
+        });
+        std::fs::write(
+            &png,
+            craft_raster_codecs::common::encode_png(&pixels).unwrap(),
+        )
+        .unwrap();
+        let mut session = Session::default();
+        let imported = session
+            .handle_line(
+                &serde_json::json!({
+                    "id": 1,
+                    "method": "import.file",
+                    "params": {"path": png.to_string_lossy()}
+                })
+                .to_string(),
+            )
+            .unwrap()
+            .unwrap();
+        let imported: serde_json::Value = serde_json::from_str(&imported).unwrap();
+        assert_eq!(imported["ok"], true, "{imported}");
+        let id = imported["result"]["images"][0].as_u64().unwrap();
+        let reply = session
+            .handle_line(
+                &serde_json::json!({
+                    "id": 2,
+                    "method": "image.trace",
+                    "params": {
+                        "id": id,
+                        "options": {
+                            "alpha": false,
+                            "auto_threshold": true,
+                            "edges": false,
+                            "invert": true,
+                            "largest_only": true,
+                            "despeckle": 0
+                        }
+                    }
+                })
+                .to_string(),
+            )
+            .unwrap()
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(reply.contains("\"ok\":true"), "{reply}");
+        assert_eq!(session.engine.doc.shape_count(), 1);
     }
 }

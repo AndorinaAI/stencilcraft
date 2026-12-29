@@ -18,7 +18,8 @@ pub const TRACE_USAGE: &str =
     "usage: stencilcraft-cli trace --in IMAGE|DOC.stencilcraft --out DOC.stencilcraft [--image ID]
        [--threshold PCT] [--despeckle PX] [--low-pass PX] [--high-pass PX]
        [--hue MIN:MAX] [--min-saturation PCT] [--smoothing PX] [--corner DEG]
-       [--mode all|outer|detach] [--remove-background TOL] [--dpi N] [--engrave]
+       [--mode all|outer|detach] [--alpha] [--auto-threshold] [--edges] [--invert] [--largest-only]
+       [--remove-background TOL] [--dpi N] [--engrave]
   Traces the placed image (the last one, or --image ID) into closed cut contours.";
 
 fn flag_value<'a>(args: &'a [String], i: usize, flag: &str) -> Result<&'a str, String> {
@@ -146,7 +147,18 @@ pub fn import_command(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-pub fn trace_command(args: &[String]) -> Result<(), String> {
+struct ParsedTraceArgs {
+    help: bool,
+    input: Option<String>,
+    output: Option<String>,
+    image_id: Option<u64>,
+    options: TraceOptions,
+    background: Option<f64>,
+    dpi: Option<f64>,
+    style: CutStyle,
+}
+
+fn parse_trace_args(args: &[String]) -> Result<ParsedTraceArgs, String> {
     let (mut input, mut output, mut image_id) = (None, None, None);
     let mut options = TraceOptions::default();
     let mut background: Option<f64> = None;
@@ -200,6 +212,26 @@ pub fn trace_command(args: &[String]) -> Result<(), String> {
                     other => return Err(format!("--mode {other}: expected all, outer or detach")),
                 };
             }
+            "--alpha" => {
+                options.alpha = true;
+                advance = 1;
+            }
+            "--auto-threshold" => {
+                options.auto_threshold = true;
+                advance = 1;
+            }
+            "--edges" => {
+                options.edges = true;
+                advance = 1;
+            }
+            "--invert" => {
+                options.invert = true;
+                advance = 1;
+            }
+            "--largest-only" => {
+                options.largest_only = true;
+                advance = 1;
+            }
             "--remove-background" => background = Some(number(args, i, arg)?),
             "--dpi" => dpi = Some(number(args, i, arg)?),
             "--engrave" => {
@@ -207,8 +239,16 @@ pub fn trace_command(args: &[String]) -> Result<(), String> {
                 advance = 1;
             }
             "-h" | "--help" => {
-                println!("{TRACE_USAGE}");
-                return Ok(());
+                return Ok(ParsedTraceArgs {
+                    help: true,
+                    input: None,
+                    output: None,
+                    image_id: None,
+                    options,
+                    background: None,
+                    dpi: None,
+                    style,
+                });
             }
             other => return Err(format!("trace: unknown argument {other}")),
         }
@@ -218,6 +258,34 @@ pub fn trace_command(args: &[String]) -> Result<(), String> {
         min_saturation,
         ..r
     });
+    Ok(ParsedTraceArgs {
+        help: false,
+        input,
+        output,
+        image_id,
+        options,
+        background,
+        dpi,
+        style,
+    })
+}
+
+pub fn trace_command(args: &[String]) -> Result<(), String> {
+    let parsed = parse_trace_args(args)?;
+    if parsed.help {
+        println!("{TRACE_USAGE}");
+        return Ok(());
+    }
+    let ParsedTraceArgs {
+        help: _,
+        input,
+        output,
+        image_id,
+        options,
+        background,
+        dpi,
+        style,
+    } = parsed;
     let input = input.ok_or("trace: --in FILE is required")?;
     let output = output.ok_or("trace: --out FILE.stencilcraft is required")?;
     let is_native = std::path::Path::new(&input)
@@ -259,4 +327,33 @@ pub fn trace_command(args: &[String]) -> Result<(), String> {
     stencilcraft_doc::save_to(&engine.doc, &output).map_err(|e| e.to_string())?;
     println!("traced {added} closed contours from image {id}: {output}");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_trace_args_supports_new_boolean_flags() {
+        let args: Vec<String> = [
+            "--in",
+            "in.png",
+            "--out",
+            "out.stencilcraft",
+            "--alpha",
+            "--auto-threshold",
+            "--edges",
+            "--invert",
+            "--largest-only",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
+        let parsed = parse_trace_args(&args).unwrap();
+        assert!(parsed.options.alpha);
+        assert!(parsed.options.auto_threshold);
+        assert!(parsed.options.edges);
+        assert!(parsed.options.invert);
+        assert!(parsed.options.largest_only);
+    }
 }

@@ -343,6 +343,8 @@ pub enum Command {
         options: stencilcraft_raster::TraceOptions,
         #[serde(default)]
         area: Option<[f64; 4]>,
+        #[serde(default)]
+        merge: stencilcraft_raster::ColourMerge,
     },
     #[serde(rename = "image.trace")]
     ImageTrace {
@@ -1948,7 +1950,8 @@ impl Engine {
                 ignore,
                 options,
                 area,
-            } => self.trace_colours(id, &colours, &ignore, &options, area),
+                merge,
+            } => self.trace_colours(id, &colours, &ignore, &options, area, merge),
             Command::ImageRectify {
                 id,
                 corners,
@@ -3306,6 +3309,7 @@ impl Engine {
         ignore: &[String],
         options: &stencilcraft_raster::TraceOptions,
         area: Option<[f64; 4]>,
+        merge: stencilcraft_raster::ColourMerge,
     ) -> Result<Effect, EngineError> {
         const NAME: &str = "image.trace-colours";
         let parse = |list: &[String]| -> Result<Vec<[u8; 3]>, EngineError> {
@@ -3340,8 +3344,11 @@ impl Engine {
             }
             None => (pixels, 0, 0),
         };
-        let masks = stencilcraft_raster::colour_masks(&source, &all).map_err(invalid(NAME))?;
-        // The masks are black on white: a brightness trace at 50 % takes exactly them.
+        let owners = stencilcraft_raster::colour_owners(&source, &all).map_err(invalid(NAME))?;
+        let (cw, ch) = source.dimensions();
+        let groups =
+            stencilcraft_raster::merged_colour_masks(&owners, (cw, ch), &all, rgb.len(), merge)
+                .map_err(invalid(NAME))?;
         let options = stencilcraft_raster::TraceOptions {
             threshold: 50.0,
             colour_range: None,
@@ -3353,6 +3360,11 @@ impl Engine {
                 }
                 _ => stencilcraft_raster::TraceMode::AllEdges,
             },
+            alpha: false,
+            auto_threshold: false,
+            edges: false,
+            invert: false,
+            largest_only: false,
             ..*options
         };
         let (sx, sy) = (
@@ -3365,10 +3377,11 @@ impl Engine {
             turn * kurbo::Point::new(image.x_mm + (p.x + fx) * sx, image.y_mm + (p.y + fy) * sy)
         };
         let mut ids = Vec::new();
-        for (colour, mask) in rgb.iter().zip(&masks) {
-            let traced = stencilcraft_raster::trace(mask, &options).map_err(invalid(NAME))?;
+        for (colour, mut mask) in groups {
+            let contours = stencilcraft_raster::trace_binary_mask(&mut mask, cw, ch, &options)
+                .map_err(invalid(NAME))?;
             let mut path = kurbo::BezPath::new();
-            for contour in &traced.contours {
+            for contour in &contours {
                 path.extend(stencilcraft_raster::contour_path(
                     contour,
                     options.corner_threshold,
@@ -3378,7 +3391,7 @@ impl Engine {
             if path.elements().is_empty() {
                 continue;
             }
-            let hex = stencilcraft_raster::hex(*colour);
+            let hex = stencilcraft_raster::hex(colour);
             self.doc
                 .layers
                 .push(stencilcraft_doc::Layer::new(hex.clone()));
@@ -7211,6 +7224,7 @@ mod tests {
                 ignore: vec!["#ffffff".into()],
                 options: Default::default(),
                 area: None,
+                merge: Default::default(),
             })
             .unwrap()
         else {
@@ -7236,6 +7250,7 @@ mod tests {
                         ignore: Vec::new(),
                         options: Default::default(),
                         area: None,
+                        merge: Default::default(),
                     })
                     .is_err()
             );
@@ -7616,6 +7631,192 @@ mod tests {
             "removing the image drops it from the raster operation"
         );
         engine.doc.validate().expect("the document stays valid");
+    }
+
+    #[test]
+    fn image_trace_with_auto_threshold_edges_invert_and_largest_only() {
+        use craft_raster_codecs::common::{Pixel, Pixels};
+        // Dark background with a large white square and a smaller white square.
+        let pixels = Pixels::from_fn(40, 24, |x, y| {
+            let big = (3..17).contains(&x) && (4..18).contains(&y);
+            let small = (25..31).contains(&x) && (8..14).contains(&y);
+            if big || small {
+                Pixel([255, 255, 255, 255])
+            } else {
+                Pixel([0, 0, 0, 255])
+            }
+        });
+        let placed = stencilcraft_raster::place(&pixels, "inv", 254.0).unwrap();
+        let mut engine = Engine::default();
+        let Effect::ImageAdded { id } = engine.run(Command::ImagePlace { image: placed }).unwrap()
+        else {
+            panic!("expected ImageAdded");
+        };
+        let options = stencilcraft_raster::TraceOptions {
+            auto_threshold: true,
+            invert: true,
+            largest_only: true,
+            despeckle: 0,
+            ..stencilcraft_raster::TraceOptions::default()
+        };
+        let Effect::ShapesAdded { ids } = engine
+            .run(Command::ImageTrace {
+                id,
+                options,
+                style: CutStyle::Cut,
+                area: None,
+                compound: false,
+            })
+            .unwrap()
+        else {
+            panic!("expected ShapesAdded");
+        };
+        assert_eq!(ids.len(), 1, "largest_only keeps only the big white square");
+        let b = engine.doc.get_shape(ids[0]).unwrap().bounds().unwrap();
+        assert!(b.x1 < 2.0, "kept the big square on the left: {b:?}");
+
+        // Edge detection on the same bimodal image finds edges around both white squares.
+        let edge_options = stencilcraft_raster::TraceOptions {
+            auto_threshold: true,
+            edges: true,
+            despeckle: 0,
+            ..stencilcraft_raster::TraceOptions::default()
+        };
+        let Effect::ShapesAdded { ids: edge_ids } = engine
+            .run(Command::ImageTrace {
+                id,
+                options: edge_options,
+                style: CutStyle::Cut,
+                area: None,
+                compound: false,
+            })
+            .unwrap()
+        else {
+            panic!("expected ShapesAdded");
+        };
+        assert!(!edge_ids.is_empty());
+    }
+
+    #[test]
+    fn image_trace_colours_ignores_alpha_edges_auto_invert_and_largest_only() {
+        use craft_raster_codecs::common::{Pixel, Pixels};
+        let pixels = Pixels::from_fn(40, 20, |x, y| {
+            if !(3..37).contains(&x) || !(3..17).contains(&y) {
+                Pixel([255, 255, 255, 255])
+            } else if x < 20 {
+                Pixel([220, 20, 20, 255])
+            } else {
+                Pixel([20, 20, 220, 255])
+            }
+        });
+        let placed = stencilcraft_raster::place(&pixels, "cols", 254.0).unwrap();
+        let mut engine = Engine::default();
+        let Effect::ImageAdded { id } = engine.run(Command::ImagePlace { image: placed }).unwrap()
+        else {
+            panic!("expected ImageAdded");
+        };
+        let tainted = stencilcraft_raster::TraceOptions {
+            alpha: true,
+            auto_threshold: true,
+            edges: true,
+            invert: true,
+            largest_only: true,
+            despeckle: 0,
+            ..stencilcraft_raster::TraceOptions::default()
+        };
+        let Effect::ShapesAdded { ids } = engine
+            .run(Command::ImageTraceColours {
+                id,
+                colours: vec!["#dc1414".to_string(), "#1414dc".to_string()],
+                ignore: vec!["#ffffff".to_string()],
+                options: tainted,
+                area: None,
+                merge: Default::default(),
+            })
+            .unwrap()
+        else {
+            panic!("expected ShapesAdded");
+        };
+        assert_eq!(ids.len(), 2, "both colour masks trace independently");
+    }
+
+    #[test]
+    fn image_trace_colours_merges_touching_gradient_into_single_layer() {
+        use craft_raster_codecs::common::{Pixel, Pixels};
+        let bg = [255, 255, 255];
+        let b0 = [16, 42, 88];
+        let b1 = [28, 68, 130];
+        let b2 = [46, 98, 170];
+        let pixels = Pixels::from_fn(40, 20, |x, y| {
+            let rgb = if (4..16).contains(&y) && (5..35).contains(&x) {
+                match (x - 5) / 10 {
+                    0 => b0,
+                    1 => b1,
+                    _ => b2,
+                }
+            } else {
+                bg
+            };
+            Pixel([rgb[0], rgb[1], rgb[2], 255])
+        });
+        let placed = stencilcraft_raster::place(&pixels, "grad", 254.0).unwrap();
+        let mut engine = Engine::default();
+        let Effect::ImageAdded { id } = engine.run(Command::ImagePlace { image: placed }).unwrap()
+        else {
+            panic!("expected ImageAdded");
+        };
+        let colours = vec![
+            stencilcraft_raster::hex(b0),
+            stencilcraft_raster::hex(b1),
+            stencilcraft_raster::hex(b2),
+        ];
+        let ignore = vec![stencilcraft_raster::hex(bg)];
+        let Effect::ShapesAdded { ids: separate } = engine
+            .run(Command::ImageTraceColours {
+                id,
+                colours: colours.clone(),
+                ignore: ignore.clone(),
+                options: Default::default(),
+                area: None,
+                merge: Default::default(),
+            })
+            .unwrap()
+        else {
+            panic!("expected ShapesAdded");
+        };
+        assert_eq!(separate.len(), 3, "zero merge keeps all 3 gradient bands");
+
+        let Effect::ShapesAdded { ids: merged } = engine
+            .run(Command::ImageTraceColours {
+                id,
+                colours,
+                ignore,
+                options: Default::default(),
+                area: None,
+                merge: stencilcraft_raster::ColourMerge {
+                    tolerance: 35.0,
+                    combine_all: false,
+                },
+            })
+            .unwrap()
+        else {
+            panic!("expected ShapesAdded");
+        };
+        assert_eq!(merged.len(), 1, "gradient bands merge into 1 cut layer");
+    }
+
+    #[test]
+    fn trace_options_legacy_json_deserializes_with_defaults() {
+        let legacy = r#"{"threshold": 42.0, "despeckle": 3, "mode": "outer-edge"}"#;
+        let opts: stencilcraft_raster::TraceOptions = serde_json::from_str(legacy).unwrap();
+        assert_eq!(opts.threshold, 42.0);
+        assert_eq!(opts.despeckle, 3);
+        assert_eq!(opts.mode, stencilcraft_raster::TraceMode::OuterEdge);
+        assert!(!opts.alpha);
+        assert!(!opts.auto_threshold);
+        assert!(!opts.edges);
+        assert!(!opts.invert);
+        assert!(!opts.largest_only);
     }
 
     #[test]

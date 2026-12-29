@@ -585,6 +585,11 @@ or PDF, is read as that format; other content that is not HP-GL is an error.
 | `smoothing` | 0–50 px | 1 | simplification tolerance (0 keeps the pixel staircase) |
 | `corner_threshold` | 0–180° | 60 | vertices turning at least this much stay sharp; others are rounded |
 | `mode` | `all-edges`, `outer-edge`, `detach` | `all-edges` | outlines and holes; outlines only; or trace and remove the traced pixels from the image |
+| `alpha` | boolean | `false` | trace opaque pixels (`alpha >= 128`); overrides `colour_range`, `edges`, `auto_threshold`, `invert`, `threshold`, and filters |
+| `auto_threshold` | boolean | `false` | pick the threshold automatically with Otsu's method on the filtered scalar field (falls back to `threshold` on uniform images) |
+| `edges` | boolean | `false` | trace border-clamped 3x3 Sobel edge magnitude instead of brightness |
+| `invert` | boolean | `false` | invert the binary mask before despeckle, largest-only selection, and hole fill (ignored when `alpha` is `true`) |
+| `largest_only` | boolean | `false` | keep only the single largest enclosing foreground region (holes filled for ranking, intersected back with the mask) |
 
 `style` is `cut` (default) or `engrave`. Outer contours have positive shoelace area in
 document coordinates (y down) and holes negative. `image_remove_background` flood-fills

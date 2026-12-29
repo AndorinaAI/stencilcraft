@@ -169,11 +169,7 @@ impl StencilApp {
         self.bezier_gesture_base = None;
         self.bezier_live_path = None;
         self.effect_preview = None;
-        self.panels.trace.picking = false;
-        self.panels.trace.area = None;
-        self.trace_preview = None;
-        self.trace_area_drag = None;
-        self.trace_area_grab = None;
+        self.clear_trace_area();
         self.erase_colour.picking = false;
         self.pixscan.picking = false;
         self.group_name_draft = None;

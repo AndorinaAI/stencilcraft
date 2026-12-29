@@ -8,6 +8,7 @@ use craft_ui::buttons::Button;
 use craft_ui::choice::{Checkbox, Segmented};
 use craft_ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _};
 use craft_ui::layout_components::Row;
+use craft_ui::pickers::Select;
 use craft_ui::sections::{Panel, Section};
 use craft_ui::value_drag::Slider;
 use eframe::egui;
@@ -21,14 +22,35 @@ use crate::panels::{button, hint, labelled, number_enabled};
 /// The smallest trace area side, millimetres; a smaller drag is treated as a click.
 const MIN_AREA_MM: f64 = 0.5;
 
+/// Detection source used to build the binary trace mask.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TraceSource {
+    #[default]
+    Brightness,
+    Edges,
+    Alpha,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct TraceDraft {
     /// The trace area in millimetres: x, y, width, height.
     pub area: Option<[f64; 4]>,
     /// The next canvas drag sets the trace area.
     pub picking: bool,
-    /// Percent: pixels darker than this are traced (Silhouette's default 45 %).
+    /// When `true`, trace by colour palette instead of single-mask detection.
+    pub by_colour: bool,
+    /// Detection source for single-mask mode: luminance brightness, Sobel edges, or alpha.
+    pub source: TraceSource,
+    /// Selected output mode, used consistently in live preview and on commit.
+    pub mode: TraceMode,
+    /// Use Otsu's method on the filtered scalar field instead of `threshold`.
+    pub auto_threshold: bool,
+    /// Percent: pixels darker than this are traced (default 45 %).
     pub threshold: f64,
+    /// Invert the binary mask (for light artwork on dark backgrounds). Ignored in Alpha mode.
+    pub invert: bool,
+    /// Keep only the single largest enclosing foreground region.
+    pub largest_only: bool,
     /// Islands and holes smaller than this many pixels are ignored.
     pub despeckle: f64,
     pub high_pass_on: bool,
@@ -37,11 +59,16 @@ pub struct TraceDraft {
     pub low_pass: f64,
     /// Preview as outlines over the dimmed image instead of a solid fill.
     pub outline_preview: bool,
-    /// Silhouette's Trace Quality, Low (0) to Max (4): how closely the outlines follow the
-    /// pixels.
+    /// Trace quality, Low (0) to Max (4): how closely the outlines follow the pixels.
     pub quality: u8,
     /// Trace by Colour: how many colours Find Colours looks for.
     pub colour_count: f64,
+    /// Trace by Colour: Oklab step tolerance (0-100 %) for merging touching ticked colours.
+    pub colour_merge: f64,
+    /// Trace by Colour: combine every ticked colour into one single layer.
+    pub combine_colours: bool,
+    /// Background colour detected on the image border, used by the quick `All` button.
+    pub background_colour: Option<[u8; 3]>,
     /// The colours found under the area, and whether each is traced (else it is background).
     pub palette: Vec<([u8; 3], bool)>,
 }
@@ -123,10 +150,19 @@ impl Default for TraceDraft {
     fn default() -> Self {
         Self {
             colour_count: 4.0,
+            colour_merge: 0.0,
+            combine_colours: false,
+            background_colour: None,
             palette: Vec::new(),
             area: None,
             picking: false,
+            by_colour: false,
+            source: TraceSource::Brightness,
+            mode: TraceMode::AllEdges,
+            auto_threshold: false,
             threshold: 45.0,
+            invert: false,
+            largest_only: false,
             despeckle: 0.0,
             high_pass_on: false,
             high_pass: 2.0,
@@ -146,19 +182,71 @@ fn finite_in(value: f64, lo: f64, hi: f64, fallback: f64) -> f64 {
     }
 }
 
+/// When turning Auto threshold off, copy the live computed value into `threshold` so the
+/// preview does not jump unexpectedly.
+fn apply_auto_toggle(draft: &mut TraceDraft, was_auto: bool, computed_threshold: Option<f64>) {
+    if was_auto
+        && !draft.auto_threshold
+        && let Some(value) = computed_threshold
+        && value.is_finite()
+    {
+        draft.threshold = value.clamp(0.0, 100.0);
+    }
+}
+
 impl TraceDraft {
+    /// Effective output mode: `Detach` is not supported in multi-colour mode.
+    pub fn effective_mode(&self) -> TraceMode {
+        if self.by_colour && self.mode == TraceMode::Detach {
+            TraceMode::AllEdges
+        } else {
+            self.mode
+        }
+    }
+
+    /// Validated colour-merge options for preview and commit.
+    pub fn colour_merge_settings(&self) -> stencilcraft_raster::ColourMerge {
+        stencilcraft_raster::ColourMerge {
+            tolerance: finite_in(self.colour_merge, 0.0, 100.0, 0.0),
+            combine_all: self.combine_colours,
+        }
+    }
+
+    /// Clean options used by both live preview and commit in Trace by Colour mode.
+    pub fn colour_options(&self) -> TraceOptions {
+        TraceOptions {
+            threshold: 50.0,
+            despeckle: finite_in(self.despeckle, 0.0, 10_000.0, 0.0).round() as u32,
+            high_pass: 0.0,
+            low_pass: 0.0,
+            colour_range: None,
+            smoothing: QUALITY_SMOOTHING
+                .get(usize::from(self.quality))
+                .copied()
+                .unwrap_or(1.0),
+            mode: self.effective_mode(),
+            alpha: false,
+            auto_threshold: false,
+            edges: false,
+            invert: false,
+            largest_only: false,
+            ..TraceOptions::default()
+        }
+    }
+
     /// Engine trace options for `mode`, every value brought into range.
     pub fn options(&self, mode: TraceMode) -> TraceOptions {
+        let is_alpha = self.source == TraceSource::Alpha;
         TraceOptions {
             threshold: finite_in(self.threshold, 0.0, 100.0, 45.0),
             // In range after the clamp, so the cast is exact.
             despeckle: finite_in(self.despeckle, 0.0, 10_000.0, 0.0).round() as u32,
-            high_pass: if self.high_pass_on {
+            high_pass: if !is_alpha && self.high_pass_on {
                 finite_in(self.high_pass, 0.0, 50.0, 0.0)
             } else {
                 0.0
             },
-            low_pass: if self.low_pass_on {
+            low_pass: if !is_alpha && self.low_pass_on {
                 finite_in(self.low_pass, 0.0, 50.0, 0.0)
             } else {
                 0.0
@@ -168,6 +256,11 @@ impl TraceDraft {
                 .get(usize::from(self.quality))
                 .copied()
                 .unwrap_or(1.0),
+            alpha: is_alpha,
+            auto_threshold: !is_alpha && self.auto_threshold,
+            edges: self.source == TraceSource::Edges,
+            invert: !is_alpha && self.invert,
+            largest_only: self.largest_only,
             ..TraceOptions::default()
         }
     }
@@ -215,11 +308,12 @@ pub fn images_under(doc: &stencilcraft_doc::Document, [x, y, w, h]: [f64; 4]) ->
         .collect()
 }
 
-/// One image's part of the preview: the crop's corners and its yellow mask or outlines.
+/// One image's part of the preview: the crop's corners and its mask texture or coloured
+/// outline groups.
 pub struct PreviewPiece {
     pub corners: [Point; 4],
     pub mask: Option<egui::TextureHandle>,
-    pub outlines: Vec<BezPath>,
+    pub outlines: Vec<(egui::Color32, Vec<BezPath>)>,
 }
 
 /// What the preview was built from, so it is rebuilt only when that changes.
@@ -230,12 +324,44 @@ struct PreviewKey {
     options: TraceOptions,
     outline: bool,
     preview_colour: egui::Color32,
+    colour_palette: Option<Vec<([u8; 3], bool)>>,
+    colour_merge: stencilcraft_raster::ColourMerge,
 }
 
 pub struct TracePreview {
     key: PreviewKey,
     pub pieces: Vec<PreviewPiece>,
     pub error: Option<String>,
+    pub computed_threshold: Option<f64>,
+    pub has_transparency: bool,
+    pub colour_layers: usize,
+}
+
+struct BuiltPiece {
+    piece: PreviewPiece,
+    computed_threshold: Option<f64>,
+    has_transparency: bool,
+    colour_layers: usize,
+}
+
+fn colour_outline_stroke(rgb: [u8; 3]) -> egui::Color32 {
+    let luma = 0.299 * f32::from(rgb[0]) + 0.587 * f32::from(rgb[1]) + 0.114 * f32::from(rgb[2]);
+    if luma > 200.0 {
+        // Near-white outlines disappear over the semi-transparent white veil in Outline view.
+        egui::Color32::from_rgb(70, 70, 70)
+    } else {
+        egui::Color32::from_rgb(rgb[0], rgb[1], rgb[2])
+    }
+}
+
+fn blend_with_highlight(rgb: [u8; 3], highlight: egui::Color32) -> egui::Color32 {
+    let mix = |a: u8, b: u8| -> u8 { ((u16::from(a) * 55 + u16::from(b) * 45) / 100) as u8 };
+    egui::Color32::from_rgba_unmultiplied(
+        mix(rgb[0], highlight.r()),
+        mix(rgb[1], highlight.g()),
+        mix(rgb[2], highlight.b()),
+        235,
+    )
 }
 
 fn preview_key(
@@ -244,6 +370,8 @@ fn preview_key(
     options: TraceOptions,
     outline: bool,
     preview_colour: egui::Color32,
+    colour_palette: Option<Vec<([u8; 3], bool)>>,
+    colour_merge: stencilcraft_raster::ColourMerge,
 ) -> PreviewKey {
     let under = images_under(doc, area);
     PreviewKey {
@@ -263,8 +391,12 @@ fn preview_key(
         options,
         outline,
         preview_colour,
+        colour_palette,
+        colour_merge,
     }
 }
+
+type ColourPreviewCfg<'a> = (&'a [([u8; 3], bool)], stencilcraft_raster::ColourMerge);
 
 fn build_piece(
     ctx: &egui::Context,
@@ -273,11 +405,13 @@ fn build_piece(
     options: &TraceOptions,
     outline: bool,
     preview_colour: egui::Color32,
-) -> Result<Option<PreviewPiece>, String> {
+    colour_cfg: Option<ColourPreviewCfg<'_>>,
+) -> Result<Option<BuiltPiece>, String> {
     let pixels = stencilcraft_raster::image_pixels(image).map_err(|e| e.to_string())?;
     let Some((crop, ox, oy)) = stencilcraft_raster::crop_to_area(image, &pixels, area) else {
         return Ok(None);
     };
+    let has_transparency = stencilcraft_raster::has_transparency(&crop);
     let (sx, sy) = (
         image.width_mm / f64::from(image.width_px.max(1)),
         image.height_mm / f64::from(image.height_px.max(1)),
@@ -290,21 +424,201 @@ fn build_piece(
     let (cw, ch) = crop.dimensions();
     let corners = area_corners([local_x0, local_y0, f64::from(cw) * sx, f64::from(ch) * sy])
         .map(|p| image.to_world(p));
+    let map = |p: Point| image.to_world(Point::new(local_x0 + p.x * sx, local_y0 + p.y * sy));
+
+    if let Some((palette, merge)) = colour_cfg {
+        let mut all: Vec<[u8; 3]> = palette
+            .iter()
+            .filter(|(_, on)| *on)
+            .map(|(rgb, _)| *rgb)
+            .collect();
+        let ticked_count = all.len();
+        all.extend(palette.iter().filter(|(_, on)| !*on).map(|(rgb, _)| *rgb));
+        let (Ok(w), Ok(h)) = (usize::try_from(cw), usize::try_from(ch)) else {
+            return Ok(None);
+        };
+        let total = w.saturating_mul(h);
+        let veil = egui::Color32::from_white_alpha(195);
+        if ticked_count == 0 {
+            if outline {
+                return Ok(Some(BuiltPiece {
+                    piece: PreviewPiece {
+                        corners,
+                        mask: None,
+                        outlines: Vec::new(),
+                    },
+                    computed_threshold: None,
+                    has_transparency,
+                    colour_layers: 0,
+                }));
+            }
+            let colour = egui::ColorImage {
+                size: [w, h],
+                pixels: vec![veil; total],
+                source_size: egui::vec2(w as f32, h as f32),
+            };
+            let texture = ctx.load_texture(
+                format!("trace-preview-{}", image.id),
+                colour,
+                egui::TextureOptions::NEAREST,
+            );
+            return Ok(Some(BuiltPiece {
+                piece: PreviewPiece {
+                    corners,
+                    mask: Some(texture),
+                    outlines: Vec::new(),
+                },
+                computed_threshold: None,
+                has_transparency,
+                colour_layers: 0,
+            }));
+        }
+        let owners = stencilcraft_raster::colour_owners(&crop, &all).map_err(|e| e.to_string())?;
+        let merged =
+            stencilcraft_raster::merged_colour_masks(&owners, (cw, ch), &all, ticked_count, merge)
+                .map_err(|e| e.to_string())?;
+        if outline {
+            let mut active: Vec<([u8; 3], Vec<BezPath>)> = Vec::with_capacity(merged.len());
+            for (rep_rgb, mut mask) in merged {
+                let contours = stencilcraft_raster::trace_binary_mask(&mut mask, cw, ch, options)
+                    .map_err(|e| e.to_string())?;
+                let paths: Vec<BezPath> = contours
+                    .iter()
+                    .map(|c| stencilcraft_raster::contour_path(c, options.corner_threshold, map))
+                    .collect();
+                if !paths.is_empty() {
+                    active.push((rep_rgb, paths));
+                }
+            }
+            let colour_layers = active.len();
+            let single = colour_layers == 1;
+            let groups = active
+                .into_iter()
+                .map(|(rgb, paths)| {
+                    let stroke = if single {
+                        preview_colour
+                    } else {
+                        colour_outline_stroke(rgb)
+                    };
+                    (stroke, paths)
+                })
+                .collect();
+            return Ok(Some(BuiltPiece {
+                piece: PreviewPiece {
+                    corners,
+                    mask: None,
+                    outlines: groups,
+                },
+                computed_threshold: None,
+                has_transparency,
+                colour_layers,
+            }));
+        }
+        let mut group_owner: Vec<Option<u8>> = vec![None; total];
+        let mut active_rgbs: Vec<[u8; 3]> = Vec::new();
+        for (rep_rgb, mut mask) in merged {
+            stencilcraft_raster::process_binary_mask(&mut mask, cw, ch, options)
+                .map_err(|e| e.to_string())?;
+            if !mask.iter().any(|&on| on) {
+                continue;
+            }
+            let Ok(group_idx) = u8::try_from(active_rgbs.len()) else {
+                continue;
+            };
+            active_rgbs.push(rep_rgb);
+            for (slot, on) in group_owner.iter_mut().zip(mask) {
+                if on {
+                    *slot = Some(group_idx);
+                }
+            }
+        }
+        let colour_layers = active_rgbs.len();
+        let mut colour_pixels = vec![veil; total];
+        if colour_layers == 1 {
+            for (slot, owner) in colour_pixels.iter_mut().zip(&group_owner) {
+                if owner.is_some() {
+                    *slot = preview_colour;
+                }
+            }
+        } else if colour_layers > 1 {
+            let fills: Vec<egui::Color32> = active_rgbs
+                .iter()
+                .map(|&rgb| blend_with_highlight(rgb, preview_colour))
+                .collect();
+            for y in 0..h {
+                for x in 0..w {
+                    let i = y * w + x;
+                    let Some(g) = group_owner[i] else {
+                        continue;
+                    };
+                    let mut is_border = x == 0 || y == 0 || x + 1 == w || y + 1 == h;
+                    if !is_border {
+                        'neighbors: for dy in -1_isize..=1 {
+                            for dx in -1_isize..=1 {
+                                if dx == 0 && dy == 0 {
+                                    continue;
+                                }
+                                let nx = (x as isize + dx) as usize;
+                                let ny = (y as isize + dy) as usize;
+                                if group_owner[ny * w + nx] != Some(g) {
+                                    is_border = true;
+                                    break 'neighbors;
+                                }
+                            }
+                        }
+                    }
+                    colour_pixels[i] = if is_border {
+                        preview_colour
+                    } else {
+                        fills[usize::from(g)]
+                    };
+                }
+            }
+        }
+        let colour = egui::ColorImage {
+            size: [w, h],
+            pixels: colour_pixels,
+            source_size: egui::vec2(w as f32, h as f32),
+        };
+        let texture = ctx.load_texture(
+            format!("trace-preview-{}", image.id),
+            colour,
+            egui::TextureOptions::NEAREST,
+        );
+        return Ok(Some(BuiltPiece {
+            piece: PreviewPiece {
+                corners,
+                mask: Some(texture),
+                outlines: Vec::new(),
+            },
+            computed_threshold: None,
+            has_transparency,
+            colour_layers,
+        }));
+    }
+
     if outline {
         let traced = stencilcraft_raster::trace(&crop, options).map_err(|e| e.to_string())?;
-        let map = |p: Point| image.to_world(Point::new(local_x0 + p.x * sx, local_y0 + p.y * sy));
         let outlines = traced
             .contours
             .iter()
             .map(|c| stencilcraft_raster::contour_path(c, options.corner_threshold, map))
             .collect();
-        return Ok(Some(PreviewPiece {
-            corners,
-            mask: None,
-            outlines,
+        return Ok(Some(BuiltPiece {
+            piece: PreviewPiece {
+                corners,
+                mask: None,
+                outlines: vec![(preview_colour, outlines)],
+            },
+            computed_threshold: traced.computed_threshold,
+            has_transparency,
+            colour_layers: 0,
         }));
     }
-    let mask = stencilcraft_raster::trace_mask(&crop, options).map_err(|e| e.to_string())?;
+    let stencilcraft_raster::TraceMask {
+        mask,
+        computed_threshold,
+    } = stencilcraft_raster::trace_mask_with_info(&crop, options).map_err(|e| e.to_string())?;
     let (Ok(w), Ok(h)) = (usize::try_from(cw), usize::try_from(ch)) else {
         return Ok(None);
     };
@@ -331,39 +645,148 @@ fn build_piece(
         colour,
         egui::TextureOptions::NEAREST,
     );
-    Ok(Some(PreviewPiece {
-        corners,
-        mask: Some(texture),
-        outlines: Vec::new(),
+    Ok(Some(BuiltPiece {
+        piece: PreviewPiece {
+            corners,
+            mask: Some(texture),
+            outlines: Vec::new(),
+        },
+        computed_threshold,
+        has_transparency,
+        colour_layers: 0,
     }))
 }
 
 impl StencilApp {
+    /// Clear the active trace area, picking state, found colour palette, and cached preview.
+    pub(crate) fn clear_trace_area(&mut self) {
+        self.panels.trace.picking = false;
+        self.panels.trace.area = None;
+        self.panels.trace.palette.clear();
+        self.panels.trace.background_colour = None;
+        self.trace_area_drag = None;
+        self.trace_area_grab = None;
+        self.trace_preview = None;
+    }
+
+    /// Bounding rectangle covering the selected image(s), or the topmost placed image when
+    /// none is selected.
+    pub fn select_full_image_area(&self) -> Option<[f64; 4]> {
+        let union_of = |ids: &[u64]| -> Option<stencilcraft_geom::Rect> {
+            let mut acc: Option<stencilcraft_geom::Rect> = None;
+            for id in ids {
+                if let Some(image) = self.engine.doc.get_image(*id) {
+                    let b = image.bounds();
+                    acc = Some(acc.map_or(b, |prev| prev.union(b)));
+                }
+            }
+            acc
+        };
+        let bounds = if self.selected_images.len() > 1 {
+            union_of(&self.selected_images)
+        } else {
+            self.selected_image
+                .or_else(|| self.selected_images.last().copied())
+                .and_then(|id| self.engine.doc.get_image(id))
+                .map(|image| image.bounds())
+        }
+        .or_else(|| self.engine.doc.images.last().map(|image| image.bounds()))?;
+        area_between(
+            Point::new(bounds.x0, bounds.y0),
+            Point::new(bounds.x1, bounds.y1),
+        )
+    }
+
+    /// Set the trace area to cover the selected image(s) or topmost placed image.
+    pub fn select_full_image_for_trace(&mut self) -> bool {
+        let Some(area) = self.select_full_image_area() else {
+            self.status = "no image to trace".to_string();
+            return false;
+        };
+        self.clear_trace_area();
+        self.panels.trace.area = Some(area);
+        self.active_tool = crate::ActiveTool::Select;
+        if self.panels.trace.by_colour {
+            self.find_trace_colours();
+        }
+        self.status = "trace area set to full image".to_string();
+        true
+    }
+
     /// Rebuild the live preview when the area, the options or the images under it changed.
     fn refresh_trace_preview(&mut self, ctx: &egui::Context, preview_colour: egui::Color32) {
         let Some(area) = self.panels.trace.area else {
             self.trace_preview = None;
             return;
         };
-        let options = self.panels.trace.options(TraceMode::AllEdges);
+        let is_colour = self.panels.trace.by_colour;
+        let options = if is_colour {
+            self.panels.trace.colour_options()
+        } else {
+            self.panels
+                .trace
+                .options(self.panels.trace.effective_mode())
+        };
+        let colour_palette = is_colour.then(|| self.panels.trace.palette.clone());
+        let colour_merge = if is_colour {
+            self.panels.trace.colour_merge_settings()
+        } else {
+            stencilcraft_raster::ColourMerge::default()
+        };
         let outline = self.panels.trace.outline_preview;
-        let key = preview_key(&self.engine.doc, area, options, outline, preview_colour);
+        let key = preview_key(
+            &self.engine.doc,
+            area,
+            options,
+            outline,
+            preview_colour,
+            colour_palette.clone(),
+            colour_merge,
+        );
         if self.trace_preview.as_ref().is_some_and(|p| p.key == key) {
             return;
         }
         let mut pieces = Vec::new();
         let mut error = None;
+        let mut computed_threshold = None;
+        let mut has_transparency = false;
+        let mut colour_layers = 0;
         for image in &self.engine.doc.images {
             if !key.images.iter().any(|(id, ..)| *id == image.id) {
                 continue;
             }
-            match build_piece(ctx, image, area, &options, outline, preview_colour) {
-                Ok(Some(piece)) => pieces.push(piece),
+            let colour_cfg = colour_palette
+                .as_deref()
+                .map(|palette| (palette, colour_merge));
+            match build_piece(
+                ctx,
+                image,
+                area,
+                &options,
+                outline,
+                preview_colour,
+                colour_cfg,
+            ) {
+                Ok(Some(built)) => {
+                    has_transparency |= built.has_transparency;
+                    if computed_threshold.is_none() {
+                        computed_threshold = built.computed_threshold;
+                    }
+                    colour_layers += built.colour_layers;
+                    pieces.push(built.piece);
+                }
                 Ok(None) => {}
                 Err(e) => error = Some(e),
             }
         }
-        self.trace_preview = Some(TracePreview { key, pieces, error });
+        self.trace_preview = Some(TracePreview {
+            key,
+            pieces,
+            error,
+            computed_threshold,
+            has_transparency,
+            colour_layers,
+        });
     }
 
     /// The canvas part of tracing: the area drag while picking, then the area and the preview.
@@ -416,6 +839,9 @@ impl StencilApp {
                     self.status = if images_under(&self.engine.doc, area).is_empty() {
                         "the trace area has no image under it".to_string()
                     } else {
+                        if self.panels.trace.by_colour {
+                            self.find_trace_colours();
+                        }
                         "trace area set".to_string()
                     };
                 }
@@ -424,14 +850,12 @@ impl StencilApp {
         let Some(mut area) = self.panels.trace.area.filter(|_| shown) else {
             return claimed;
         };
-        // The × button clears the area, as in Silhouette.
+        // The × button clears the area.
         if !self.panels.trace.picking
             && let Some(at) = gesture.click
             && at.distance(area_close_button(area, &view)) <= CLOSE_RADIUS_PX
         {
-            self.panels.trace.area = None;
-            self.trace_area_grab = None;
-            self.trace_preview = None;
+            self.clear_trace_area();
             self.status = "trace area cleared".to_string();
             return true;
         }
@@ -491,12 +915,9 @@ impl StencilApp {
                             egui::Color32::from_white_alpha(170).into(),
                         )
                     });
-                    stencilcraft_ui_egui::paint_preview_paths(
-                        painter,
-                        &view,
-                        &piece.outlines,
-                        preview_colour,
-                    );
+                    for (stroke, paths) in &piece.outlines {
+                        stencilcraft_ui_egui::paint_preview_paths(painter, &view, paths, *stroke);
+                    }
                 }
             }
         }
@@ -555,12 +976,11 @@ impl StencilApp {
                 "traced",
             );
         }
-        self.panels.trace.area = None;
-        self.trace_preview = None;
+        self.clear_trace_area();
     }
 
-    /// Find Colours: the main colours of the first image under the area. Near-white colours
-    /// start left out (they are usually the background).
+    /// Find Colours: the main colours of the first image under the area. The dominant
+    /// border colour (or near-white colours when the border is mixed) starts unticked.
     pub fn find_trace_colours(&mut self) {
         let Some(area) = self.panels.trace.area else {
             return;
@@ -572,17 +992,30 @@ impl StencilApp {
         else {
             return;
         };
-        // In 1..=16 after the clamp, so the cast is exact.
+        // In 2..=16 after the clamp, so the cast is exact.
         let count = self.panels.trace.colour_count.round().clamp(2.0, 16.0) as usize;
         let found = stencilcraft_raster::image_pixels(&image)
             .ok()
             .and_then(|pixels| stencilcraft_raster::crop_to_area(&image, &pixels, area))
-            .map(|(crop, _, _)| stencilcraft_raster::palette(&crop, count));
+            .map(|(crop, _, _)| {
+                stencilcraft_raster::palette(&crop, count).map(|colours| {
+                    let bg_idx = stencilcraft_raster::border_background_index(&crop, &colours);
+                    (colours, bg_idx)
+                })
+            });
         match found {
-            Some(Ok(colours)) => {
+            Some(Ok((colours, bg_idx))) => {
+                self.panels.trace.background_colour = bg_idx.and_then(|i| colours.get(i).copied());
                 self.panels.trace.palette = colours
                     .into_iter()
-                    .map(|c| (c, c.iter().map(|v| u32::from(*v)).sum::<u32>() < 690))
+                    .enumerate()
+                    .map(|(i, c)| {
+                        let is_bg = match bg_idx {
+                            Some(bg) => i == bg,
+                            None => c.iter().map(|v| u32::from(*v)).sum::<u32>() >= 690,
+                        };
+                        (c, !is_bg)
+                    })
                     .collect();
             }
             Some(Err(e)) => self.status = e.to_string(),
@@ -590,7 +1023,7 @@ impl StencilApp {
         }
     }
 
-    /// Trace by Colour: each ticked colour traces into its own filled layer.
+    /// Trace by Colour: each ticked colour (or merged gradient group) traces into its own layer.
     pub fn trace_by_colour(&mut self) {
         let Some(area) = self.panels.trace.area else {
             return;
@@ -607,7 +1040,8 @@ impl StencilApp {
             self.status = "tick at least one colour to trace".to_string();
             return;
         }
-        let options = self.panels.trace.options(TraceMode::AllEdges);
+        let options = self.panels.trace.colour_options();
+        let merge = self.panels.trace.colour_merge_settings();
         for (i, id) in images_under(&self.engine.doc, area).into_iter().enumerate() {
             self.run_adding(
                 Command::ImageTraceColours {
@@ -616,30 +1050,58 @@ impl StencilApp {
                     ignore: ignore.clone(),
                     options,
                     area: Some(area),
+                    merge,
                 },
                 i > 0,
                 "traced by colour",
             );
         }
-        self.panels.trace.area = None;
-        self.panels.trace.palette.clear();
-        self.trace_preview = None;
+        self.clear_trace_area();
     }
 
     pub fn trace_panel(&mut self, ui: &mut egui::Ui) {
         self.panels.trace_shown = true;
+        let before = self.panels.trace.clone();
+        let has_doc_images = !self.engine.doc.images.is_empty();
         let has_area = self.panels.trace.area.is_some();
         let has_image = self
             .panels
             .trace
             .area
             .is_some_and(|area| !images_under(&self.engine.doc, area).is_empty());
-        let error = self.trace_preview.as_ref().and_then(|p| p.error.clone());
+        let (error, computed_threshold, preview_has_transparency, colour_layers) =
+            match &self.trace_preview {
+                Some(preview) => (
+                    preview.error.clone(),
+                    preview.computed_threshold,
+                    Some(preview.has_transparency),
+                    preview.colour_layers,
+                ),
+                None => (None, None, None, 0),
+            };
+        let mut full_image = false;
         let mut select_area = false;
         let mut clear_area = false;
         let mut action = None;
-        let (mut find_colours, mut by_colour) = (false, false);
+        let (mut find_colours, mut by_colour_action) = (false, false);
+        let prev_by_colour = self.panels.trace.by_colour;
+        let prev_colour_count = self.panels.trace.colour_count.round();
         let draft = &mut self.panels.trace;
+        let kind_entries = [Entry::new(false, "Single"), Entry::new(true, "By Colour")];
+        let source_entries = [
+            Entry::new(TraceSource::Brightness, "Brightness"),
+            Entry::new(TraceSource::Edges, "Edges"),
+            Entry::new(TraceSource::Alpha, "Alpha"),
+        ];
+        let mode_entries = [
+            Entry::new(TraceMode::AllEdges, "All Edges"),
+            Entry::new(TraceMode::OuterEdge, "Outer Edge"),
+            Entry::new(TraceMode::Detach, "Detach"),
+        ];
+        let colour_mode_entries = [
+            Entry::new(TraceMode::AllEdges, "All Edges"),
+            Entry::new(TraceMode::OuterEdge, "Outer Edge"),
+        ];
         let display_entries = [Entry::new(false, "Solid Fill"), Entry::new(true, "Outline")];
         let quality_entries = [
             Entry::new(0, "Low"),
@@ -651,13 +1113,19 @@ impl StencilApp {
         let _ = Panel::new("Trace")
             .id_salt("stencilcraft-trace-panel")
             .show(ui, |ui, _| {
-                Row::new().show(ui, |ui, _| {
-                    select_area = Button::new("Select Trace Area")
-                        .variant(if has_area {
-                            Variant::SECONDARY
-                        } else {
+                Row::new().wrap(true).show(ui, |ui, _| {
+                    full_image = Button::new("Full Image")
+                        .variant(if !has_area && has_doc_images {
                             Variant::PRIMARY
+                        } else {
+                            Variant::SECONDARY
                         })
+                        .size(ControlSize::Sm)
+                        .enabled(has_doc_images)
+                        .show(ui)
+                        .clicked();
+                    select_area = Button::new("Select Trace Area")
+                        .variant(Variant::SECONDARY)
                         .size(ControlSize::Sm)
                         .show(ui)
                         .clicked();
@@ -665,10 +1133,58 @@ impl StencilApp {
                 });
                 if draft.picking {
                     hint(ui, "Drag a box over the image to trace.");
+                } else if !has_doc_images {
+                    hint(ui, "Import an image first to trace it.");
+                } else if !has_area {
+                    hint(ui, "Choose Full Image or drag a trace area over the image.");
+                }
+                let _ = Segmented::new(
+                    "Trace mode",
+                    Bind::bound(&mut draft.by_colour),
+                    &kind_entries,
+                )
+                .id_salt("trace-kind")
+                .enabled(has_area)
+                .show(ui);
+                let is_colour = draft.by_colour;
+                let is_alpha = draft.source == TraceSource::Alpha;
+                let filters_enabled = has_area && !is_alpha && !is_colour;
+                if is_colour && draft.mode == TraceMode::Detach {
+                    draft.mode = TraceMode::AllEdges;
                 }
                 let _ = Section::new("Trace Preview")
                     .id_salt("trace-preview")
                     .show(ui, |ui, _| {
+                        if !draft.by_colour {
+                            labelled(ui, "Source", |ui| {
+                                let _ = Select::new(
+                                    "Detection source",
+                                    Bind::bound(&mut draft.source),
+                                    &source_entries,
+                                )
+                                .id_salt("trace-source")
+                                .enabled(has_area)
+                                .show(ui);
+                            });
+                            if has_image
+                                && draft.source == TraceSource::Alpha
+                                && preview_has_transparency == Some(false)
+                            {
+                                hint(ui, "No transparent pixels found in the trace area.");
+                            }
+                        }
+                        labelled(ui, "Output", |ui| {
+                            let entries = if draft.by_colour {
+                                &colour_mode_entries[..]
+                            } else {
+                                &mode_entries[..]
+                            };
+                            let _ =
+                                Select::new("Trace output", Bind::bound(&mut draft.mode), entries)
+                                    .id_salt("trace-mode")
+                                    .enabled(has_area)
+                                    .show(ui);
+                        });
                         let _ = Segmented::new(
                             "Preview",
                             Bind::bound(&mut draft.outline_preview),
@@ -688,151 +1204,255 @@ impl StencilApp {
                             .show(ui);
                         });
                     });
-                let _ = Section::new("Filters")
-                    .id_salt("trace-filters")
-                    .show(ui, |ui, _| {
-                        labelled(ui, "Threshold", |ui| {
-                            let text = format!("{:.1} %", draft.threshold);
-                            // The slider writes the threshold as it moves; the reset is its default.
-                            let _ = Slider::new(
-                                Bind::bound(&mut draft.threshold).reset(45.0),
-                                0.0..=100.0,
-                            )
-                            .label("Threshold")
-                            .id_salt("trace-threshold")
-                            .value_text(text)
-                            .enabled(has_area)
-                            .show(ui);
-                        });
-                        labelled(ui, "Despeckle", |ui| {
-                            number_enabled(
-                                ui,
-                                "trace-despeckle",
-                                "Despeckle",
-                                &mut draft.despeckle,
-                                0.0..=10_000.0,
-                                "{n} px",
-                                has_area,
-                            );
-                        });
-                        Row::new().show(ui, |ui, _| {
-                            let _ = Checkbox::new(Bind::bound(&mut draft.high_pass_on))
-                                .label("High Pass")
-                                .enabled(has_area)
+                if draft.by_colour {
+                    let _ = Section::new("Colours")
+                        .id_salt("trace-colours")
+                        .show(ui, |ui, _| {
+                            Row::new().wrap(true).show(ui, |ui, _| {
+                                labelled(ui, "Colours", |ui| {
+                                    number_enabled(
+                                        ui,
+                                        "trace-colour-count",
+                                        "Colours to find",
+                                        &mut draft.colour_count,
+                                        2.0..=16.0,
+                                        "{n}",
+                                        has_image,
+                                    );
+                                });
+                                find_colours = button(ui, "Find Colours", has_image);
+                            });
+                            if !draft.palette.is_empty() {
+                                Row::new().wrap(true).show(ui, |ui, _| {
+                                    if button(ui, "All", has_image) {
+                                        let bg = draft.background_colour;
+                                        let all_fg_on = draft
+                                            .palette
+                                            .iter()
+                                            .all(|(c, on)| bg == Some(*c) || *on);
+                                        for (c, on) in &mut draft.palette {
+                                            *on = if all_fg_on { true } else { bg != Some(*c) };
+                                        }
+                                    }
+                                    if button(ui, "None", has_image) {
+                                        for (_, on) in &mut draft.palette {
+                                            *on = false;
+                                        }
+                                    }
+                                    if button(ui, "Flip", has_image) {
+                                        for (_, on) in &mut draft.palette {
+                                            *on = !*on;
+                                        }
+                                    }
+                                });
+                            }
+                            for (i, (colour, traced)) in draft.palette.iter_mut().enumerate() {
+                                Row::new().show(ui, |ui, _| {
+                                    let [r, g, b] = *colour;
+                                    crate::panels::colour_sample(
+                                        ui,
+                                        egui::Color32::from_rgb(r, g, b),
+                                    );
+                                    let label =
+                                        format!("{} {}", i + 1, stencilcraft_raster::hex(*colour));
+                                    let _ = Checkbox::new(Bind::bound(traced))
+                                        .label(label)
+                                        .id_salt(("trace-colour", i))
+                                        .enabled(has_image)
+                                        .show(ui);
+                                });
+                            }
+                            if has_image && draft.palette.is_empty() {
+                                hint(ui, "Click Find Colours to detect colours in the area.");
+                            }
+                            labelled(ui, "Merge Touching", |ui| {
+                                let text = format!("{:.0} %", draft.colour_merge);
+                                let _ = Slider::new(
+                                    Bind::bound(&mut draft.colour_merge).reset(0.0),
+                                    0.0..=100.0,
+                                )
+                                .label("Merge touching colours")
+                                .id_salt("trace-colour-merge")
+                                .value_text(text)
+                                .enabled(
+                                    has_image
+                                        && !draft.palette.is_empty()
+                                        && !draft.combine_colours,
+                                )
                                 .show(ui);
-                            number_enabled(
-                                ui,
-                                "trace-high-pass",
-                                "High pass radius",
-                                &mut draft.high_pass,
-                                0.0..=50.0,
-                                "{n} px",
-                                has_area,
-                            );
-                        });
-                        Row::new().show(ui, |ui, _| {
-                            let _ = Checkbox::new(Bind::bound(&mut draft.low_pass_on))
-                                .label("Low Pass")
-                                .enabled(has_area)
+                            });
+                            let _ = Checkbox::new(Bind::bound(&mut draft.combine_colours))
+                                .label("Combine into One Layer")
+                                .id_salt("trace-colour-combine")
+                                .enabled(has_image && !draft.palette.is_empty())
                                 .show(ui);
-                            number_enabled(
-                                ui,
-                                "trace-low-pass",
-                                "Low pass radius",
-                                &mut draft.low_pass,
-                                0.0..=50.0,
-                                "{n} px",
-                                has_area,
-                            );
-                        });
-                    });
-                if let Some(error) = &error {
-                    hint(ui, error);
-                }
-                Row::new().wrap(true).show(ui, |ui, _| {
-                    for (label, mode) in [
-                        ("Trace", TraceMode::AllEdges),
-                        ("Trace Outer Edge", TraceMode::OuterEdge),
-                        ("Trace and Detach", TraceMode::Detach),
-                    ] {
-                        if button(ui, label, has_image && error.is_none()) {
-                            action = Some(mode);
-                        }
-                    }
-                });
-                let _ = Section::new("Trace by Colour")
-                    .id_salt("trace-colours")
-                    .show(ui, |ui, _| {
-                        Row::new().show(ui, |ui, _| {
-                            labelled(ui, "Colours", |ui| {
+                            labelled(ui, "Despeckle", |ui| {
                                 number_enabled(
                                     ui,
-                                    "trace-colour-count",
-                                    "Colours to find",
-                                    &mut draft.colour_count,
-                                    2.0..=16.0,
-                                    "{n}",
-                                    has_image,
+                                    "trace-colour-despeckle",
+                                    "Despeckle",
+                                    &mut draft.despeckle,
+                                    0.0..=10_000.0,
+                                    "{n} px",
+                                    has_area,
                                 );
                             });
-                            find_colours = button(ui, "Find Colours", has_image);
+                            if has_image && !draft.palette.is_empty() {
+                                let msg = if colour_layers == 1 {
+                                    "Result: 1 cut layer".to_string()
+                                } else {
+                                    format!("Result: {colour_layers} cut layers")
+                                };
+                                hint(ui, &msg);
+                            }
+                            hint(
+                                ui,
+                                "Raise Merge Touching to join gradient bands and adjacent shades \
+                                 without cutting between them.",
+                            );
                         });
-                        for (i, (colour, traced)) in draft.palette.iter_mut().enumerate() {
+                    if let Some(error) = &error {
+                        hint(ui, error);
+                    }
+                    by_colour_action = Button::new("Trace by Colour")
+                        .variant(Variant::PRIMARY)
+                        .size(ControlSize::Sm)
+                        .enabled(
+                            has_image && error.is_none() && draft.palette.iter().any(|(_, on)| *on),
+                        )
+                        .show(ui)
+                        .clicked();
+                } else {
+                    let _ = Section::new("Filters")
+                        .id_salt("trace-filters")
+                        .show(ui, |ui, _| {
+                            let threshold_enabled = filters_enabled && !draft.auto_threshold;
+                            labelled(ui, "Threshold", |ui| {
+                                let text = if draft.auto_threshold && !is_alpha {
+                                    match computed_threshold {
+                                        Some(value) => format!("Auto ({value:.1} %)"),
+                                        None => "Auto".to_string(),
+                                    }
+                                } else {
+                                    format!("{:.1} %", draft.threshold)
+                                };
+                                // The slider writes the threshold as it moves; the reset is its default.
+                                let _ = Slider::new(
+                                    Bind::bound(&mut draft.threshold).reset(45.0),
+                                    0.0..=100.0,
+                                )
+                                .label("Threshold")
+                                .id_salt("trace-threshold")
+                                .value_text(text)
+                                .enabled(threshold_enabled)
+                                .show(ui);
+                            });
+                            let was_auto = draft.auto_threshold;
+                            let _ = Checkbox::new(Bind::bound(&mut draft.auto_threshold))
+                                .label("Auto (Otsu)")
+                                .id_salt("trace-auto-threshold")
+                                .enabled(filters_enabled)
+                                .show(ui);
+                            apply_auto_toggle(draft, was_auto, computed_threshold);
+                            labelled(ui, "Despeckle", |ui| {
+                                number_enabled(
+                                    ui,
+                                    "trace-despeckle",
+                                    "Despeckle",
+                                    &mut draft.despeckle,
+                                    0.0..=10_000.0,
+                                    "{n} px",
+                                    has_area,
+                                );
+                            });
                             Row::new().show(ui, |ui, _| {
-                                let [r, g, b] = *colour;
-                                crate::panels::colour_sample(ui, egui::Color32::from_rgb(r, g, b));
-                                let label =
-                                    format!("{} {}", i + 1, stencilcraft_raster::hex(*colour));
-                                let _ = Checkbox::new(Bind::bound(traced))
-                                    .label(label)
-                                    .id_salt(("trace-colour", i))
-                                    .enabled(has_image)
+                                let _ = Checkbox::new(Bind::bound(&mut draft.high_pass_on))
+                                    .label("High Pass")
+                                    .enabled(filters_enabled)
+                                    .show(ui);
+                                number_enabled(
+                                    ui,
+                                    "trace-high-pass",
+                                    "High pass radius",
+                                    &mut draft.high_pass,
+                                    0.0..=50.0,
+                                    "{n} px",
+                                    filters_enabled && draft.high_pass_on,
+                                );
+                            });
+                            Row::new().show(ui, |ui, _| {
+                                let _ = Checkbox::new(Bind::bound(&mut draft.low_pass_on))
+                                    .label("Low Pass")
+                                    .enabled(filters_enabled)
+                                    .show(ui);
+                                number_enabled(
+                                    ui,
+                                    "trace-low-pass",
+                                    "Low pass radius",
+                                    &mut draft.low_pass,
+                                    0.0..=50.0,
+                                    "{n} px",
+                                    filters_enabled && draft.low_pass_on,
+                                );
+                            });
+                            Row::new().wrap(true).show(ui, |ui, _| {
+                                let _ = Checkbox::new(Bind::bound(&mut draft.invert))
+                                    .label("Invert")
+                                    .id_salt("trace-invert")
+                                    .enabled(filters_enabled)
+                                    .show(ui);
+                                let _ = Checkbox::new(Bind::bound(&mut draft.largest_only))
+                                    .label("Largest Only")
+                                    .id_salt("trace-largest-only")
+                                    .enabled(has_area)
                                     .show(ui);
                             });
-                        }
-                        by_colour = button(
-                            ui,
-                            "Trace by Colour",
-                            has_image && draft.palette.iter().any(|(_, on)| *on),
-                        );
-                        hint(
-                            ui,
-                            "Each ticked colour becomes a filled layer; unticked colours (like the \
-                             background) are left out.",
-                        );
-                    });
-                if !has_area && !draft.picking {
-                    hint(
-                        ui,
-                        "Import an image, choose Select Trace Area and drag a box over it.",
-                    );
+                        });
+                    if let Some(error) = &error {
+                        hint(ui, error);
+                    }
+                    let label = match draft.mode {
+                        TraceMode::AllEdges => "Trace",
+                        TraceMode::OuterEdge => "Trace Outer Edge",
+                        TraceMode::Detach => "Trace and Detach",
+                    };
+                    if Button::new(label)
+                        .variant(Variant::PRIMARY)
+                        .size(ControlSize::Sm)
+                        .enabled(has_image && error.is_none())
+                        .show(ui)
+                        .clicked()
+                    {
+                        action = Some(draft.mode);
+                    }
                 }
             });
-        if find_colours {
+        let switched_to_colour =
+            !prev_by_colour && self.panels.trace.by_colour && self.panels.trace.palette.is_empty();
+        let colour_count_changed = self.panels.trace.by_colour
+            && self.panels.trace.colour_count.round() != prev_colour_count;
+        if find_colours || (has_image && (switched_to_colour || colour_count_changed)) {
             self.find_trace_colours();
         }
-        if by_colour {
+        if by_colour_action {
             self.trace_by_colour();
         }
+        if full_image {
+            self.select_full_image_for_trace();
+        }
         if select_area {
+            self.clear_trace_area();
             self.panels.trace.picking = true;
-            self.panels.trace.area = None;
-            self.panels.trace.palette.clear();
-            self.trace_area_drag = None;
-            self.trace_area_grab = None;
-            self.trace_preview = None;
             self.active_tool = crate::ActiveTool::Select;
         }
         if clear_area {
-            self.panels.trace.picking = false;
-            self.panels.trace.area = None;
-            self.panels.trace.palette.clear();
-            self.trace_area_drag = None;
-            self.trace_area_grab = None;
-            self.trace_preview = None;
+            self.clear_trace_area();
         }
         if let Some(mode) = action {
             self.trace_area(mode);
+        }
+        if self.panels.trace != before {
+            craft_ui::runtime::frame::request_repaint(ui.ctx());
         }
     }
 }
@@ -980,18 +1600,322 @@ mod tests {
             &TraceOptions::default(),
             true,
             egui::Color32::YELLOW,
+            None,
         )
         .expect("piece")
-        .expect("overlap");
+        .expect("overlap")
+        .piece;
         assert!(
             (piece.corners[0].x - 40.0).abs() < 0.5 && (piece.corners[0].y - 30.0).abs() < 0.5,
             "preview corners must start at image origin, not double-offset: {:?}",
             piece.corners
         );
-        let bounds = piece.outlines[0].bounding_box();
+        let bounds = piece.outlines[0].1[0].bounding_box();
         assert!(
             bounds.x0 >= 40.0 && bounds.x1 <= 60.0 && bounds.y0 >= 30.0 && bounds.y1 <= 50.0,
             "preview outlines must lie inside image bounds: {bounds:?}"
+        );
+    }
+
+    #[test]
+    fn full_image_selects_selected_or_topmost_image_including_rotated() {
+        use craft_raster_codecs::common::{Pixel, Pixels};
+        let mut app = StencilApp::new(None);
+        let pixels = Pixels::from_pixel(20, 10, Pixel([0, 0, 0, 255]));
+        let mut first = stencilcraft_raster::place(&pixels, "first", 25.4).expect("placed");
+        first.x_mm = 10.0;
+        first.y_mm = 10.0;
+        app.place_image(first);
+        let first_id = app.engine.doc.images[0].id;
+
+        let mut second = stencilcraft_raster::place(&pixels, "second", 25.4).expect("placed");
+        second.x_mm = 60.0;
+        second.y_mm = 20.0;
+        second.rotation_deg = 45.0;
+        let expected_second = second.bounds();
+        app.place_image(second);
+        let second_id = app.engine.doc.images[1].id;
+
+        // No selection: picks the topmost (last) placed image, including its rotated bounds.
+        assert!(app.select_full_image_for_trace());
+        let area = app.panels.trace.area.expect("area set");
+        assert!((area[0] - expected_second.x0).abs() < 1e-6);
+        assert!((area[1] - expected_second.y0).abs() < 1e-6);
+        assert!((area[2] - expected_second.width()).abs() < 1e-6);
+        assert!((area[3] - expected_second.height()).abs() < 1e-6);
+
+        // Single selection: picks the selected image.
+        app.selected_image = Some(first_id);
+        let expected_first = app.engine.doc.get_image(first_id).unwrap().bounds();
+        assert!(app.select_full_image_for_trace());
+        let area = app.panels.trace.area.expect("area set");
+        assert!((area[0] - expected_first.x0).abs() < 1e-6);
+        assert!((area[2] - expected_first.width()).abs() < 1e-6);
+
+        // Multiple selection: picks the union of their bounds.
+        app.selected_images = vec![first_id, second_id];
+        let union = expected_first.union(expected_second);
+        assert!(app.select_full_image_for_trace());
+        let area = app.panels.trace.area.expect("area set");
+        assert!((area[0] - union.x0).abs() < 1e-6);
+        assert!((area[2] - union.width()).abs() < 1e-6);
+
+        // Stale multi-selection IDs: falls back to the topmost placed image.
+        app.selected_images = vec![999_998, 999_999];
+        assert!(app.select_full_image_for_trace());
+        let area = app.panels.trace.area.expect("area set");
+        assert!((area[0] - expected_second.x0).abs() < 1e-6);
+        assert!((area[2] - expected_second.width()).abs() < 1e-6);
+    }
+
+    #[test]
+    fn options_clear_filters_in_alpha_mode_and_map_source_cleanly() {
+        let mut draft = TraceDraft {
+            source: TraceSource::Alpha,
+            auto_threshold: true,
+            invert: true,
+            largest_only: true,
+            high_pass_on: true,
+            high_pass: 5.0,
+            low_pass_on: true,
+            low_pass: 3.0,
+            ..TraceDraft::default()
+        };
+        let alpha_opts = draft.options(TraceMode::AllEdges);
+        assert!(alpha_opts.alpha);
+        assert!(!alpha_opts.edges);
+        assert!(!alpha_opts.auto_threshold);
+        assert!(!alpha_opts.invert);
+        assert!(alpha_opts.largest_only);
+        assert_eq!(alpha_opts.high_pass, 0.0);
+        assert_eq!(alpha_opts.low_pass, 0.0);
+
+        draft.source = TraceSource::Edges;
+        let edge_opts = draft.options(TraceMode::OuterEdge);
+        assert!(!edge_opts.alpha);
+        assert!(edge_opts.edges);
+        assert!(edge_opts.auto_threshold);
+        assert!(edge_opts.invert);
+        assert!(edge_opts.largest_only);
+        assert_eq!(edge_opts.high_pass, 5.0);
+        assert_eq!(edge_opts.low_pass, 3.0);
+    }
+
+    #[test]
+    fn auto_to_manual_transition_copies_computed_threshold() {
+        let mut draft = TraceDraft {
+            auto_threshold: false,
+            threshold: 45.0,
+            ..TraceDraft::default()
+        };
+        apply_auto_toggle(&mut draft, true, Some(62.5));
+        assert_eq!(draft.threshold, 62.5);
+
+        apply_auto_toggle(&mut draft, true, Some(f64::NAN));
+        assert_eq!(draft.threshold, 62.5);
+
+        apply_auto_toggle(&mut draft, false, Some(10.0));
+        assert_eq!(draft.threshold, 62.5);
+    }
+
+    #[test]
+    fn preview_caches_computed_threshold_and_has_transparency() {
+        use craft_raster_codecs::common::{Pixel, Pixels};
+        let mut app = StencilApp::new(None);
+        let pixels = Pixels::from_fn(20, 10, |x, _| {
+            if x < 10 {
+                Pixel([0, 0, 0, 255])
+            } else {
+                Pixel([255, 255, 255, 255])
+            }
+        });
+        let image = stencilcraft_raster::place(&pixels, "bimodal", 25.4).expect("placed");
+        let (w, h) = (image.width_mm, image.height_mm);
+        app.place_image(image);
+        app.panels.trace.area = Some([0.0, 0.0, w, h]);
+        app.panels.trace.auto_threshold = true;
+        let ctx = egui::Context::default();
+        app.refresh_trace_preview(&ctx, egui::Color32::YELLOW);
+        let preview = app.trace_preview.as_ref().expect("preview built");
+        assert!(!preview.has_transparency);
+        let computed = preview.computed_threshold.expect("otsu computed");
+        assert!((computed - 50.0).abs() < 1e-6, "got {computed}");
+    }
+
+    #[test]
+    fn tab_switch_clears_trace_area_and_palette() {
+        let mut app = StencilApp::new(None);
+        app.panels.trace.picking = true;
+        app.panels.trace.area = Some([0.0, 0.0, 10.0, 10.0]);
+        app.panels.trace.palette = vec![([255, 0, 0], true)];
+        app.end_live_drafts();
+        assert!(!app.panels.trace.picking);
+        assert!(app.panels.trace.area.is_none());
+        assert!(app.panels.trace.palette.is_empty());
+        assert!(app.trace_preview.is_none());
+    }
+
+    #[test]
+    fn outer_edge_mode_previews_filled_holes_in_solid_and_outline() {
+        use craft_raster_codecs::common::{Pixel, Pixels};
+        let mut app = StencilApp::new(None);
+        // Dark hollow ring on white background (outer + inner hole).
+        let pixels = Pixels::from_fn(24, 24, |x, y| {
+            let outer = (3..21).contains(&x) && (3..21).contains(&y);
+            let inner = (8..16).contains(&x) && (8..16).contains(&y);
+            if outer && !inner {
+                Pixel([0, 0, 0, 255])
+            } else {
+                Pixel([255, 255, 255, 255])
+            }
+        });
+        let image = stencilcraft_raster::place(&pixels, "ring", 25.4).expect("placed");
+        let (w, h) = (image.width_mm, image.height_mm);
+        app.place_image(image);
+        app.panels.trace.area = Some([0.0, 0.0, w, h]);
+        app.panels.trace.outline_preview = true;
+        app.panels.trace.mode = TraceMode::AllEdges;
+        let ctx = egui::Context::default();
+
+        app.refresh_trace_preview(&ctx, egui::Color32::YELLOW);
+        let all_count = app.trace_preview.as_ref().unwrap().pieces[0].outlines[0]
+            .1
+            .len();
+        assert_eq!(all_count, 2, "AllEdges previews outer and inner hole");
+
+        app.panels.trace.mode = TraceMode::OuterEdge;
+        app.refresh_trace_preview(&ctx, egui::Color32::YELLOW);
+        let outer_count = app.trace_preview.as_ref().unwrap().pieces[0].outlines[0]
+            .1
+            .len();
+        assert_eq!(outer_count, 1, "OuterEdge previews filled outer contour");
+
+        // Solid Fill mode also rebuilds cleanly with a mask texture for OuterEdge.
+        app.panels.trace.outline_preview = false;
+        app.refresh_trace_preview(&ctx, egui::Color32::YELLOW);
+        assert!(
+            app.trace_preview.as_ref().unwrap().pieces[0].mask.is_some(),
+            "OuterEdge Solid Fill builds mask preview"
+        );
+    }
+
+    #[test]
+    fn colour_source_builds_live_solid_and_outline_preview_and_updates_on_untick() {
+        use craft_raster_codecs::common::{Pixel, Pixels};
+        let mut app = StencilApp::new(None);
+        let pixels = Pixels::from_fn(40, 24, |x, y| {
+            // Hollow red ring on left, solid blue square on right, tiny red speck.
+            let red_outer = (2..18).contains(&x) && (2..18).contains(&y);
+            let red_inner = (6..14).contains(&x) && (6..14).contains(&y);
+            let blue_sq = (24..36).contains(&x) && (6..18).contains(&y);
+            let speck = x == 38 && y == 2;
+            if (red_outer && !red_inner) || speck {
+                Pixel([220, 30, 30, 255])
+            } else if blue_sq {
+                Pixel([30, 50, 220, 255])
+            } else {
+                Pixel([255, 255, 255, 255])
+            }
+        });
+        let image = stencilcraft_raster::place(&pixels, "multi", 25.4).expect("placed");
+        let (w, h) = (image.width_mm, image.height_mm);
+        app.place_image(image);
+        app.panels.trace.area = Some([0.0, 0.0, w, h]);
+        app.panels.trace.by_colour = true;
+        app.panels.trace.colour_count = 3.0;
+        app.find_trace_colours();
+        assert_eq!(app.panels.trace.palette.len(), 3);
+        let ctx = egui::Context::default();
+
+        // Solid Fill preview paints a texture for ticked colours.
+        app.panels.trace.outline_preview = false;
+        app.refresh_trace_preview(&ctx, egui::Color32::YELLOW);
+        assert!(app.trace_preview.as_ref().unwrap().pieces[0].mask.is_some());
+        assert_eq!(app.trace_preview.as_ref().unwrap().colour_layers, 2);
+
+        // Outline preview paints one group per ticked colour, respecting Despeckle and OuterEdge.
+        app.panels.trace.outline_preview = true;
+        app.panels.trace.despeckle = 4.0;
+        app.panels.trace.mode = TraceMode::AllEdges;
+        app.refresh_trace_preview(&ctx, egui::Color32::YELLOW);
+        let groups_all = &app.trace_preview.as_ref().unwrap().pieces[0].outlines;
+        assert_eq!(groups_all.len(), 2, "red and blue ticked groups");
+        let total_all: usize = groups_all.iter().map(|(_, paths)| paths.len()).sum();
+        assert_eq!(total_all, 3, "red outer + red hole + blue square");
+
+        app.panels.trace.mode = TraceMode::OuterEdge;
+        app.refresh_trace_preview(&ctx, egui::Color32::YELLOW);
+        let total_outer: usize = app.trace_preview.as_ref().unwrap().pieces[0]
+            .outlines
+            .iter()
+            .map(|(_, paths)| paths.len())
+            .sum();
+        assert_eq!(total_outer, 2, "red outer + blue square (hole filled)");
+
+        // Combine all ticked colours into one single layer updates preview live.
+        app.panels.trace.combine_colours = true;
+        app.refresh_trace_preview(&ctx, egui::Color32::YELLOW);
+        assert_eq!(app.trace_preview.as_ref().unwrap().colour_layers, 1);
+        app.panels.trace.combine_colours = false;
+
+        // Unticking every colour clears outlines in Outline view and keeps the dimming veil
+        // texture in Solid Fill view.
+        for (_, on) in &mut app.panels.trace.palette {
+            *on = false;
+        }
+        app.refresh_trace_preview(&ctx, egui::Color32::YELLOW);
+        assert!(
+            app.trace_preview.as_ref().unwrap().pieces[0]
+                .outlines
+                .is_empty()
+        );
+        app.panels.trace.outline_preview = false;
+        app.refresh_trace_preview(&ctx, egui::Color32::YELLOW);
+        assert!(app.trace_preview.as_ref().unwrap().pieces[0].mask.is_some());
+        assert_eq!(app.trace_preview.as_ref().unwrap().colour_layers, 0);
+    }
+
+    #[test]
+    fn find_trace_colours_unticks_dark_blue_background() {
+        use craft_raster_codecs::common::{Pixel, Pixels};
+        let mut app = StencilApp::new(None);
+        let bg = [8, 20, 48];
+        let logo_blue = [28, 66, 128];
+        let accent = [230, 190, 40];
+        let pixels = Pixels::from_fn(40, 40, |x, y| {
+            let rgb = if (8..22).contains(&x) && (8..32).contains(&y) {
+                logo_blue
+            } else if (24..34).contains(&x) && (12..28).contains(&y) {
+                accent
+            } else {
+                bg
+            };
+            Pixel([rgb[0], rgb[1], rgb[2], 255])
+        });
+        let image = stencilcraft_raster::place(&pixels, "navy", 25.4).expect("placed");
+        let (w, h) = (image.width_mm, image.height_mm);
+        app.place_image(image);
+        app.panels.trace.area = Some([0.0, 0.0, w, h]);
+        app.panels.trace.colour_count = 6.0;
+        app.find_trace_colours();
+        assert_eq!(app.panels.trace.palette.len(), 3);
+        let bg_entry = app
+            .panels
+            .trace
+            .palette
+            .iter()
+            .find(|(c, _)| *c == bg)
+            .expect("navy background detected");
+        assert!(!bg_entry.1, "dark blue border background starts unticked");
+        assert!(
+            app.panels
+                .trace
+                .palette
+                .iter()
+                .filter(|(c, on)| *c != bg && *on)
+                .count()
+                == 2,
+            "logo colours start ticked"
         );
     }
 }
