@@ -1164,9 +1164,10 @@ impl StencilApp {
                 }
             }
         }
+        let mut any_succeeded = false;
         let mut first_error = None;
-        for (i, id) in images.into_iter().enumerate() {
-            if !self.try_run_adding(
+        for id in images {
+            if self.try_run_adding(
                 Command::ImageTrace {
                     id,
                     options,
@@ -1174,10 +1175,11 @@ impl StencilApp {
                     area: Some(area),
                     compound: true,
                 },
-                i > 0,
+                any_succeeded,
                 "traced",
-            ) && first_error.is_none()
-            {
+            ) {
+                any_succeeded = true;
+            } else if first_error.is_none() {
                 first_error = Some(self.status.clone());
             }
         }
@@ -1267,9 +1269,10 @@ impl StencilApp {
         }
         let options = self.panels.trace.colour_options();
         let merge = self.panels.trace.colour_merge_settings();
+        let mut any_succeeded = false;
         let mut first_error = None;
-        for (i, id) in images.into_iter().enumerate() {
-            if !self.try_run_adding(
+        for id in images {
+            if self.try_run_adding(
                 Command::ImageTraceColours {
                     id,
                     colours: colours.clone(),
@@ -1278,10 +1281,11 @@ impl StencilApp {
                     area: Some(area),
                     merge,
                 },
-                i > 0,
+                any_succeeded,
                 "traced by colour",
-            ) && first_error.is_none()
-            {
+            ) {
+                any_succeeded = true;
+            } else if first_error.is_none() {
                 first_error = Some(self.status.clone());
             }
         }
@@ -2474,25 +2478,137 @@ mod tests {
         assert!(!saved_palette.is_empty());
         assert!(saved_bg.is_some());
 
+        // Seed an existing selection from image 2 alone so we can verify the first successful
+        // image after a failed image replaces the selection rather than appending to it.
+        app.panels.trace.area = Some([25.0, 0.0, 20.0, 20.0]);
+        app.trace_area(TraceMode::AllEdges);
+        let prior_id = app.selected_shapes[0];
+
         app.engine.doc.images[0].png_base64 = std::sync::Arc::from("invalid");
+        app.panels.trace.area = Some(area);
+        app.panels.trace.palette = saved_palette.clone();
+        app.panels.trace.background_colour = saved_bg;
         let before_single = app.engine.doc.shapes().count();
         app.trace_area(TraceMode::AllEdges);
         let after_single = app.engine.doc.shapes().count();
         assert!(after_single > before_single, "second image still traces");
+        assert!(!app.selected_shapes.is_empty());
+        assert!(
+            !app.selected_shapes.contains(&prior_id),
+            "first successful image replaces the prior selection"
+        );
         assert!(!app.status.is_empty() && app.status != "traced");
         assert!(app.panels.trace.area.is_none());
         assert_eq!(app.panels.trace.palette, saved_palette);
         assert_eq!(app.panels.trace.background_colour, saved_bg);
 
+        let prior_colour_id = app.selected_shapes[0];
         app.panels.trace.area = Some(area);
         app.trace_by_colour();
         assert!(
             app.engine.doc.shapes().count() > after_single,
             "second image still traces by colour"
         );
+        assert!(!app.selected_shapes.is_empty());
+        assert!(
+            !app.selected_shapes.contains(&prior_colour_id),
+            "first successful colour trace replaces the prior selection"
+        );
         assert!(!app.status.is_empty() && app.status != "traced by colour");
         assert!(app.panels.trace.area.is_none());
         assert_eq!(app.panels.trace.palette, saved_palette);
         assert_eq!(app.panels.trace.background_colour, saved_bg);
+
+        // Two images failing with distinct errors must preserve the first image's error.
+        let id1 = app.engine.doc.images[0].id;
+        let id2 = app.engine.doc.images[1].id;
+        app.engine.doc.images[0].png_base64 = std::sync::Arc::from("!!!");
+        app.engine.doc.images[1].png_base64 = std::sync::Arc::from("AAAA");
+        let options = app.panels.trace.options(TraceMode::AllEdges);
+        assert!(!app.try_run_adding(
+            Command::ImageTrace {
+                id: id1,
+                options,
+                style: stencilcraft_doc::CutStyle::Cut,
+                area: Some(area),
+                compound: true,
+            },
+            false,
+            "traced",
+        ));
+        let err1 = app.status.clone();
+        assert!(!app.try_run_adding(
+            Command::ImageTrace {
+                id: id2,
+                options,
+                style: stencilcraft_doc::CutStyle::Cut,
+                area: Some(area),
+                compound: true,
+            },
+            false,
+            "traced",
+        ));
+        let err2 = app.status.clone();
+        assert_ne!(err1, err2, "fixture must produce two distinct errors");
+
+        app.panels.trace.area = Some(area);
+        app.trace_area(TraceMode::AllEdges);
+        assert_eq!(app.status, err1, "trace_area keeps first image error");
+
+        let colours: Vec<String> = app
+            .panels
+            .trace
+            .palette
+            .iter()
+            .filter(|(_, on)| *on)
+            .map(|(c, _)| stencilcraft_raster::hex(*c))
+            .collect();
+        let ignore: Vec<String> = app
+            .panels
+            .trace
+            .palette
+            .iter()
+            .filter(|(_, on)| !*on)
+            .map(|(c, _)| stencilcraft_raster::hex(*c))
+            .collect();
+        let colour_options = app.panels.trace.colour_options();
+        let merge = app.panels.trace.colour_merge_settings();
+        assert!(!app.try_run_adding(
+            Command::ImageTraceColours {
+                id: id1,
+                colours: colours.clone(),
+                ignore: ignore.clone(),
+                options: colour_options,
+                area: Some(area),
+                merge,
+            },
+            false,
+            "traced by colour",
+        ));
+        let colour_err1 = app.status.clone();
+        assert!(!app.try_run_adding(
+            Command::ImageTraceColours {
+                id: id2,
+                colours,
+                ignore,
+                options: colour_options,
+                area: Some(area),
+                merge,
+            },
+            false,
+            "traced by colour",
+        ));
+        let colour_err2 = app.status.clone();
+        assert_ne!(
+            colour_err1, colour_err2,
+            "colour fixture must produce two distinct errors"
+        );
+
+        app.panels.trace.area = Some(area);
+        app.trace_by_colour();
+        assert_eq!(
+            app.status, colour_err1,
+            "trace_by_colour keeps first image error"
+        );
     }
 }
