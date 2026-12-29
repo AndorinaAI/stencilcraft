@@ -691,65 +691,170 @@ fn dot(a: (f64, f64), b: (f64, f64)) -> f64 {
     a.0 * b.0 + a.1 * b.1
 }
 
+/// Expand a closed single-anchor subpath with active curve handles back into two cubics.
+/// `PathData::from_bezpath` merges the closing endpoint of a closed single-cubic loop into
+/// `anchors[0]`, where `SubPath::segment_count` returns `0` and `to_bezpath` drops the curve.
+fn expand_single_anchor_closed_curve(sp: &mut SubPath) -> Result<(), String> {
+    if !sp.closed || sp.anchors.len() != 1 {
+        return Ok(());
+    }
+    let Some(a) = sp.anchors.first().copied() else {
+        return Ok(());
+    };
+    if !a.has_in() && !a.has_out() {
+        return Ok(());
+    }
+    let cubic = kurbo::CubicBez::new(a.p, a.h_out, a.h_in, a.p);
+    let left = kurbo::ParamCurve::subsegment(&cubic, 0.0..0.5);
+    let right = kurbo::ParamCurve::subsegment(&cubic, 0.5..1.0);
+    let a0 = vectorcraft_geom::Anchor::with_handles(left.p0, right.p2, left.p1);
+    let a1 = vectorcraft_geom::Anchor::with_handles(left.p3, left.p2, right.p1);
+    if !anchor_is_finite(&a0) || !anchor_is_finite(&a1) {
+        return Err("path contains non-finite coordinates".to_string());
+    }
+    sp.anchors = vec![a0, a1];
+    Ok(())
+}
+
+/// Prevent collapsing a closed 3-anchor contour into a 2-anchor contour when doing so would
+/// eliminate all curve handles or drop its enclosed area below `min_area_mm2`.
+fn can_merge_closed_to_two(
+    before: &[vectorcraft_geom::Anchor; 3],
+    after: &[vectorcraft_geom::Anchor; 2],
+    min_area_mm2: f64,
+) -> bool {
+    let has_surviving_curve =
+        after[0].has_in() || after[0].has_out() || after[1].has_in() || after[1].has_out();
+    if !has_surviving_curve {
+        return false;
+    }
+    if min_area_mm2 > 0.0 {
+        let before_sp = SubPath::new(before.to_vec(), true);
+        let after_sp = SubPath::new(after.to_vec(), true);
+        if closed_contour_meets_min_area(&before_sp, min_area_mm2)
+            && !closed_contour_meets_min_area(&after_sp, min_area_mm2)
+        {
+            return false;
+        }
+    }
+    true
+}
+
+/// Remove seam duplicates where the closing anchor coincides with the start anchor.
+fn remove_seam_duplicates_subpath(sp: &mut SubPath, eps: f64, min_area_mm2: f64) -> usize {
+    if !sp.closed || eps <= 0.0 {
+        return 0;
+    }
+    let mut removed = 0usize;
+    while sp.anchors.len() > 2 {
+        let Some(first) = sp.anchors.first().copied() else {
+            break;
+        };
+        let Some(last) = sp.anchors.last().copied() else {
+            break;
+        };
+        if last.p.distance(first.p) > eps
+            || last.h_out.distance(last.p) > eps
+            || first.h_in.distance(first.p) > eps
+        {
+            break;
+        }
+        let mut merged_first = first;
+        merged_first.h_in = if last.has_in() {
+            last.h_in
+        } else {
+            merged_first.p
+        };
+        recompute_kind(&mut merged_first);
+        if sp.anchors.len() == 3 {
+            let Some(mid) = sp.anchors.get(1).copied() else {
+                break;
+            };
+            if !can_merge_closed_to_two(&[first, mid, last], &[merged_first, mid], min_area_mm2) {
+                break;
+            }
+        }
+        sp.anchors.pop();
+        if let Some(f) = sp.anchors.first_mut() {
+            *f = merged_first;
+        }
+        removed = removed.saturating_add(1);
+    }
+    removed
+}
+
 /// Remove consecutive duplicate anchors (and seam duplicates on closed contours) while
 /// preserving curved segments and avoiding phantom handles or chained drift.
-fn remove_duplicates_subpath(sp: &mut SubPath, eps: f64) -> usize {
+fn remove_duplicates_subpath(sp: &mut SubPath, eps: f64, min_area_mm2: f64) -> usize {
     if eps <= 0.0 || sp.anchors.len() < 2 {
         return 0;
     }
     let mut removed = 0usize;
-    let mut kept: Vec<vectorcraft_geom::Anchor> = Vec::with_capacity(sp.anchors.len());
-    let total = sp.anchors.len();
-    for (i, curr) in sp.anchors.drain(..).enumerate() {
+    let anchors = std::mem::take(&mut sp.anchors);
+    let mut kept: Vec<vectorcraft_geom::Anchor> = Vec::with_capacity(anchors.len());
+    let total = anchors.len();
+    for (i, &curr) in anchors.iter().enumerate() {
         let remaining_after = total.saturating_sub(i + 1);
-        if kept.len().saturating_add(remaining_after) >= 2
-            && let Some(prev) = kept.last_mut()
+        let resulting_len = kept.len().saturating_add(remaining_after);
+        if resulting_len >= 2
+            && let Some(&prev) = kept.last()
             && prev.p.distance(curr.p) <= eps
             && prev.h_out.distance(prev.p) <= eps
             && curr.h_in.distance(curr.p) <= eps
         {
+            let mut merged_prev = prev;
             if !sp.closed && i + 1 == total {
-                prev.h_out = prev.p;
-                prev.kind = AnchorKind::Corner;
+                merged_prev.h_out = merged_prev.p;
+                merged_prev.kind = AnchorKind::Corner;
             } else {
-                prev.h_out = if curr.has_out() { curr.h_out } else { prev.p };
-                recompute_kind(prev);
+                merged_prev.h_out = if curr.has_out() {
+                    curr.h_out
+                } else {
+                    merged_prev.p
+                };
+                recompute_kind(&mut merged_prev);
             }
-            removed = removed.saturating_add(1);
-            continue;
+            let allowed = if sp.closed && resulting_len == 2 {
+                if kept.len() == 2 {
+                    if let Some(&first_kept) = kept.first() {
+                        can_merge_closed_to_two(
+                            &[first_kept, prev, curr],
+                            &[first_kept, merged_prev],
+                            min_area_mm2,
+                        )
+                    } else {
+                        false
+                    }
+                } else if let Some(&next) = anchors.get(i + 1) {
+                    can_merge_closed_to_two(&[prev, curr, next], &[merged_prev, next], min_area_mm2)
+                } else {
+                    false
+                }
+            } else {
+                true
+            };
+            if allowed {
+                if let Some(last_mut) = kept.last_mut() {
+                    *last_mut = merged_prev;
+                }
+                removed = removed.saturating_add(1);
+                continue;
+            }
         }
         kept.push(curr);
     }
-    if sp.closed {
-        while kept.len() > 2 {
-            let Some(first) = kept.first().copied() else {
-                break;
-            };
-            let Some(last) = kept.last().copied() else {
-                break;
-            };
-            if last.p.distance(first.p) <= eps
-                && last.h_out.distance(last.p) <= eps
-                && first.h_in.distance(first.p) <= eps
-            {
-                kept.pop();
-                if let Some(f) = kept.first_mut() {
-                    f.h_in = if last.has_in() { last.h_in } else { f.p };
-                    recompute_kind(f);
-                }
-                removed = removed.saturating_add(1);
-            } else {
-                break;
-            }
-        }
-    }
     sp.anchors = kept;
-    removed
+    removed.saturating_add(remove_seam_duplicates_subpath(sp, eps, min_area_mm2))
 }
 
 /// Close an open contour when its endpoints lie within `close_gap_mm`, leaving isolated
 /// two-node straight lines open.
-fn close_open_subpath(sp: &mut SubPath, close_gap_mm: f64, duplicate_mm: f64) -> bool {
+fn close_open_subpath(
+    sp: &mut SubPath,
+    close_gap_mm: f64,
+    duplicate_mm: f64,
+    min_area_mm2: f64,
+) -> bool {
     if close_gap_mm <= 0.0 || sp.closed || sp.anchors.len() < 2 {
         return false;
     }
@@ -765,7 +870,33 @@ fn close_open_subpath(sp: &mut SubPath, close_gap_mm: f64, duplicate_mm: f64) ->
         return false;
     }
     let fuse_eps = COINCIDENT_MM.max(duplicate_mm);
-    if sp.anchors.len() >= 3 && gap <= fuse_eps {
+    let can_fuse = if sp.anchors.len() >= 3 && gap <= fuse_eps {
+        let mut merged_first = first;
+        merged_first.h_in = if last.has_in() {
+            last.h_in
+        } else {
+            merged_first.p
+        };
+        recompute_kind(&mut merged_first);
+        if sp.anchors.len() == 3 {
+            let mut first_closed = first;
+            first_closed.h_in = first.p;
+            let mut last_closed = last;
+            last_closed.h_out = last.p;
+            sp.anchors.get(1).copied().is_some_and(|mid| {
+                can_merge_closed_to_two(
+                    &[first_closed, mid, last_closed],
+                    &[merged_first, mid],
+                    min_area_mm2,
+                )
+            })
+        } else {
+            true
+        }
+    } else {
+        false
+    };
+    if can_fuse {
         sp.anchors.pop();
         if let Some(f) = sp.anchors.first_mut() {
             f.h_in = if last.has_in() { last.h_in } else { f.p };
@@ -989,11 +1120,30 @@ pub(crate) fn repair_path(
     let mut retained = Vec::with_capacity(path.subpaths.len());
     let mut kept_indices = Vec::with_capacity(path.subpaths.len());
     for (old_idx, mut sp) in path.subpaths.drain(..).enumerate() {
-        counts.removed_duplicates = counts
-            .removed_duplicates
-            .saturating_add(remove_duplicates_subpath(&mut sp, options.duplicate_mm));
-        if close_open_subpath(&mut sp, options.close_gap_mm, options.duplicate_mm) {
+        expand_single_anchor_closed_curve(&mut sp)?;
+        counts.removed_duplicates =
+            counts
+                .removed_duplicates
+                .saturating_add(remove_duplicates_subpath(
+                    &mut sp,
+                    options.duplicate_mm,
+                    options.min_area_mm2,
+                ));
+        if close_open_subpath(
+            &mut sp,
+            options.close_gap_mm,
+            options.duplicate_mm,
+            options.min_area_mm2,
+        ) {
             counts.closed_contours = counts.closed_contours.saturating_add(1);
+            counts.removed_duplicates =
+                counts
+                    .removed_duplicates
+                    .saturating_add(remove_seam_duplicates_subpath(
+                        &mut sp,
+                        options.duplicate_mm,
+                        options.min_area_mm2,
+                    ));
         }
         counts.merged_collinear = counts
             .merged_collinear
@@ -1617,5 +1767,166 @@ mod tests {
         );
         let multi = PathData::new(vec![arc, open_poly]);
         assert!(smallest_open_gap_mm(&multi).is_some_and(|g| (g - 2.5).abs() < 1e-6));
+    }
+
+    #[test]
+    fn repair_keeps_narrow_closed_triangle_and_is_idempotent() {
+        // Open 4-anchor polyline that closes to a 2 mm^2 triangle after popping (-0.04, 0).
+        let mut open_four = PathData::single(SubPath::polyline(
+            &[
+                Point::new(0.0, 0.0),
+                Point::new(10.0, 100.0),
+                Point::new(0.04, 0.0),
+                Point::new(-0.04, 0.0),
+            ],
+            false,
+        ));
+        let first = repair_path(&mut open_four, PathRepairOptions::default())
+            .unwrap()
+            .counts;
+        assert_eq!(first.closed_contours, 1);
+        assert_eq!(first.dropped_loops, 0);
+        assert_eq!(open_four.subpaths.len(), 1);
+        assert_eq!(open_four.subpaths[0].anchors.len(), 3);
+        assert!(open_four.subpaths[0].signed_area().abs() >= 1.9);
+        let snapshot = open_four.clone();
+        let second = repair_path(&mut open_four, PathRepairOptions::default())
+            .unwrap()
+            .counts;
+        assert_eq!(second.total(), 0);
+        assert_eq!(open_four, snapshot);
+
+        // Open 3-anchor polyline with narrow 0.04 mm gap closes without collapsing to 2 anchors.
+        let mut open_three = PathData::single(SubPath::polyline(
+            &[
+                Point::new(0.0, 0.0),
+                Point::new(10.0, 100.0),
+                Point::new(0.04, 0.0),
+            ],
+            false,
+        ));
+        let first = repair_path(&mut open_three, PathRepairOptions::default())
+            .unwrap()
+            .counts;
+        assert_eq!(first.closed_contours, 1);
+        assert_eq!(first.dropped_loops, 0);
+        assert_eq!(open_three.subpaths.len(), 1);
+        assert_eq!(open_three.subpaths[0].anchors.len(), 3);
+        let snapshot = open_three.clone();
+        let second = repair_path(&mut open_three, PathRepairOptions::default())
+            .unwrap()
+            .counts;
+        assert_eq!(second.total(), 0);
+        assert_eq!(open_three, snapshot);
+
+        // Closed 3-anchor narrow triangles in all 3 vertex rotations stay intact with 0 changes.
+        let tri = [
+            Point::new(0.0, 0.0),
+            Point::new(10.0, 100.0),
+            Point::new(0.04, 0.0),
+        ];
+        for rot in 0..3 {
+            let rotated = [tri[rot], tri[(rot + 1) % 3], tri[(rot + 2) % 3]];
+            let mut path = PathData::single(SubPath::polyline(&rotated, true));
+            let counts = repair_path(&mut path, PathRepairOptions::default())
+                .unwrap()
+                .counts;
+            assert_eq!(counts.total(), 0, "rotation {rot} must stay untouched");
+            assert_eq!(path.subpaths.len(), 1);
+            assert_eq!(path.subpaths[0].anchors.len(), 3);
+        }
+
+        // Closed 3-anchor narrow triangle with a tiny 0.001 mm handle on (0, 0) must not drop.
+        let mut tiny_handle_tri = PathData::single(SubPath::new(
+            vec![
+                Anchor {
+                    p: Point::new(0.0, 0.0),
+                    h_in: Point::new(0.0, 0.0),
+                    h_out: Point::new(0.001, 0.0),
+                    kind: AnchorKind::Corner,
+                },
+                Anchor::corner(Point::new(10.0, 100.0)),
+                Anchor::corner(Point::new(0.04, 0.0)),
+            ],
+            true,
+        ));
+        let counts = repair_path(&mut tiny_handle_tri, PathRepairOptions::default())
+            .unwrap()
+            .counts;
+        assert_eq!(counts.total(), 0);
+        assert_eq!(tiny_handle_tri.subpaths.len(), 1);
+        assert_eq!(tiny_handle_tri.subpaths[0].anchors.len(), 3);
+
+        // Open 5-anchor trapezoid whose close exposes a seam duplicate stays idempotent.
+        let mut open_five = PathData::single(SubPath::polyline(
+            &[
+                Point::new(0.0, 0.0),
+                Point::new(10.0, 100.0),
+                Point::new(20.0, 100.0),
+                Point::new(0.04, 0.0),
+                Point::new(-0.04, 0.0),
+            ],
+            false,
+        ));
+        let first = repair_path(&mut open_five, PathRepairOptions::default())
+            .unwrap()
+            .counts;
+        assert_eq!(first.closed_contours, 1);
+        assert_eq!(first.removed_duplicates, 1);
+        assert_eq!(open_five.subpaths.len(), 1);
+        assert_eq!(open_five.subpaths[0].anchors.len(), 3);
+        let snapshot = open_five.clone();
+        let second = repair_path(&mut open_five, PathRepairOptions::default())
+            .unwrap()
+            .counts;
+        assert_eq!(second.total(), 0);
+        assert_eq!(open_five, snapshot);
+    }
+
+    #[test]
+    fn repair_preserves_closed_single_cubic_loop_and_drops_tiny_one() {
+        let mut bp = kurbo::BezPath::new();
+        bp.move_to(Point::new(0.0, 0.0));
+        bp.curve_to(
+            Point::new(10.0, 10.0),
+            Point::new(-10.0, 10.0),
+            Point::new(0.0, 0.0),
+        );
+        bp.close_path();
+        let mut loop_path = PathData::from_bezpath(&bp);
+        assert_eq!(loop_path.subpaths.len(), 1);
+        assert_eq!(loop_path.subpaths[0].anchors.len(), 1);
+
+        let counts = repair_path(&mut loop_path, PathRepairOptions::default())
+            .unwrap()
+            .counts;
+        assert_eq!(counts.total(), 0);
+        assert_eq!(loop_path.subpaths.len(), 1);
+        assert!((loop_path.subpaths[0].signed_area().abs() - 30.0).abs() < 1e-6);
+        let roundtrip = loop_path.to_bezpath();
+        assert!(!roundtrip.elements().is_empty());
+        assert!(roundtrip.elements().iter().all(|el| match *el {
+            kurbo::PathEl::MoveTo(p) | kurbo::PathEl::LineTo(p) => point_is_finite(p),
+            kurbo::PathEl::QuadTo(a, b) => point_is_finite(a) && point_is_finite(b),
+            kurbo::PathEl::CurveTo(a, b, c) =>
+                point_is_finite(a) && point_is_finite(b) && point_is_finite(c),
+            kurbo::PathEl::ClosePath => true,
+        }));
+        assert!((kurbo::Shape::area(&roundtrip).abs() - 30.0).abs() < 1e-6);
+
+        let mut tiny_bp = kurbo::BezPath::new();
+        tiny_bp.move_to(Point::new(0.0, 0.0));
+        tiny_bp.curve_to(
+            Point::new(0.2, 0.2),
+            Point::new(-0.2, 0.2),
+            Point::new(0.0, 0.0),
+        );
+        tiny_bp.close_path();
+        let mut tiny_path = PathData::from_bezpath(&tiny_bp);
+        let counts = repair_path(&mut tiny_path, PathRepairOptions::default())
+            .unwrap()
+            .counts;
+        assert_eq!(counts.dropped_loops, 1);
+        assert!(tiny_path.subpaths.is_empty());
     }
 }

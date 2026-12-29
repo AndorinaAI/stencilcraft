@@ -2859,8 +2859,11 @@ impl Engine {
                 }
             }
         }
-        for id in &preview.report.removed_ids {
-            self.remove_shape_references(*id);
+        if !preview.report.removed_ids.is_empty() {
+            for id in &preview.report.removed_ids {
+                self.remove_shape_references(*id);
+            }
+            self.doc.groups = self.doc.pruned_groups();
         }
         Ok(Effect::PathsRepaired(preview.report))
     }
@@ -9095,5 +9098,172 @@ mod tests {
             .preview_repair_paths(&[locked_op_shape], PathRepairOptions::default())
             .unwrap_err();
         assert!(err.to_string().contains("locked"), "{err}");
+    }
+
+    #[test]
+    fn path_repair_preserves_closed_single_cubic_loop_shape() {
+        let mut engine = Engine::default();
+        let mut single_loop = BezPath::new();
+        single_loop.move_to(kurbo::Point::new(0.0, 0.0));
+        single_loop.curve_to(
+            kurbo::Point::new(10.0, 10.0),
+            kurbo::Point::new(-10.0, 10.0),
+            kurbo::Point::new(0.0, 0.0),
+        );
+        single_loop.close_path();
+        let Effect::ShapeAdded { id: solo_id } = engine
+            .run(Command::ShapeAddPath {
+                path: single_loop.clone(),
+                style: CutStyle::Cut,
+            })
+            .unwrap()
+        else {
+            panic!("expected shape");
+        };
+        let preview = engine
+            .preview_repair_paths(&[solo_id], PathRepairOptions::default())
+            .unwrap();
+        assert_eq!(preview.report.total_changes(), 0);
+        assert!(preview.report.removed_ids.is_empty());
+        let err = engine
+            .run(Command::PathRepair {
+                ids: vec![solo_id],
+                options: PathRepairOptions::default(),
+            })
+            .unwrap_err();
+        assert!(err.to_string().contains("nothing to repair"), "{err}");
+        assert!(engine.doc.get_shape(solo_id).is_some());
+
+        let mut compound = single_loop;
+        compound.move_to(kurbo::Point::new(50.0, 50.0));
+        compound.line_to(kurbo::Point::new(50.1, 50.0));
+        compound.line_to(kurbo::Point::new(50.1, 50.1));
+        compound.line_to(kurbo::Point::new(50.0, 50.1));
+        compound.close_path();
+        let Effect::ShapeAdded { id: compound_id } = engine
+            .run(Command::ShapeAddPath {
+                path: compound,
+                style: CutStyle::Cut,
+            })
+            .unwrap()
+        else {
+            panic!("expected shape");
+        };
+        let Effect::PathsRepaired(report) = engine
+            .run(Command::PathRepair {
+                ids: vec![compound_id],
+                options: PathRepairOptions::default(),
+            })
+            .unwrap()
+        else {
+            panic!("expected repair report");
+        };
+        assert_eq!(report.dropped_loops, 1);
+        assert!(report.removed_ids.is_empty());
+        let repaired_path = &engine.doc.get_shape(compound_id).unwrap().path;
+        assert!((kurbo::Shape::area(repaired_path).abs() - 30.0).abs() < 1e-6);
+        let err = engine
+            .run(Command::PathRepair {
+                ids: vec![compound_id],
+                options: PathRepairOptions::default(),
+            })
+            .unwrap_err();
+        assert!(err.to_string().contains("nothing to repair"), "{err}");
+    }
+
+    #[test]
+    fn path_repair_prunes_nested_groups_when_inner_group_emptied() {
+        let mut engine = Engine::default();
+        let mut speck_a = BezPath::new();
+        speck_a.move_to(kurbo::Point::new(0.0, 0.0));
+        speck_a.line_to(kurbo::Point::new(0.1, 0.0));
+        speck_a.line_to(kurbo::Point::new(0.1, 0.1));
+        speck_a.line_to(kurbo::Point::new(0.0, 0.1));
+        speck_a.close_path();
+        let mut speck_b = BezPath::new();
+        speck_b.move_to(kurbo::Point::new(2.0, 0.0));
+        speck_b.line_to(kurbo::Point::new(2.1, 0.0));
+        speck_b.line_to(kurbo::Point::new(2.1, 0.1));
+        speck_b.line_to(kurbo::Point::new(2.0, 0.1));
+        speck_b.close_path();
+        let Effect::ShapeAdded { id: id_a } = engine
+            .run(Command::ShapeAddPath {
+                path: speck_a,
+                style: CutStyle::Cut,
+            })
+            .unwrap()
+        else {
+            panic!("expected shape");
+        };
+        let Effect::ShapeAdded { id: id_b } = engine
+            .run(Command::ShapeAddPath {
+                path: speck_b,
+                style: CutStyle::Cut,
+            })
+            .unwrap()
+        else {
+            panic!("expected shape");
+        };
+        let Effect::ShapeAdded { id: keep_id } = engine
+            .run(Command::ShapeAddRect {
+                x: 10.0,
+                y: 10.0,
+                width: 20.0,
+                height: 20.0,
+            })
+            .unwrap()
+        else {
+            panic!("expected shape");
+        };
+        engine
+            .run(Command::Document(document::DocumentCommand::GroupCreate {
+                ids: vec![id_a, id_b],
+                groups: Vec::new(),
+                name: "inner".to_string(),
+            }))
+            .unwrap();
+        let inner_id = engine
+            .doc
+            .groups
+            .iter()
+            .find(|g| g.name == "inner")
+            .unwrap()
+            .id;
+        engine
+            .run(Command::Document(document::DocumentCommand::GroupCreate {
+                ids: vec![keep_id],
+                groups: vec![inner_id],
+                name: "outer".to_string(),
+            }))
+            .unwrap();
+        let Effect::PathsRepaired(report) = engine
+            .run(Command::PathRepair {
+                ids: Vec::new(),
+                options: PathRepairOptions::default(),
+            })
+            .unwrap()
+        else {
+            panic!("expected repair report");
+        };
+        assert!(report.removed_ids.contains(&id_a));
+        assert!(report.removed_ids.contains(&id_b));
+        assert!(engine.doc.validate().is_ok());
+        assert!(engine.doc.groups.iter().all(|g| g.id != inner_id));
+        let outer = engine
+            .doc
+            .groups
+            .iter()
+            .find(|g| g.name == "outer")
+            .unwrap();
+        assert_eq!(
+            outer.children,
+            vec![stencilcraft_doc::GroupChild::Shape(keep_id)]
+        );
+        assert!(engine.undo());
+        assert!(engine.doc.get_shape(id_a).is_some());
+        assert!(engine.doc.get_shape(id_b).is_some());
+        assert!(engine.doc.groups.iter().any(|g| g.id == inner_id));
+        assert!(engine.doc.groups.iter().any(|g| g.name == "outer"));
+        assert!(engine.doc.validate().is_ok());
     }
 }
