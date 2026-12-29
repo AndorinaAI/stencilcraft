@@ -1074,10 +1074,10 @@ pub(crate) fn smallest_open_gap_mm(path: &PathData) -> Option<f64> {
 }
 
 /// Returns true if a closed contour encloses at least `min_area_mm2` (mm^2).
-/// Rejects contours whose bounding box is already below `min_area_mm2` (including
-/// multiply-wound specks whose signed area sums across laps), then measures the exact
-/// nonzero-fill area via `vectorcraft_pathops::try_area` so both multiply-wound contours
-/// and self-intersecting contours with cancelling lobes are judged accurately.
+/// Rejects contours whose bounding box is below `min_area_mm2` (including multiply-wound
+/// specks whose signed area sums across laps), then normalizes the measurement copy to the
+/// unit square before calling `vectorcraft_pathops::try_area` so extreme aspect ratios or
+/// large offsets from the origin do not collapse under sweep tolerance.
 fn closed_contour_meets_min_area(sp: &SubPath, min_area_mm2: f64) -> bool {
     let single = PathData::single(sp.clone());
     let Some(bounds) = single.bounds() else {
@@ -1085,15 +1085,26 @@ fn closed_contour_meets_min_area(sp: &SubPath, min_area_mm2: f64) -> bool {
     };
     let width = bounds.width();
     let height = bounds.height();
-    if !width.is_finite() || !height.is_finite() {
+    if !width.is_finite() || !height.is_finite() || width <= 0.0 || height <= 0.0 {
         return false;
     }
     let bbox_area = width * height;
     if bbox_area.is_nan() || bbox_area < min_area_mm2 {
         return false;
     }
-    match vectorcraft_pathops::try_area(&single, vectorcraft_geom::FillRule::NonZero) {
-        Ok(area) => area.is_finite() && area >= min_area_mm2,
+    let scale_x = 1.0 / width;
+    let scale_y = 1.0 / height;
+    if !scale_x.is_finite() || !scale_y.is_finite() {
+        let net_area = sp.signed_area().abs();
+        return net_area.is_finite() && net_area >= min_area_mm2;
+    }
+    let shifted = single.transformed(kurbo::Affine::translate((-bounds.x0, -bounds.y0)));
+    let normalized = shifted.transformed(kurbo::Affine::scale_non_uniform(scale_x, scale_y));
+    match vectorcraft_pathops::try_area(&normalized, vectorcraft_geom::FillRule::NonZero) {
+        Ok(unit_area) => {
+            let area = unit_area * bbox_area;
+            unit_area.is_finite() && area >= min_area_mm2
+        }
         Err(vectorcraft_pathops::PathOpsError::TooComplex) => true,
         Err(_) => {
             let net_area = sp.signed_area().abs();
@@ -1997,5 +2008,56 @@ mod tests {
             .counts;
         assert_eq!(counts.dropped_loops, 0);
         assert_eq!(double_large.subpaths.len(), 1);
+    }
+
+    #[test]
+    fn repair_preserves_extreme_aspect_ratio_and_drops_multiply_wound_extreme() {
+        let only_area = opts(0.0, 0.0, 0.0, 0.25);
+
+        // 1,000,000 x 0.0000005 mm rectangle: area 0.5 mm^2 >= 0.25, height below 1e-6 sweep tol.
+        let mut thin_rect = PathData::single(SubPath::polyline(
+            &[
+                Point::new(0.0, 0.0),
+                Point::new(1_000_000.0, 0.0),
+                Point::new(1_000_000.0, 0.000_000_5),
+                Point::new(0.0, 0.000_000_5),
+            ],
+            true,
+        ));
+        let counts = repair_path(&mut thin_rect, only_area).unwrap().counts;
+        assert_eq!(counts.dropped_loops, 0);
+        assert_eq!(thin_rect.subpaths.len(), 1);
+
+        // Same rectangle shifted far from the origin (+1e9, +1e9).
+        let mut far_rect = PathData::single(SubPath::polyline(
+            &[
+                Point::new(1e9, 1e9),
+                Point::new(1e9 + 1_000_000.0, 1e9),
+                Point::new(1e9 + 1_000_000.0, 1e9 + 0.000_000_5),
+                Point::new(1e9, 1e9 + 0.000_000_5),
+            ],
+            true,
+        ));
+        let counts = repair_path(&mut far_rect, only_area).unwrap().counts;
+        assert_eq!(counts.dropped_loops, 0);
+        assert_eq!(far_rect.subpaths.len(), 1);
+
+        // Multiply-wound extreme-aspect triangle: signed area 0.4 >= 0.25 and bbox area 0.4 >= 0.25,
+        // but true NonZero filled area is 0.2 < 0.25.
+        let mut double_thin_tri = PathData::single(SubPath::polyline(
+            &[
+                Point::new(0.0, 0.0),
+                Point::new(1_000_000.0, 0.0),
+                Point::new(1_000_000.0, 0.000_000_4),
+                Point::new(0.0, 0.0),
+                Point::new(1_000_000.0, 0.0),
+                Point::new(1_000_000.0, 0.000_000_4),
+            ],
+            true,
+        ));
+        assert!((double_thin_tri.subpaths[0].signed_area().abs() - 0.4).abs() < 1e-6);
+        let counts = repair_path(&mut double_thin_tri, only_area).unwrap().counts;
+        assert_eq!(counts.dropped_loops, 1);
+        assert!(double_thin_tri.subpaths.is_empty());
     }
 }
