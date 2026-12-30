@@ -2160,3 +2160,24 @@ fn update_check_keeps_undo_in_the_editor_until_dismissed() {
     assert_eq!(h.state().engine.doc.shape_count(), 0);
     let _ = std::fs::remove_file(pins);
 }
+
+#[test]
+fn active_tool_stays_on_one_line_in_the_status_bar() {
+    for size in [[640., 640.], [800., 640.]] {
+        let mut h = Harness::builder()
+            .with_size(size)
+            .with_step_dt(0.05)
+            .with_context_setup(|ctx| crate::framework::install_headless(ctx).unwrap())
+            .build_eframe(|_cc| StencilApp::new(None));
+        h.run_steps(10);
+        let tool = h.get_by_label("Tool: Select").rect();
+        let fit = h.get_by_label("Fit").rect();
+        assert!(
+            tool.min.x >= 0.
+                && tool.max.x <= size[0]
+                && tool.max.y <= size[1]
+                && tool.height() <= fit.height(),
+            "the active tool {tool:?} should fit on one status row beside Fit {fit:?} in {size:?}"
+        );
+    }
+}
