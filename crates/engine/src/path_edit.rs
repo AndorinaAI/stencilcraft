@@ -740,11 +740,22 @@ fn can_merge_closed_to_two(
     true
 }
 
+/// Returns true when replacing a valid closed contour (`>= min_area_mm2`) with `after`
+/// would drop its filled area below `min_area_mm2`.
+fn drops_valid_closed_contour(before: &SubPath, after: &SubPath, min_area_mm2: f64) -> bool {
+    min_area_mm2 > 0.0
+        && before.closed
+        && after.closed
+        && closed_contour_meets_min_area(before, min_area_mm2)
+        && !closed_contour_meets_min_area(after, min_area_mm2)
+}
+
 /// Remove seam duplicates where the closing anchor coincides with the start anchor.
 fn remove_seam_duplicates_subpath(sp: &mut SubPath, eps: f64, min_area_mm2: f64) -> usize {
     if !sp.closed || eps <= 0.0 {
         return 0;
     }
+    let before = (min_area_mm2 > 0.0 && sp.closed).then(|| sp.clone());
     let mut removed = 0usize;
     while sp.anchors.len() > 2 {
         let Some(first) = sp.anchors.first().copied() else {
@@ -780,6 +791,13 @@ fn remove_seam_duplicates_subpath(sp: &mut SubPath, eps: f64, min_area_mm2: f64)
         }
         removed = removed.saturating_add(1);
     }
+    if removed > 0
+        && let Some(before) = before
+        && drops_valid_closed_contour(&before, sp, min_area_mm2)
+    {
+        *sp = before;
+        return 0;
+    }
     removed
 }
 
@@ -789,6 +807,7 @@ fn remove_duplicates_subpath(sp: &mut SubPath, eps: f64, min_area_mm2: f64) -> u
     if eps <= 0.0 || sp.anchors.len() < 2 {
         return 0;
     }
+    let before = (min_area_mm2 > 0.0 && sp.closed).then(|| sp.clone());
     let mut removed = 0usize;
     let anchors = std::mem::take(&mut sp.anchors);
     let mut kept: Vec<vectorcraft_geom::Anchor> = Vec::with_capacity(anchors.len());
@@ -844,6 +863,13 @@ fn remove_duplicates_subpath(sp: &mut SubPath, eps: f64, min_area_mm2: f64) -> u
         kept.push(curr);
     }
     sp.anchors = kept;
+    if removed > 0
+        && let Some(before) = before
+        && drops_valid_closed_contour(&before, sp, min_area_mm2)
+    {
+        *sp = before;
+        removed = 0;
+    }
     removed.saturating_add(remove_seam_duplicates_subpath(sp, eps, min_area_mm2))
 }
 
@@ -869,20 +895,32 @@ fn close_open_subpath(
     if !gap.is_finite() || gap > close_gap_mm {
         return false;
     }
+    let mut unfused = sp.clone();
+    if let Some(l) = unfused.anchors.last_mut() {
+        l.h_out = l.p;
+        recompute_kind(l);
+    }
+    if let Some(f) = unfused.anchors.first_mut() {
+        f.h_in = f.p;
+        recompute_kind(f);
+    }
+    unfused.closed = true;
+
     let fuse_eps = COINCIDENT_MM.max(duplicate_mm);
-    let can_fuse = if sp.anchors.len() >= 3 && gap <= fuse_eps {
-        let mut merged_first = first;
-        merged_first.h_in = if last.has_in() {
-            last.h_in
-        } else {
-            merged_first.p
-        };
-        recompute_kind(&mut merged_first);
-        if sp.anchors.len() == 3 {
+    if sp.anchors.len() >= 3 && gap <= fuse_eps {
+        let mut fused = sp.clone();
+        fused.anchors.pop();
+        if let Some(f) = fused.anchors.first_mut() {
+            f.h_in = if last.has_in() { last.h_in } else { f.p };
+            recompute_kind(f);
+        }
+        fused.closed = true;
+        let allow_three_to_two = if sp.anchors.len() == 3 {
             let mut first_closed = first;
             first_closed.h_in = first.p;
             let mut last_closed = last;
             last_closed.h_out = last.p;
+            let merged_first = fused.anchors[0];
             sp.anchors.get(1).copied().is_some_and(|mid| {
                 can_merge_closed_to_two(
                     &[first_closed, mid, last_closed],
@@ -892,27 +930,15 @@ fn close_open_subpath(
             })
         } else {
             true
+        };
+        if allow_three_to_two && !drops_valid_closed_contour(&unfused, &fused, min_area_mm2) {
+            *sp = fused;
+        } else {
+            *sp = unfused;
         }
     } else {
-        false
-    };
-    if can_fuse {
-        sp.anchors.pop();
-        if let Some(f) = sp.anchors.first_mut() {
-            f.h_in = if last.has_in() { last.h_in } else { f.p };
-            recompute_kind(f);
-        }
-    } else {
-        if let Some(l) = sp.anchors.last_mut() {
-            l.h_out = l.p;
-            recompute_kind(l);
-        }
-        if let Some(f) = sp.anchors.first_mut() {
-            f.h_in = f.p;
-            recompute_kind(f);
-        }
+        *sp = unfused;
     }
-    sp.closed = true;
     true
 }
 
@@ -927,10 +953,11 @@ fn is_straight_interior(
 /// Merge consecutive collinear straight segments (including across a closed seam) while
 /// preserving curves and checking cumulative run direction so gentle polygons do not collapse.
 /// Runs maximal-run passes to a fixed point so the result is strictly idempotent.
-fn merge_collinear_subpath(sp: &mut SubPath, angle_deg: f64) -> usize {
+fn merge_collinear_subpath(sp: &mut SubPath, angle_deg: f64, min_area_mm2: f64) -> usize {
     if angle_deg <= 0.0 {
         return 0;
     }
+    let before = (min_area_mm2 > 0.0 && sp.closed).then(|| sp.clone());
     let cos_tol = angle_deg.to_radians().cos();
     let mut total = 0usize;
     loop {
@@ -939,6 +966,13 @@ fn merge_collinear_subpath(sp: &mut SubPath, angle_deg: f64) -> usize {
             break;
         }
         total = total.saturating_add(step);
+    }
+    if total > 0
+        && let Some(before) = before
+        && drops_valid_closed_contour(&before, sp, min_area_mm2)
+    {
+        *sp = before;
+        return 0;
     }
     total
 }
@@ -1172,6 +1206,7 @@ pub(crate) fn repair_path(
             .saturating_add(merge_collinear_subpath(
                 &mut sp,
                 options.collinear_angle_deg,
+                options.min_area_mm2,
             ));
         if sp.anchors.len() < 2 {
             if options.min_area_mm2 > 0.0 {
@@ -2111,5 +2146,80 @@ mod tests {
         let counts = repair_path(&mut slit, only_area).unwrap().counts;
         assert_eq!(counts.dropped_loops, 1);
         assert!(slit.subpaths.is_empty());
+    }
+
+    #[test]
+    fn repair_preserves_thin_rectangle_when_duplicate_fusion_would_drop_below_min_area() {
+        let mut rect = PathData::single(SubPath::polyline(
+            &[
+                Point::new(0.0, 0.0),
+                Point::new(0.04, 0.0),
+                Point::new(0.04, 10.0),
+                Point::new(0.0, 10.0),
+            ],
+            true,
+        ));
+        let first = repair_path(&mut rect, PathRepairOptions::default())
+            .unwrap()
+            .counts;
+        assert_eq!(rect.subpaths.len(), 1);
+        assert_eq!(rect.subpaths[0].anchors.len(), 4);
+        assert_eq!(first.removed_duplicates, 0);
+        assert_eq!(first.dropped_loops, 0);
+        let second = repair_path(&mut rect, PathRepairOptions::default())
+            .unwrap()
+            .counts;
+        assert_eq!(second.total(), 0);
+    }
+
+    #[test]
+    fn repair_preserves_thin_rhombus_when_collinear_merge_would_drop_below_min_area() {
+        let mut rhombus = PathData::single(SubPath::polyline(
+            &[
+                Point::new(0.0, 0.0),
+                Point::new(5.0, 0.03),
+                Point::new(10.0, 0.0),
+                Point::new(5.0, -0.03),
+            ],
+            true,
+        ));
+        let first = repair_path(&mut rhombus, PathRepairOptions::default())
+            .unwrap()
+            .counts;
+        assert_eq!(rhombus.subpaths.len(), 1);
+        assert_eq!(rhombus.subpaths[0].anchors.len(), 4);
+        assert_eq!(first.merged_collinear, 0);
+        assert_eq!(first.dropped_loops, 0);
+        let second = repair_path(&mut rhombus, PathRepairOptions::default())
+            .unwrap()
+            .counts;
+        assert_eq!(second.total(), 0);
+    }
+
+    #[test]
+    fn repair_closes_thin_open_contour_without_fusing_below_min_area() {
+        let mut open = PathData::single(SubPath::polyline(
+            &[
+                Point::new(0.0, 0.0),
+                Point::new(5.0, 0.0),
+                Point::new(10.0, 0.08),
+                Point::new(0.0, 0.04),
+            ],
+            false,
+        ));
+        let first = repair_path(&mut open, PathRepairOptions::default())
+            .unwrap()
+            .counts;
+        assert_eq!(open.subpaths.len(), 1);
+        assert!(open.subpaths[0].closed);
+        assert_eq!(open.subpaths[0].anchors.len(), 4);
+        assert_eq!(first.closed_contours, 1);
+        assert_eq!(first.removed_duplicates, 0);
+        assert_eq!(first.merged_collinear, 0);
+        assert_eq!(first.dropped_loops, 0);
+        let second = repair_path(&mut open, PathRepairOptions::default())
+            .unwrap()
+            .counts;
+        assert_eq!(second.total(), 0);
     }
 }
