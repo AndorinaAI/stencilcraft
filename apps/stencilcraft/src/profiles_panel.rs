@@ -555,28 +555,18 @@ impl StencilApp {
                     color: Some(profile.color.clone()),
                 }
             };
-            let bg_depths = self
+            let state_id = self
                 .tabs
                 .entries
                 .get_mut(entry_idx)
                 .and_then(|entry| entry.slot.as_mut())
                 .and_then(|slot| {
-                    let before = slot.engine().undo_labels().len();
                     slot.engine_mut().run(Command::Document(command)).ok()?;
-                    let after = slot.engine().undo_labels().len();
-                    let redo_empty = slot.engine().redo_labels().is_empty();
-                    Some((before, after, redo_empty))
+                    Some(slot.engine().history_state_id())
                 });
-            if let Some((before_depth, after_depth, redo_empty)) = bg_depths {
-                if redo_empty {
-                    self.prune_profile_colour_redo(
-                        engine_id,
-                        after_depth,
-                        after_depth > before_depth,
-                    );
-                }
+            if let Some(state_id) = state_id {
                 for id in ids {
-                    self.mark_profile_colour_op_for(engine_id, after_depth, id, &profile.color);
+                    self.mark_profile_colour_op_for(engine_id, state_id, id, &profile.color);
                 }
             }
         }
@@ -1745,5 +1735,163 @@ pub(crate) mod tests {
             app.engine.doc.operations[0].color.as_deref(),
             Some("#ff0000")
         );
+    }
+
+    #[test]
+    fn direct_engine_mutation_after_undo_preserves_profile_colour_link() {
+        let mut app = StencilApp::new(None);
+        app.run_command(Command::ShapeAddRect {
+            x: 0.0,
+            y: 0.0,
+            width: 10.0,
+            height: 10.0,
+        });
+        let op_id = app.engine.doc.operations[0].id;
+        let cut_idx = app
+            .prefs
+            .profiles
+            .iter()
+            .position(|p| p.kind == stencilcraft_doc::OperationKind::Cut)
+            .expect("Cut profile");
+        app.prefs.profiles[cut_idx].color = "#0000ff".to_string();
+        app.apply_profile_to_selection(cut_idx, &[op_id]);
+
+        // Recolour profile to green, undo back to blue, then mutate engine directly (bypassing
+        // run_command_result) to branch off and discard the green redo state.
+        app.color_popup_engine = Some(app.engine.instance_id());
+        app.color_popup_value = egui::Color32::from_rgb(0x00, 0xff, 0x00);
+        app.commit_profile_color(cut_idx);
+        assert!(app.engine.undo());
+        app.engine
+            .run(Command::ShapeAddRect {
+                x: 20.0,
+                y: 0.0,
+                width: 10.0,
+                height: 10.0,
+            })
+            .expect("direct engine run");
+
+        let profile = app.prefs.profiles[cut_idx].clone();
+        assert!(app.is_colour_linked_to_profile(
+            &app.engine.doc.operations[0],
+            &profile,
+            &profile.color
+        ));
+        app.color_popup_engine = Some(app.engine.instance_id());
+        app.color_popup_value = egui::Color32::from_rgb(0x88, 0x00, 0xff);
+        app.commit_profile_color(cut_idx);
+        assert_eq!(
+            app.engine.doc.operations[0].color.as_deref(),
+            Some("#8800ff")
+        );
+
+        // Mirror case: set explicit custom red, undo back to purple, then mutate engine directly.
+        app.run_command(Command::Document(DocumentCommand::OperationSetColor {
+            id: op_id,
+            color: Some("#ff0000".to_string()),
+        }));
+        app.unmark_profile_colour_op(op_id);
+        assert!(app.engine.undo());
+        app.engine
+            .run(Command::ShapeAddRect {
+                x: 40.0,
+                y: 0.0,
+                width: 10.0,
+                height: 10.0,
+            })
+            .expect("direct engine run after explicit color undo");
+
+        let profile = app.prefs.profiles[cut_idx].clone();
+        assert!(app.is_colour_linked_to_profile(
+            &app.engine.doc.operations[0],
+            &profile,
+            &profile.color
+        ));
+        app.color_popup_engine = Some(app.engine.instance_id());
+        app.color_popup_value = egui::Color32::from_rgb(0x00, 0x88, 0xff);
+        app.commit_profile_color(cut_idx);
+        assert_eq!(
+            app.engine.doc.operations[0].color.as_deref(),
+            Some("#0088ff")
+        );
+    }
+
+    #[test]
+    fn profile_colour_provenance_survives_history_limit_eviction_and_undo() {
+        let mut app = StencilApp::new(None);
+        app.run_command(Command::ShapeAddRect {
+            x: 0.0,
+            y: 0.0,
+            width: 10.0,
+            height: 10.0,
+        });
+        let op_id = app.engine.doc.operations[0].id;
+        let cut_idx = app
+            .prefs
+            .profiles
+            .iter()
+            .position(|p| p.kind == stencilcraft_doc::OperationKind::Cut)
+            .expect("Cut profile");
+        app.prefs.profiles[cut_idx].color = "#0000ff".to_string();
+        app.apply_profile_to_selection(cut_idx, &[op_id]);
+
+        // Fill undo history to its 100-entry limit.
+        for i in 0..100 {
+            app.engine
+                .run(Command::ShapeAddRect {
+                    x: f64::from(i) + 10.0,
+                    y: 0.0,
+                    width: 5.0,
+                    height: 5.0,
+                })
+                .expect("fill undo stack");
+        }
+        assert_eq!(app.engine.undo_labels().len(), 100);
+
+        // Recolour at the cap, push one more edit to evict the oldest entry, then undo that edit.
+        app.color_popup_engine = Some(app.engine.instance_id());
+        app.color_popup_value = egui::Color32::from_rgb(0x00, 0xff, 0x00);
+        app.commit_profile_color(cut_idx);
+        app.engine
+            .run(Command::ShapeAddRect {
+                x: 200.0,
+                y: 0.0,
+                width: 5.0,
+                height: 5.0,
+            })
+            .expect("evict oldest");
+        assert!(app.engine.undo());
+
+        let profile = app.prefs.profiles[cut_idx].clone();
+        assert!(app.is_colour_linked_to_profile(
+            &app.engine.doc.operations[0],
+            &profile,
+            &profile.color
+        ));
+        app.color_popup_engine = Some(app.engine.instance_id());
+        app.color_popup_value = egui::Color32::from_rgb(0x88, 0x00, 0xff);
+        app.commit_profile_color(cut_idx);
+        assert_eq!(
+            app.engine.doc.operations[0].color.as_deref(),
+            Some("#8800ff")
+        );
+
+        // Push past the cap again so the purple provenance state itself is evicted.
+        for i in 0..105 {
+            app.engine
+                .run(Command::ShapeAddRect {
+                    x: f64::from(i) + 300.0,
+                    y: 0.0,
+                    width: 5.0,
+                    height: 5.0,
+                })
+                .expect("evict provenance state");
+        }
+        let profile = app.prefs.profiles[cut_idx].clone();
+        assert!(app.is_colour_linked_to_profile(
+            &app.engine.doc.operations[0],
+            &profile,
+            &profile.color
+        ));
     }
 }

@@ -2095,12 +2095,13 @@ pub struct StencilApp {
     /// Operation ids explicitly unlinked from a matching profile (OP-03).
     /// Links are derived from kind+settings; this detach marker is session-only.
     pub detached_ops: std::collections::BTreeSet<u64>,
-    /// Operation ids and undo-depth-indexed profile-colour provenance, keyed by engine
-    /// `instance_id` so undo/redo tracks whether the stored colour at a given depth came from
-    /// linking/recolouring a profile (`Some(hex)`) or an explicit custom/cleared colour (`None`).
+    /// Operation ids and history-state-indexed profile-colour provenance, keyed by engine
+    /// `instance_id` so undo/redo, branching, and eviction track whether the stored colour
+    /// came from linking/recolouring a profile (`Some(hex)`) or an explicit custom/cleared
+    /// colour (`None`).
     pub profile_colour_ops: std::collections::BTreeMap<
         u64,
-        std::collections::BTreeMap<u64, std::collections::BTreeMap<usize, Option<String>>>,
+        std::collections::BTreeMap<u64, std::collections::BTreeMap<u64, Option<String>>>,
     >,
     /// A profile application waiting for its differing-settings confirm (OP-03).
     /// A pending operation → profile link: the profile index and the operations
@@ -3647,18 +3648,8 @@ impl StencilApp {
         command: Command,
     ) -> Result<stencilcraft_engine::Effect, stencilcraft_engine::EngineError> {
         let is_document = matches!(&command, Command::Document(_));
-        let before_depth = self.engine.undo_labels().len();
         match self.engine.run(command) {
             Ok(effect) => {
-                let after_depth = self.engine.undo_labels().len();
-                if self.engine.redo_labels().is_empty() {
-                    let engine_id = self.engine.instance_id();
-                    self.prune_profile_colour_redo(
-                        engine_id,
-                        after_depth,
-                        after_depth > before_depth,
-                    );
-                }
                 self.status = "done".to_string();
                 if is_document {
                     // A document mutation invalidates a highlighted operation, and

@@ -187,37 +187,21 @@ impl StencilApp {
         self.add_shapes_to_operation(id, &ids);
     }
 
-    /// Prune invalidated redo entries in `profile_colour_ops` after a fresh command runs on
-    /// `engine_id`.
-    pub(crate) fn prune_profile_colour_redo(&mut self, engine_id: u64, depth: usize, strict: bool) {
-        if let Some(ops) = self.profile_colour_ops.get_mut(&engine_id) {
-            for track in ops.values_mut() {
-                if strict {
-                    track.retain(|&d, _| d < depth);
-                } else {
-                    track.retain(|&d, _| d <= depth);
-                }
-            }
-        }
-    }
-
-    /// Record that `op_id`'s stored colour at `depth` came from linking or recolouring a profile
-    /// on `engine_id`.
+    /// Record that `op_id`'s stored colour at `state_id` came from linking or recolouring a
+    /// profile on `engine_id`.
     pub(crate) fn mark_profile_colour_op_for(
         &mut self,
         engine_id: u64,
-        depth: usize,
+        state_id: u64,
         op_id: u64,
         color: &str,
     ) {
-        let track = self
-            .profile_colour_ops
+        self.profile_colour_ops
             .entry(engine_id)
             .or_default()
             .entry(op_id)
-            .or_default();
-        track.retain(|&d, _| d < depth);
-        track.insert(depth, Some(color.to_ascii_lowercase()));
+            .or_default()
+            .insert(state_id, Some(color.to_ascii_lowercase()));
     }
 
     /// Record that `op_id`'s stored colour came from linking or recolouring a profile on the
@@ -225,30 +209,28 @@ impl StencilApp {
     pub(crate) fn mark_profile_colour_op(&mut self, op_id: u64, color: &str) {
         self.mark_profile_colour_op_for(
             self.engine.instance_id(),
-            self.engine.undo_labels().len(),
+            self.engine.history_state_id(),
             op_id,
             color,
         );
     }
 
-    /// Record that `op_id` took an explicit custom or cleared colour at the current undo depth.
+    /// Record that `op_id` took an explicit custom or cleared colour at the current history state.
     pub(crate) fn unmark_profile_colour_op(&mut self, op_id: u64) {
         let engine_id = self.engine.instance_id();
-        let depth = self.engine.undo_labels().len();
-        let track = self
-            .profile_colour_ops
+        let state_id = self.engine.history_state_id();
+        self.profile_colour_ops
             .entry(engine_id)
             .or_default()
             .entry(op_id)
-            .or_default();
-        track.retain(|&d, _| d < depth);
-        track.insert(depth, None);
+            .or_default()
+            .insert(state_id, None);
     }
 
     /// Whether `op`'s colour on `engine` is still linked to `profile` (not detached in
-    /// `detached_ops` and not carrying an independent custom colour). Uses undo-depth-indexed
-    /// provenance so undo/redo never confuses a restored explicit colour with a later profile
-    /// colour of the same hex.
+    /// `detached_ops` and not carrying an independent custom colour). Uses history state IDs
+    /// so undo/redo, branching via direct engine calls, and history eviction never confuse a
+    /// restored explicit colour with a later profile colour of the same hex.
     pub(crate) fn is_colour_linked_to_profile_for(
         &self,
         engine: &stencilcraft_engine::Engine,
@@ -266,13 +248,11 @@ impl StencilApp {
         let Some(stored) = op.color.as_deref() else {
             return true;
         };
-        let depth = engine.undo_labels().len();
         if let Some(entry) = self
             .profile_colour_ops
             .get(&engine.instance_id())
             .and_then(|ops| ops.get(&op.id))
-            .and_then(|track| track.range(..=depth).next_back())
-            .map(|(_, recorded)| recorded)
+            .and_then(|track| engine.latest_history_match(track))
         {
             return match entry {
                 Some(recorded) => stored.eq_ignore_ascii_case(recorded),

@@ -902,6 +902,13 @@ struct History {
     /// Changes on every edit, undo and redo. A caller that captured it can tell that
     /// history moved on, e.g. that an undone shape id may now be reused.
     revision: u64,
+    /// Monotonic identifier for the current document state on this history timeline.
+    current_state_id: u64,
+    /// Next unique state identifier to assign when a new snapshot is pushed.
+    next_state_id: u64,
+    /// True ancestor state IDs evicted from the back of `undo` when `limit` is exceeded.
+    /// Discarded redo branches never enter this list.
+    evicted_state_ids: Vec<u64>,
 }
 
 #[derive(Debug, Clone)]
@@ -922,6 +929,8 @@ struct HistoryEntry {
     rebuild_session: bool,
     /// The command that made this step (its JSON name, e.g. `shape.add-rect`).
     label: String,
+    /// Unique identifier for the document state stored in this entry.
+    state_id: u64,
 }
 
 impl History {
@@ -931,15 +940,22 @@ impl History {
             redo: Vec::new(),
             limit,
             revision: 0,
+            current_state_id: 0,
+            next_state_id: 1,
+            evicted_state_ids: Vec::new(),
         }
     }
 
-    fn push_snapshot(&mut self, entry: HistoryEntry) {
+    fn push_snapshot(&mut self, mut entry: HistoryEntry) {
+        entry.state_id = self.current_state_id;
         self.undo.push(entry);
         if self.undo.len() > self.limit {
-            self.undo.remove(0);
+            let evicted = self.undo.remove(0);
+            self.evicted_state_ids.push(evicted.state_id);
         }
         self.redo.clear();
+        self.current_state_id = self.next_state_id;
+        self.next_state_id = self.next_state_id.wrapping_add(1);
         self.revision = self.revision.wrapping_add(1);
     }
 
@@ -953,10 +969,13 @@ impl History {
 
     fn undo(&mut self, current: HistoryEntry) -> Option<HistoryEntry> {
         let previous = self.undo.pop()?;
+        let current_id = self.current_state_id;
+        self.current_state_id = previous.state_id;
         self.redo.push(HistoryEntry {
             vectorcraft: previous.vectorcraft,
             rebuild_session: previous.rebuild_session,
             label: previous.label.clone(),
+            state_id: current_id,
             ..current
         });
         self.revision = self.revision.wrapping_add(1);
@@ -965,10 +984,13 @@ impl History {
 
     fn redo(&mut self, current: HistoryEntry) -> Option<HistoryEntry> {
         let next = self.redo.pop()?;
+        let current_id = self.current_state_id;
+        self.current_state_id = next.state_id;
         self.undo.push(HistoryEntry {
             vectorcraft: next.vectorcraft,
             rebuild_session: next.rebuild_session,
             label: next.label.clone(),
+            state_id: current_id,
             ..current
         });
         self.revision = self.revision.wrapping_add(1);
@@ -4560,6 +4582,7 @@ impl Engine {
             vectorcraft,
             rebuild_session,
             label: String::new(),
+            state_id: self.history.current_state_id,
         }
     }
 
@@ -4601,6 +4624,25 @@ impl Engine {
             .rev()
             .map(|e| e.label.clone())
             .collect()
+    }
+
+    /// Unique identifier for the current document state on this engine's history timeline.
+    /// Each newly pushed edit gets a fresh ID; undo and redo restore the exact state ID.
+    pub fn history_state_id(&self) -> u64 {
+        self.history.current_state_id
+    }
+
+    /// Look up the most recent record on the live ancestor chain leading to the current
+    /// history state (current state, then retained undo stack, then evicted ancestors).
+    /// Discarded redo branches are never visited.
+    pub fn latest_history_match<'a, T>(&self, records: &'a BTreeMap<u64, T>) -> Option<&'a T> {
+        if records.is_empty() {
+            return None;
+        }
+        std::iter::once(self.history.current_state_id)
+            .chain(self.history.undo.iter().rev().map(|e| e.state_id))
+            .chain(self.history.evicted_state_ids.iter().rev().copied())
+            .find_map(|id| records.get(&id))
     }
 
     /// Undo the last StencilCraft command through VectorCraft's journal when the command edited
@@ -8504,5 +8546,61 @@ mod tests {
             .run(Command::Production(ProductionCommand::Uncombine { id }))
             .unwrap();
         assert_eq!(engine.doc.groups, groups);
+    }
+
+    #[test]
+    fn history_state_ids_track_branches_and_eviction() {
+        let mut engine = Engine::default();
+        let mut records: BTreeMap<u64, &str> = BTreeMap::new();
+        let add_rect = |engine: &mut Engine, x: f64| {
+            engine
+                .run(Command::ShapeAddRect {
+                    x,
+                    y: 0.0,
+                    width: 10.0,
+                    height: 10.0,
+                })
+                .unwrap();
+        };
+
+        let s0 = engine.history_state_id();
+        records.insert(s0, "base");
+
+        add_rect(&mut engine, 0.0);
+        let s1 = engine.history_state_id();
+        assert_ne!(s1, s0);
+        records.insert(s1, "first");
+
+        add_rect(&mut engine, 5.0);
+        let s2 = engine.history_state_id();
+        assert_ne!(s2, s1);
+        records.insert(s2, "discarded");
+
+        assert!(engine.undo());
+        assert_eq!(engine.history_state_id(), s1);
+        assert_eq!(engine.latest_history_match(&records), Some(&"first"));
+
+        assert!(engine.redo());
+        assert_eq!(engine.history_state_id(), s2);
+        assert_eq!(engine.latest_history_match(&records), Some(&"discarded"));
+
+        // Branching after undo must leave the discarded redo state unreachable.
+        assert!(engine.undo());
+        add_rect(&mut engine, 10.0);
+        let s3 = engine.history_state_id();
+        assert_ne!(s3, s2);
+        assert_eq!(engine.latest_history_match(&records), Some(&"first"));
+
+        records.insert(s3, "branch");
+        assert_eq!(engine.latest_history_match(&records), Some(&"branch"));
+
+        // Push past the 100-entry undo cap so s3 is evicted while remaining an ancestor.
+        for i in 0..105 {
+            add_rect(&mut engine, f64::from(i) + 20.0);
+        }
+        assert_eq!(engine.undo_labels().len(), 100);
+        assert_eq!(engine.latest_history_match(&records), Some(&"branch"));
+        assert!(engine.undo());
+        assert_eq!(engine.latest_history_match(&records), Some(&"branch"));
     }
 }
