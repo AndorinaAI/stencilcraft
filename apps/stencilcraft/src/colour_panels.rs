@@ -43,6 +43,12 @@ pub(crate) struct CustomColourDraft {
 }
 
 impl ColourTarget {
+    pub(crate) const fn slot(self) -> usize {
+        match self {
+            Self::Fill => 0,
+            Self::Line => 1,
+        }
+    }
     fn field(self) -> ProductionField {
         match self {
             Self::Fill => ProductionField::FillColor,
@@ -166,8 +172,19 @@ impl StencilApp {
         })
     }
 
+    /// Discard any custom colour draft whose panel was not drawn during the latest dock pass.
+    pub(crate) fn settle_hidden_custom_colour_draft(&mut self, ctx: &egui::Context) {
+        if let Some(draft) = &self.custom_colour_draft
+            && !self.custom_colour_panel_drawn[draft.target.slot()]
+        {
+            self.custom_colour_draft = None;
+            craft_ui::runtime::frame::request_repaint(ctx);
+        }
+    }
+
     fn colour_panel(&mut self, ui: &mut egui::Ui, target: ColourTarget) {
         use stencilcraft_ui_egui::LineColourMode;
+        self.custom_colour_panel_drawn[target.slot()] = true;
         if self.custom_colour_draft.is_some() && self.active_custom_colour_draft().is_none() {
             self.custom_colour_draft = None;
         }
@@ -1021,5 +1038,41 @@ mod perforate_tests {
 
         app.set_selection([ids[1]]);
         assert!(app.active_custom_colour_draft().is_none());
+    }
+
+    #[test]
+    fn custom_colour_draft_is_discarded_when_panel_is_hidden() {
+        let mut app = StencilApp::new(None);
+        app.run_command(Command::ShapeAddRect {
+            x: 0.0,
+            y: 0.0,
+            width: 10.0,
+            height: 10.0,
+        });
+        let id = app.engine.doc.shapes().next().expect("shape").id;
+        app.set_selection([id]);
+        app.custom_colour_draft = Some(CustomColourDraft {
+            target: ColourTarget::Fill,
+            engine_id: app.engine.instance_id(),
+            selection: vec![id],
+            colour: egui::Color32::from_rgb(0x12, 0x34, 0x56),
+            dirty: true,
+        });
+
+        let ctx = egui::Context::default();
+        app.custom_colour_panel_drawn = [false, false];
+        app.settle_hidden_custom_colour_draft(&ctx);
+
+        assert!(app.custom_colour_draft.is_none());
+        assert!(app.active_custom_colour_draft().is_none());
+        assert_eq!(
+            app.engine
+                .doc
+                .get_shape(id)
+                .expect("shape")
+                .production
+                .fill_color,
+            None
+        );
     }
 }

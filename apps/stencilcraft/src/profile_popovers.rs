@@ -391,7 +391,7 @@ impl StencilApp {
             cancel: false,
             close: false,
         };
-        let _ = craft_ui::popover::Popover::new("Profile colour", Bind::bound(&mut open))
+        let shown = craft_ui::popover::Popover::new("Profile colour", Bind::bound(&mut open))
             .id_salt("profile-colour-popover")
             .opened_by(&anchor)
             .show(ui, |ui, _| {
@@ -404,6 +404,10 @@ impl StencilApp {
                     false,
                 );
             });
+        let escaped =
+            escaped || shown.output.closed == Some(craft_ui::runtime::overlay::CloseReason::Escape);
+        let escaped = escaped
+            || shown.output.closed == Some(craft_ui::runtime::overlay::CloseReason::Escape);
         self.color_popup_value = value;
         self.color_popup_dirty = dirty;
         self.color_popup_custom = custom;

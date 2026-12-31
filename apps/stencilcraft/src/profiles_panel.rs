@@ -531,7 +531,7 @@ impl StencilApp {
                     .iter()
                     .filter(|op| {
                         self.is_colour_linked_to_profile_for(
-                            engine_id,
+                            engine,
                             slot.detached_ops(),
                             op,
                             &profile,
@@ -555,15 +555,28 @@ impl StencilApp {
                     color: Some(profile.color.clone()),
                 }
             };
-            if let Some(slot) = self
+            let bg_depths = self
                 .tabs
                 .entries
                 .get_mut(entry_idx)
                 .and_then(|entry| entry.slot.as_mut())
-                && slot.engine_mut().run(Command::Document(command)).is_ok()
-            {
+                .and_then(|slot| {
+                    let before = slot.engine().undo_labels().len();
+                    slot.engine_mut().run(Command::Document(command)).ok()?;
+                    let after = slot.engine().undo_labels().len();
+                    let redo_empty = slot.engine().redo_labels().is_empty();
+                    Some((before, after, redo_empty))
+                });
+            if let Some((before_depth, after_depth, redo_empty)) = bg_depths {
+                if redo_empty {
+                    self.prune_profile_colour_redo(
+                        engine_id,
+                        after_depth,
+                        after_depth > before_depth,
+                    );
+                }
                 for id in ids {
-                    self.mark_profile_colour_op_for(engine_id, id, &profile.color);
+                    self.mark_profile_colour_op_for(engine_id, after_depth, id, &profile.color);
                 }
             }
         }
@@ -1641,6 +1654,96 @@ pub(crate) mod tests {
         assert_eq!(
             app.engine.doc.operations[0].color.as_deref(),
             Some("#00ff80")
+        );
+    }
+
+    #[test]
+    fn undo_past_profile_link_to_explicit_red_does_not_confuse_with_later_red_profile_recolour() {
+        let mut app = StencilApp::new(None);
+        app.run_command(Command::ShapeAddRect {
+            x: 0.0,
+            y: 0.0,
+            width: 10.0,
+            height: 10.0,
+        });
+        let op_id = app.engine.doc.operations[0].id;
+        let cut_idx = app
+            .prefs
+            .profiles
+            .iter()
+            .position(|p| p.kind == stencilcraft_doc::OperationKind::Cut)
+            .expect("Cut profile");
+        app.prefs.profiles[cut_idx].color = "#0000ff".to_string();
+        // Match profile settings first so linking only records the colour change on top of red.
+        app.run_command(Command::Document(DocumentCommand::OperationSetSettings {
+            id: op_id,
+            settings: app.prefs.profiles[cut_idx].settings.clone(),
+            drop_incompatible_members: false,
+        }));
+        app.run_command(Command::Document(DocumentCommand::OperationSetColor {
+            id: op_id,
+            color: Some("#ff0000".to_string()),
+        }));
+
+        // Link blue -> recolour profile red -> recolour profile green.
+        app.apply_profile_to_selection(cut_idx, &[op_id]);
+        app.color_popup_engine = Some(app.engine.instance_id());
+        app.color_popup_value = egui::Color32::from_rgb(0xff, 0x00, 0x00);
+        app.commit_profile_color(cut_idx);
+        app.color_popup_engine = Some(app.engine.instance_id());
+        app.color_popup_value = egui::Color32::from_rgb(0x00, 0xff, 0x00);
+        app.commit_profile_color(cut_idx);
+
+        // Undo 1x back to profile red: still linked.
+        assert!(app.engine.undo());
+        assert_eq!(
+            app.engine.doc.operations[0].color.as_deref(),
+            Some("#ff0000")
+        );
+        let profile = app.prefs.profiles[cut_idx].clone();
+        assert!(app.is_colour_linked_to_profile(
+            &app.engine.doc.operations[0],
+            &profile,
+            &profile.color
+        ));
+
+        // Undo 2x more back to original explicit red before profile link: must NOT match.
+        assert!(app.engine.undo());
+        assert!(app.engine.undo());
+        assert_eq!(
+            app.engine.doc.operations[0].color.as_deref(),
+            Some("#ff0000")
+        );
+        assert!(!app.is_colour_linked_to_profile(
+            &app.engine.doc.operations[0],
+            &profile,
+            &profile.color
+        ));
+        assert_eq!(
+            app.operation_colour(&app.engine.doc.operations[0]),
+            egui::Color32::from_rgb(0xff, 0x00, 0x00)
+        );
+
+        // Redo 1x back to profile blue: linked again.
+        assert!(app.engine.redo());
+        assert_eq!(
+            app.engine.doc.operations[0].color.as_deref(),
+            Some("#0000ff")
+        );
+        assert!(app.is_colour_linked_to_profile(
+            &app.engine.doc.operations[0],
+            &profile,
+            &profile.color
+        ));
+
+        // Undo back to original explicit red and recolour profile: explicit red stays intact.
+        assert!(app.engine.undo());
+        app.color_popup_engine = Some(app.engine.instance_id());
+        app.color_popup_value = egui::Color32::from_rgb(0xff, 0x88, 0x00);
+        app.commit_profile_color(cut_idx);
+        assert_eq!(
+            app.engine.doc.operations[0].color.as_deref(),
+            Some("#ff0000")
         );
     }
 }

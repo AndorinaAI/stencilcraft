@@ -558,7 +558,7 @@ impl StencilApp {
             close: false,
         };
         let mut switch_to_profile: Option<usize> = None;
-        let _ = craft_ui::popover::Popover::new("Operation colour", Bind::bound(&mut open))
+        let shown = craft_ui::popover::Popover::new("Operation colour", Bind::bound(&mut open))
             .id_salt("operation-colour-popover")
             .opened_by(&anchor)
             .show(ui, |ui, _| {
@@ -585,6 +585,8 @@ impl StencilApp {
                     true,
                 );
             });
+        let escaped =
+            escaped || shown.output.closed == Some(craft_ui::runtime::overlay::CloseReason::Escape);
         self.color_popup_value = value;
         self.color_popup_dirty = dirty;
         self.color_popup_custom = custom;
@@ -609,11 +611,11 @@ impl StencilApp {
             // Choosing a colour of its own ends the link, which would otherwise show the
             // profile's colour instead.
             self.detached_ops.insert(id);
-            self.unmark_profile_colour_op(id);
             self.run_command(Command::Document(DocumentCommand::OperationSetColor {
                 id,
                 color: None,
             }));
+            self.unmark_profile_colour_op(id);
             self.color_popup = None;
             self.color_popup_dirty = false;
             self.color_popup_custom = false;
@@ -644,12 +646,12 @@ impl StencilApp {
             return;
         }
         self.detached_ops.insert(id);
-        self.unmark_profile_colour_op(id);
         let hex = hex_of(self.color_popup_value);
         self.run_command(Command::Document(DocumentCommand::OperationSetColor {
             id,
             color: Some(hex),
         }));
+        self.unmark_profile_colour_op(id);
         self.color_popup_dirty = false;
         self.color_popup_engine = None;
     }

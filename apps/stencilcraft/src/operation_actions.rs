@@ -187,38 +187,71 @@ impl StencilApp {
         self.add_shapes_to_operation(id, &ids);
     }
 
-    /// Record that `op_id`'s stored colour came from linking or recolouring a profile on
-    /// `engine_id`, storing the lowercase hex colour in a history set so undoing a profile
-    /// recolour preserves linkage while undoing onto an explicit custom colour stops matching.
-    pub(crate) fn mark_profile_colour_op_for(&mut self, engine_id: u64, op_id: u64, color: &str) {
-        self.profile_colour_ops
+    /// Prune invalidated redo entries in `profile_colour_ops` after a fresh command runs on
+    /// `engine_id`.
+    pub(crate) fn prune_profile_colour_redo(&mut self, engine_id: u64, depth: usize, strict: bool) {
+        if let Some(ops) = self.profile_colour_ops.get_mut(&engine_id) {
+            for track in ops.values_mut() {
+                if strict {
+                    track.retain(|&d, _| d < depth);
+                } else {
+                    track.retain(|&d, _| d <= depth);
+                }
+            }
+        }
+    }
+
+    /// Record that `op_id`'s stored colour at `depth` came from linking or recolouring a profile
+    /// on `engine_id`.
+    pub(crate) fn mark_profile_colour_op_for(
+        &mut self,
+        engine_id: u64,
+        depth: usize,
+        op_id: u64,
+        color: &str,
+    ) {
+        let track = self
+            .profile_colour_ops
             .entry(engine_id)
             .or_default()
             .entry(op_id)
-            .or_default()
-            .insert(color.to_ascii_lowercase());
+            .or_default();
+        track.retain(|&d, _| d < depth);
+        track.insert(depth, Some(color.to_ascii_lowercase()));
     }
 
     /// Record that `op_id`'s stored colour came from linking or recolouring a profile on the
     /// active document.
     pub(crate) fn mark_profile_colour_op(&mut self, op_id: u64, color: &str) {
-        self.mark_profile_colour_op_for(self.engine.instance_id(), op_id, color);
+        self.mark_profile_colour_op_for(
+            self.engine.instance_id(),
+            self.engine.undo_labels().len(),
+            op_id,
+            color,
+        );
     }
 
-    /// Clear profile-colour provenance when an operation takes a custom colour or clears it.
+    /// Record that `op_id` took an explicit custom or cleared colour at the current undo depth.
     pub(crate) fn unmark_profile_colour_op(&mut self, op_id: u64) {
-        if let Some(ops) = self.profile_colour_ops.get_mut(&self.engine.instance_id()) {
-            ops.remove(&op_id);
-        }
+        let engine_id = self.engine.instance_id();
+        let depth = self.engine.undo_labels().len();
+        let track = self
+            .profile_colour_ops
+            .entry(engine_id)
+            .or_default()
+            .entry(op_id)
+            .or_default();
+        track.retain(|&d, _| d < depth);
+        track.insert(depth, None);
     }
 
-    /// Whether `op`'s colour on `engine_id` is still linked to `profile` (not detached in
-    /// `detached_ops` and not carrying an independent custom colour). Matches `op.color == None`,
-    /// `expected_color`, and operations whose stored colour equals any profile colour recorded
-    /// for `engine_id`.
+    /// Whether `op`'s colour on `engine` is still linked to `profile` (not detached in
+    /// `detached_ops` and not carrying an independent custom colour). Uses undo-depth-indexed
+    /// provenance so undo/redo never confuses a restored explicit colour with a later profile
+    /// colour of the same hex.
     pub(crate) fn is_colour_linked_to_profile_for(
         &self,
-        engine_id: u64,
+        engine: &stencilcraft_engine::Engine,
         detached_ops: &std::collections::BTreeSet<u64>,
         op: &stencilcraft_doc::Operation,
         profile: &operations::Profile,
@@ -233,12 +266,20 @@ impl StencilApp {
         let Some(stored) = op.color.as_deref() else {
             return true;
         };
+        let depth = engine.undo_labels().len();
+        if let Some(entry) = self
+            .profile_colour_ops
+            .get(&engine.instance_id())
+            .and_then(|ops| ops.get(&op.id))
+            .and_then(|track| track.range(..=depth).next_back())
+            .map(|(_, recorded)| recorded)
+        {
+            return match entry {
+                Some(recorded) => stored.eq_ignore_ascii_case(recorded),
+                None => false,
+            };
+        }
         stored.eq_ignore_ascii_case(expected_color)
-            || self
-                .profile_colour_ops
-                .get(&engine_id)
-                .and_then(|ops| ops.get(&op.id))
-                .is_some_and(|recorded| recorded.contains(&stored.to_ascii_lowercase()))
     }
 
     /// Whether `op`'s colour is still linked to `profile` on the active document.
@@ -249,7 +290,7 @@ impl StencilApp {
         expected_color: &str,
     ) -> bool {
         self.is_colour_linked_to_profile_for(
-            self.engine.instance_id(),
+            &self.engine,
             &self.detached_ops,
             op,
             profile,

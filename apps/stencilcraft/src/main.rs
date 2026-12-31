@@ -2095,13 +2095,12 @@ pub struct StencilApp {
     /// Operation ids explicitly unlinked from a matching profile (OP-03).
     /// Links are derived from kind+settings; this detach marker is session-only.
     pub detached_ops: std::collections::BTreeSet<u64>,
-    /// Operation ids and history of profile colours written by linking or recolouring a profile,
-    /// keyed by engine `instance_id` so switching tabs preserves provenance and undoing a
-    /// profile recolour keeps the previous profile colour linked while undoing onto an explicit
-    /// custom colour stops matching.
+    /// Operation ids and undo-depth-indexed profile-colour provenance, keyed by engine
+    /// `instance_id` so undo/redo tracks whether the stored colour at a given depth came from
+    /// linking/recolouring a profile (`Some(hex)`) or an explicit custom/cleared colour (`None`).
     pub profile_colour_ops: std::collections::BTreeMap<
         u64,
-        std::collections::BTreeMap<u64, std::collections::BTreeSet<String>>,
+        std::collections::BTreeMap<u64, std::collections::BTreeMap<usize, Option<String>>>,
     >,
     /// A profile application waiting for its differing-settings confirm (OP-03).
     /// A pending operation → profile link: the profile index and the operations
@@ -2204,6 +2203,7 @@ pub struct StencilApp {
     pub line_hex_synced: (Vec<u64>, Option<String>),
     /// Cancellable, selection-keyed custom `ColorPicker` draft for Fill Color or Line Style.
     pub(crate) custom_colour_draft: Option<colour_panels::CustomColourDraft>,
+    pub(crate) custom_colour_panel_drawn: [bool; 2],
     /// Line Style › Perforate: cut and gap lengths (mm).
     pub perforate: (f64, f64),
     /// Select by Color: the colour row whose recolour palette is open.
@@ -2893,6 +2893,7 @@ impl StencilApp {
             fill_hex_synced: (Vec::new(), None),
             line_hex_synced: (Vec::new(), None),
             custom_colour_draft: None,
+            custom_colour_panel_drawn: [false, false],
             perforate: (3.0, 1.0),
             recolor_row: None,
             machine_action: None,
@@ -3646,8 +3647,18 @@ impl StencilApp {
         command: Command,
     ) -> Result<stencilcraft_engine::Effect, stencilcraft_engine::EngineError> {
         let is_document = matches!(&command, Command::Document(_));
+        let before_depth = self.engine.undo_labels().len();
         match self.engine.run(command) {
             Ok(effect) => {
+                let after_depth = self.engine.undo_labels().len();
+                if self.engine.redo_labels().is_empty() {
+                    let engine_id = self.engine.instance_id();
+                    self.prune_profile_colour_redo(
+                        engine_id,
+                        after_depth,
+                        after_depth > before_depth,
+                    );
+                }
                 self.status = "done".to_string();
                 if is_document {
                     // A document mutation invalidates a highlighted operation, and
@@ -10531,7 +10542,9 @@ impl eframe::App for StencilApp {
             self.fullscreen = actual;
         }
 
+        self.custom_colour_panel_drawn = [false, false];
         self.editor_shell(ui);
+        self.settle_hidden_custom_colour_draft(ui.ctx());
 
         // Preferences › Defaults: the colours drawn shapes start with, for every document.
         self.engine.new_shape_style = stencilcraft_engine::NewShapeStyle {

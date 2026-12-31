@@ -2333,3 +2333,98 @@ fn active_tool_stays_on_one_line_in_the_status_bar() {
         );
     }
 }
+
+#[test]
+fn escape_discards_operation_and_profile_colour_popover_drafts_under_craft_runtime() {
+    use craft_keymap::{Key, Mods};
+    use craft_ui::contract::Show as _;
+    use craft_ui::display::Text;
+
+    // 1. Operation colour popover: Escape discards dirty draft without touching document or undo.
+    {
+        let mut app = StencilApp::new(None);
+        add_nested_fixture(&mut app);
+        let op_id = app.engine.doc.operations[0].id;
+        let original_color = app.engine.doc.operations[0].color.clone();
+        let undo_before = app.engine.undo_labels().len();
+
+        let mut opened_once = false;
+        let mut h = Harness::builder()
+            .with_size([700.0, 600.0])
+            .with_context_setup(|ctx| {
+                crate::framework::install_headless(ctx).expect("install runtime");
+            })
+            .build_ui_state(
+                move |ui, app: &mut StencilApp| {
+                    let anchor = Text::new("anchor").show(ui);
+                    if !opened_once {
+                        opened_once = true;
+                        app.color_popup_value = egui::Color32::from_rgb(0x11, 0x22, 0x33);
+                        app.color_popup_dirty = true;
+                        app.color_popup_engine = Some(app.engine.instance_id());
+                        app.color_popup_open = true;
+                        app.color_popup = Some((op_id, anchor));
+                    }
+                    app.operation_overlays(ui);
+                },
+                app,
+            );
+        settle(&mut h);
+        assert!(h.state().color_popup.is_some());
+        press_chord(&mut h, Mods::NONE, Key::Escape);
+        settle(&mut h);
+        assert!(h.state().color_popup.is_none());
+        assert!(!h.state().color_popup_dirty);
+        assert_eq!(h.state().engine.doc.operations[0].color, original_color);
+        assert_eq!(h.state().engine.undo_labels().len(), undo_before);
+    }
+
+    // 2. Profile colour popover: Escape discards dirty draft without touching prefs, ops, or undo.
+    {
+        let mut app = StencilApp::new(None);
+        add_nested_fixture(&mut app);
+        let profile_idx = app
+            .prefs
+            .profiles
+            .iter()
+            .position(|p| p.kind == stencilcraft_doc::OperationKind::Cut)
+            .expect("a Cut profile");
+        let original_profile_color = app.prefs.profiles[profile_idx].color.clone();
+        let original_op_color = app.engine.doc.operations[0].color.clone();
+        let undo_before = app.engine.undo_labels().len();
+
+        let mut opened_once = false;
+        let mut h = Harness::builder()
+            .with_size([700.0, 600.0])
+            .with_context_setup(|ctx| {
+                crate::framework::install_headless(ctx).expect("install runtime");
+            })
+            .build_ui_state(
+                move |ui, app: &mut StencilApp| {
+                    let anchor = Text::new("anchor").show(ui);
+                    if !opened_once {
+                        opened_once = true;
+                        app.color_popup_value = egui::Color32::from_rgb(0x44, 0x55, 0x66);
+                        app.color_popup_dirty = true;
+                        app.color_popup_engine = Some(app.engine.instance_id());
+                        app.profile_color_open = true;
+                        app.profile_color_popup = Some((profile_idx, anchor));
+                    }
+                    app.operation_overlays(ui);
+                },
+                app,
+            );
+        settle(&mut h);
+        assert!(h.state().profile_color_popup.is_some());
+        press_chord(&mut h, Mods::NONE, Key::Escape);
+        settle(&mut h);
+        assert!(h.state().profile_color_popup.is_none());
+        assert!(!h.state().color_popup_dirty);
+        assert_eq!(
+            h.state().prefs.profiles[profile_idx].color,
+            original_profile_color
+        );
+        assert_eq!(h.state().engine.doc.operations[0].color, original_op_color);
+        assert_eq!(h.state().engine.undo_labels().len(), undo_before);
+    }
+}
