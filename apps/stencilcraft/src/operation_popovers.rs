@@ -44,6 +44,7 @@ pub(crate) fn colour_picker_body(
     value: &mut egui::Color32,
     dirty: &mut bool,
     custom: &mut bool,
+    picked_state: &mut Option<craft_color_ui::ui::PickedColor>,
     clearable: bool,
 ) -> ColorPickerOutcome {
     let _ = Text::new(title.to_owned()).show(ui);
@@ -59,13 +60,13 @@ pub(crate) fn colour_picker_body(
     .id_salt("colour-picker-mode")
     .show(ui);
     if *custom {
-        let mut picked = craft_color_ui::ui::PickedColor::rgb(Srgba::from(*value));
-        let output =
-            craft_color_ui::ui::ColorPicker::new("Custom colour", Bind::bound(&mut picked))
-                .layout(craft_color_ui::ui::ColorPickerLayout::Compact)
-                .models(craft_theme::builtin_models())
-                .hex_unfocused(true)
-                .show(ui);
+        let picked = picked_state
+            .get_or_insert_with(|| craft_color_ui::ui::PickedColor::rgb(Srgba::from(*value)));
+        let output = craft_color_ui::ui::ColorPicker::new("Custom colour", Bind::bound(picked))
+            .layout(craft_color_ui::ui::ColorPickerLayout::Compact)
+            .models(craft_theme::builtin_models())
+            .hex_unfocused(true)
+            .show(ui);
         if !output.events.is_empty() {
             let next = egui::Color32::from(picked.color);
             if next != *value {
@@ -104,6 +105,7 @@ pub(crate) fn colour_picker_body(
             && let Some(color) = stencilcraft_ui_egui::parse_hex_colour(code)
         {
             *value = color;
+            *picked_state = None;
             *dirty = true;
         }
     }
@@ -525,6 +527,7 @@ impl StencilApp {
             self.color_popup_open = false;
             self.color_popup_dirty = false;
             self.color_popup_custom = false;
+            self.color_popup_picked = None;
             self.color_popup_engine = None;
             return;
         }
@@ -552,6 +555,7 @@ impl StencilApp {
         let mut value = self.color_popup_value;
         let mut dirty = self.color_popup_dirty;
         let mut custom = self.color_popup_custom;
+        let mut picked_state = self.color_popup_picked.take();
         let mut outcome = ColorPickerOutcome {
             clear: false,
             cancel: false,
@@ -582,6 +586,7 @@ impl StencilApp {
                     &mut value,
                     &mut dirty,
                     &mut custom,
+                    &mut picked_state,
                     true,
                 );
             });
@@ -590,12 +595,14 @@ impl StencilApp {
         self.color_popup_value = value;
         self.color_popup_dirty = dirty;
         self.color_popup_custom = custom;
+        self.color_popup_picked = picked_state;
         self.color_popup_open = open;
         if let Some(profile_index) = switch_to_profile {
             self.color_popup = None;
             self.color_popup_open = false;
             self.color_popup_dirty = false;
             self.color_popup_custom = false;
+            self.color_popup_picked = None;
             self.color_popup_value = self.preview_profile_colour(profile_index);
             self.color_popup_engine = Some(self.engine.instance_id());
             self.profile_color_open = true;
@@ -606,6 +613,7 @@ impl StencilApp {
             self.color_popup_open = false;
             self.color_popup_dirty = false;
             self.color_popup_custom = false;
+            self.color_popup_picked = None;
             self.color_popup_engine = None;
         } else if outcome.clear {
             // Choosing a colour of its own ends the link, which would otherwise show the
@@ -619,6 +627,7 @@ impl StencilApp {
             self.color_popup = None;
             self.color_popup_dirty = false;
             self.color_popup_custom = false;
+            self.color_popup_picked = None;
             self.color_popup_engine = None;
         } else if open && !outcome.close {
             self.color_popup = Some((id, anchor));
@@ -628,6 +637,7 @@ impl StencilApp {
             }
             self.color_popup = None;
             self.color_popup_custom = false;
+            self.color_popup_picked = None;
             self.color_popup_engine = None;
         }
     }

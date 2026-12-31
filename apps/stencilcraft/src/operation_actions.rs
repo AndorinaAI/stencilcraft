@@ -772,6 +772,7 @@ mod tests {
         let op_id = app.engine.doc.operations[0].id;
         let rev_before = app.engine.revision();
         let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx).unwrap();
         let mut anchor = None;
         let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
             use craft_ui::contract::Show as _;
@@ -794,6 +795,13 @@ mod tests {
                 .contains(&(op_id, egui::Color32::from_rgb(0x12, 0x34, 0x56)))
         );
         assert_eq!(app.engine.revision(), rev_before);
+
+        // Let the popover mount under the Craft runtime before pressing Escape.
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            app.operation_color_popup(ui);
+        });
+        output.textures_delta.clear();
+        assert!(app.color_popup.is_some());
 
         // Simulate Escape cancel.
         let mut input = egui::RawInput::default();

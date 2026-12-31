@@ -334,6 +334,7 @@ impl StencilApp {
                 .unwrap_or(egui::Color32::WHITE);
             self.color_popup_dirty = false;
             self.color_popup_custom = false;
+            self.color_popup_picked = None;
             self.color_popup_open = true;
             self.color_popup_engine = Some(self.engine.instance_id());
             self.color_popup = Some((id, anchor));

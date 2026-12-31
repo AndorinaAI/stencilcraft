@@ -371,12 +371,14 @@ impl StencilApp {
             self.profile_color_open = false;
             self.color_popup_dirty = false;
             self.color_popup_custom = false;
+            self.color_popup_picked = None;
             self.color_popup_engine = None;
             return;
         }
         let Some(profile) = self.prefs.profiles.get(index) else {
             self.profile_color_popup = None;
             self.color_popup_custom = false;
+            self.color_popup_picked = None;
             self.color_popup_engine = None;
             return;
         };
@@ -386,6 +388,7 @@ impl StencilApp {
         let mut value = self.color_popup_value;
         let mut dirty = self.color_popup_dirty;
         let mut custom = self.color_popup_custom;
+        let mut picked_state = self.color_popup_picked.take();
         let mut outcome = ColorPickerOutcome {
             clear: false,
             cancel: false,
@@ -401,6 +404,7 @@ impl StencilApp {
                     &mut value,
                     &mut dirty,
                     &mut custom,
+                    &mut picked_state,
                     false,
                 );
             });
@@ -409,12 +413,14 @@ impl StencilApp {
         self.color_popup_value = value;
         self.color_popup_dirty = dirty;
         self.color_popup_custom = custom;
+        self.color_popup_picked = picked_state;
         self.profile_color_open = open;
         if outcome.cancel || escaped {
             self.profile_color_popup = None;
             self.profile_color_open = false;
             self.color_popup_dirty = false;
             self.color_popup_custom = false;
+            self.color_popup_picked = None;
             self.color_popup_engine = None;
         } else if open && !outcome.close {
             self.profile_color_popup = Some((index, anchor));
@@ -424,6 +430,7 @@ impl StencilApp {
             }
             self.profile_color_popup = None;
             self.color_popup_custom = false;
+            self.color_popup_picked = None;
             self.color_popup_engine = None;
         }
     }

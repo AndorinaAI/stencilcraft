@@ -1167,14 +1167,17 @@ pub fn paint_document(
                 width = 1.0;
             }
             // A guide layer (shown, never cut) draws in thin grey dashes, so a sizing
-            // background never reads as a cut line.
-            let guide = doc
+            // background never reads as a cut line. During kerf preview keep guide
+            // classification independent of selection so a selected guide never looks
+            // like a solid cut path.
+            let is_guide = doc
                 .operation_of_shape(shape.id)
-                .is_some_and(|op| op.kind == stencilcraft_doc::OperationKind::Guide)
-                && !selected
-                && (options.line_colour_mode == LineColourMode::ByOperation
-                    || options.kerf_preview
-                    || shape.production.line_color.is_none());
+                .is_some_and(|op| op.kind == stencilcraft_doc::OperationKind::Guide);
+            let guide = is_guide
+                && (options.kerf_preview
+                    || (!selected
+                        && (options.line_colour_mode == LineColourMode::ByOperation
+                            || shape.production.line_color.is_none())));
             if guide {
                 color = GUIDE_LAYER_INK;
                 width = 1.0;
@@ -3949,6 +3952,95 @@ mod tests {
             grey_dashes > 1,
             "a guide layer must stay grey dashes during kerf preview in ByLineStyle"
         );
+    }
+
+    #[test]
+    fn selected_guide_stays_dashed_during_kerf_preview() {
+        let mut doc = simple_square();
+        let id = doc.shapes[0].id;
+        doc.shapes[0].production.line_color = Some("#ff0000".to_string());
+        doc.operations.clear();
+        doc.operations.push(stencilcraft_doc::Operation {
+            id: 1,
+            name: "Guide".to_string(),
+            kind: stencilcraft_doc::OperationKind::Guide,
+            settings: stencilcraft_doc::OperationSettings::default(),
+            color: None,
+            visible: true,
+            locked: false,
+            members: vec![id],
+            icon: None,
+        });
+        let view = View::default();
+        let palette = Palette::for_theme(ColorTheme::Dark);
+        let draw_selected = |preserve: bool| {
+            painted(|p| {
+                paint_document(
+                    p,
+                    egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 400.0)),
+                    &doc,
+                    &view,
+                    CanvasLayers {
+                        backdrop: None,
+                        image_textures: &std::collections::HashMap::new(),
+                        kerf_source: None,
+                    },
+                    CanvasOptions {
+                        show_grid: false,
+                        kerf_preview: true,
+                        line_colour_mode: LineColourMode::ByLineStyle,
+                        theme: ColorTheme::Dark,
+                        ..CanvasOptions::default()
+                    },
+                    &SelectionState {
+                        selected_shapes: vec![id],
+                        preserve_selected_line_colour: preserve,
+                        ..SelectionState::default()
+                    },
+                );
+            })
+        };
+
+        let standard = draw_selected(false);
+        let selected_dashes = standard
+            .iter()
+            .filter(|s| {
+                matches!(
+                    s,
+                    egui::Shape::LineSegment { stroke, .. } if stroke.color == palette.selection
+                )
+            })
+            .count();
+        assert!(
+            selected_dashes > 1,
+            "a selected guide must stay dashed during kerf preview"
+        );
+
+        let preserved = draw_selected(true);
+        let guide_dashes = preserved
+            .iter()
+            .filter(|s| {
+                matches!(
+                    s,
+                    egui::Shape::LineSegment { stroke, .. } if stroke.color == GUIDE_LAYER_INK
+                )
+            })
+            .count();
+        let kerf_strokes = preserved
+            .iter()
+            .filter(|s| match s {
+                egui::Shape::LineSegment { stroke, .. } => stroke.color == palette.kerf_line,
+                egui::Shape::Path(path) => {
+                    path.stroke.color == egui::epaint::ColorMode::Solid(palette.kerf_line)
+                }
+                _ => false,
+            })
+            .count();
+        assert!(
+            guide_dashes > 1,
+            "a selected guide with preserved line colour must stay grey dashes"
+        );
+        assert_eq!(kerf_strokes, 0, "a selected guide must not look like a cut");
     }
 
     #[test]

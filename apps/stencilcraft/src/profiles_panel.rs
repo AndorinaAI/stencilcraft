@@ -431,6 +431,7 @@ impl StencilApp {
             self.color_popup_value = operations::profile_color(&self.prefs.profiles[index]);
             self.color_popup_dirty = false;
             self.color_popup_custom = false;
+            self.color_popup_picked = None;
             self.color_popup_engine = Some(self.engine.instance_id());
             self.profile_color_open = true;
             self.profile_color_popup = Some((index, anchor));
@@ -452,6 +453,7 @@ impl StencilApp {
         self.color_popup = None;
         self.color_popup_dirty = false;
         self.color_popup_custom = false;
+        self.color_popup_picked = None;
         self.color_popup_engine = None;
     }
 
@@ -479,6 +481,7 @@ impl StencilApp {
         }
         self.color_popup_dirty = false;
         self.color_popup_custom = false;
+        self.color_popup_picked = None;
         self.color_popup_engine = None;
         self.save_prefs();
         self.recolor_linked_operations(index, &previous_color);
@@ -1309,6 +1312,7 @@ pub(crate) mod tests {
         }));
         assert_eq!(app.engine.doc.operations.len(), 2);
         let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx).unwrap();
         let mut anchor = None;
         let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
             anchor = Some(Text::new("anchor").show(ui));
@@ -1370,6 +1374,7 @@ pub(crate) mod tests {
         app.profile_colour_ops.clear();
 
         let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx).unwrap();
         let mut anchor = None;
         let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
             anchor = Some(Text::new("anchor").show(ui));

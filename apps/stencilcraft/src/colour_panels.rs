@@ -32,13 +32,15 @@ pub enum ColourTarget {
 
 /// Active custom `ColorPicker` draft for Fill Color or Line Style, bound to the engine and
 /// selection it opened on so edits preview live and discard cleanly on Cancel, Escape, or
-/// selection change.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// selection change. Retains the full `PickedColor` so floating-point model values (such as
+/// HSB hue at 0% saturation) survive across frames without 8-bit quantization loss.
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct CustomColourDraft {
     pub(crate) target: ColourTarget,
     pub(crate) engine_id: u64,
     pub(crate) selection: Vec<u64>,
     pub(crate) colour: egui::Color32,
+    pub(crate) picked: craft_color_ui::ui::PickedColor,
     pub(crate) dirty: bool,
 }
 
@@ -206,6 +208,12 @@ impl StencilApp {
             .as_ref()
             .filter(|d| d.target == target)
             .map_or(egui::Color32::BLACK, |d| d.colour);
+        let mut custom_picked = self
+            .custom_colour_draft
+            .as_ref()
+            .filter(|d| d.target == target)
+            .map(|d| d.picked)
+            .unwrap_or_else(|| craft_color_ui::ui::PickedColor::rgb(Srgba::from(custom_colour)));
         let mut custom_dirty = self
             .custom_colour_draft
             .as_ref()
@@ -374,6 +382,8 @@ impl StencilApp {
                                 .as_deref()
                                 .and_then(stencilcraft_ui_egui::parse_hex_colour)
                                 .unwrap_or(egui::Color32::BLACK);
+                            custom_picked =
+                                craft_color_ui::ui::PickedColor::rgb(Srgba::from(custom_colour));
                             custom_dirty = false;
                             custom_open = true;
                         }
@@ -388,8 +398,6 @@ impl StencilApp {
                     .id_salt(format!("stencilcraft-{id}-custom-colour-popover"))
                     .opened_by(&anchor)
                     .show(ui, |ui, _| {
-                        let mut custom_picked =
-                            craft_color_ui::ui::PickedColor::rgb(Srgba::from(custom_colour));
                         let output = craft_color_ui::ui::ColorPicker::new(
                             format!("Custom {title}"),
                             Bind::bound(&mut custom_picked),
@@ -488,6 +496,7 @@ impl StencilApp {
                     engine_id: self.engine.instance_id(),
                     selection: self.selected_shapes.clone(),
                     colour: custom_colour,
+                    picked: custom_picked,
                     dirty: custom_dirty,
                 });
             }
@@ -512,6 +521,7 @@ impl StencilApp {
                 .unwrap_or(egui::Color32::WHITE);
             self.color_popup_dirty = false;
             self.color_popup_custom = false;
+            self.color_popup_picked = None;
             self.color_popup_open = true;
             self.color_popup_engine = Some(self.engine.instance_id());
             self.color_popup = Some((op_id, anchor));
@@ -1032,6 +1042,9 @@ mod perforate_tests {
             engine_id: app.engine.instance_id(),
             selection: vec![ids[0]],
             colour: egui::Color32::from_rgb(0x12, 0x34, 0x56),
+            picked: craft_color_ui::ui::PickedColor::rgb(Srgba::from(egui::Color32::from_rgb(
+                0x12, 0x34, 0x56,
+            ))),
             dirty: true,
         });
         assert!(app.active_custom_colour_draft().is_some());
@@ -1056,6 +1069,9 @@ mod perforate_tests {
             engine_id: app.engine.instance_id(),
             selection: vec![id],
             colour: egui::Color32::from_rgb(0x12, 0x34, 0x56),
+            picked: craft_color_ui::ui::PickedColor::rgb(Srgba::from(egui::Color32::from_rgb(
+                0x12, 0x34, 0x56,
+            ))),
             dirty: true,
         });
 
@@ -1074,5 +1090,54 @@ mod perforate_tests {
                 .fill_color,
             None
         );
+    }
+
+    #[test]
+    fn custom_colour_draft_retains_full_picked_color_across_frames() {
+        let mut app = StencilApp::new(None);
+        app.run_command(Command::ShapeAddRect {
+            x: 0.0,
+            y: 0.0,
+            width: 10.0,
+            height: 10.0,
+        });
+        let id = app.engine.doc.shapes().next().expect("shape").id;
+        app.set_selection([id]);
+        // Construct a grey PickedColor carrying an explicit HSB model hue (210 deg) so
+        // 8-bit Color32 round-tripping would otherwise drop the model state.
+        let picked = craft_color_ui::ui::PickedColor::in_model(
+            Srgba::from(egui::Color32::from_rgb(0x80, 0x80, 0x80)),
+            craft_theme::ModelValues::new("hsb", &[210.0, 0.0, 50.196_08]),
+        );
+        let expected_picked = picked;
+        app.custom_colour_draft = Some(CustomColourDraft {
+            target: ColourTarget::Fill,
+            engine_id: app.engine.instance_id(),
+            selection: vec![id],
+            colour: egui::Color32::from_rgb(0x80, 0x80, 0x80),
+            picked,
+            dirty: false,
+        });
+
+        let mut h = egui_kittest::Harness::builder()
+            .with_size([360.0, 640.0])
+            .with_context_setup(|ctx| {
+                crate::framework::install_headless(ctx).expect("install runtime");
+            })
+            .build_ui_state(
+                |ui, app: &mut StencilApp| {
+                    app.colour_panel(ui, ColourTarget::Fill);
+                },
+                app,
+            );
+        h.run();
+        h.run();
+
+        let draft = h
+            .state()
+            .custom_colour_draft
+            .as_ref()
+            .expect("custom draft stays open");
+        assert_eq!(draft.picked, expected_picked);
     }
 }

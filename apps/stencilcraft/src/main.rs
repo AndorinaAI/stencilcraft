@@ -2156,6 +2156,9 @@ pub struct StencilApp {
     pub color_popup_dirty: bool,
     /// Whether the active colour popover shows the full `Custom` picker instead of `Palette`.
     pub color_popup_custom: bool,
+    /// Full `PickedColor` retained across frames while the popover's `Custom` picker is open,
+    /// preserving floating-point model values (such as HSB hue at 0% saturation).
+    pub color_popup_picked: Option<craft_color_ui::ui::PickedColor>,
     /// The colour popups stay open until they close themselves.
     pub color_popup_open: bool,
     pub profile_color_open: bool,
@@ -2859,6 +2862,7 @@ impl StencilApp {
             color_popup_value: egui::Color32::WHITE,
             color_popup_dirty: false,
             color_popup_custom: false,
+            color_popup_picked: None,
             color_popup_open: false,
             profile_color_open: false,
             text_dialog: false,
