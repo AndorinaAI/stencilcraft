@@ -9237,10 +9237,11 @@ impl StencilApp {
         // Freehand / Smooth Freehand: the stroke follows the pointer until release.
         // Holding Shift draws straight segments in any direction and keeps the stroke open
         // across clicks/drags to chain segments; Shift+Ctrl/Cmd snaps to 45-degree increments.
-        if matches!(
+        let freehand_pass = matches!(
             self.active_tool,
             ActiveTool::Freehand | ActiveTool::SmoothFreehand
-        ) {
+        );
+        if freehand_pass {
             let px_mm = 1.0 / f64::from(view.zoom.max(f32::EPSILON));
             let close_radius = self.freehand_close_radius_mm(px_mm);
             let smooth = self.active_tool == ActiveTool::SmoothFreehand;
@@ -9623,6 +9624,7 @@ impl StencilApp {
                 craft_behavior::CursorPriority::Drag,
             );
         } else if !overlay_claimed
+            && !freehand_pass
             && !self.active_tool.is_shape_creator()
             && self.active_tool.click_kind().is_none()
             && !matches!(
@@ -12579,6 +12581,118 @@ mod tests {
         let end = shape.path.elements()[1].end_point().expect("end");
         assert!((end.x - (40.0_f64).hypot(10.0)).abs() < 1e-9);
         assert!(end.y.abs() < 1e-9);
+    }
+
+    #[test]
+    fn shift_click_auto_close_with_select_after_freehand_does_not_fall_through_to_select() {
+        use stencilcraft_geom::Point;
+        let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx).unwrap();
+        let mut app = StencilApp::new(None);
+        app.run_command(Command::ShapeAddRect {
+            x: 20.0,
+            y: 20.0,
+            width: 40.0,
+            height: 30.0,
+        });
+        app.prefs.select_after_freehand = true;
+        app.active_tool = ActiveTool::Freehand;
+
+        let canvas: fn(&mut StencilApp, &mut egui::Ui) = |app, ui| app.canvas_body(ui);
+        frame(&ctx, &mut app, vec![], canvas);
+        frame(&ctx, &mut app, vec![], canvas);
+        let at = app.view.world_to_screen(Point::new(20.0, 35.0));
+        frame_after(
+            &ctx,
+            &mut app,
+            vec![
+                egui::Event::ModifiersChanged(egui::Modifiers::SHIFT),
+                egui::Event::PointerMoved(at),
+            ],
+            canvas,
+            0.05,
+        );
+        let mut stroke = freehand::Stroke::default();
+        stroke.push(Point::new(20.0, 35.0), 0.0);
+        stroke.push(Point::new(50.0, 35.0), 0.0);
+        stroke.push(Point::new(35.0, 50.0), 0.0);
+        stroke.chaining = true;
+        app.freehand_stroke = Some(stroke);
+        let button = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::SHIFT,
+        };
+        frame_after(&ctx, &mut app, vec![button(true)], canvas, 0.05);
+        frame_after(&ctx, &mut app, vec![button(false)], canvas, 0.05);
+
+        assert!(app.freehand_stroke.is_none());
+        assert_eq!(app.active_tool, ActiveTool::Select);
+        assert_eq!(app.engine.doc.shapes.len(), 2);
+        assert_eq!(app.selected_shapes, vec![2]);
+        assert!(matches!(
+            app.engine
+                .doc
+                .get_shape(2)
+                .and_then(|s| s.path.elements().last()),
+            Some(craft_behavior::kurbo::PathEl::ClosePath)
+        ));
+    }
+
+    #[test]
+    fn shift_double_click_with_select_after_freehand_does_not_fall_through_to_select() {
+        use stencilcraft_geom::Point;
+        let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx).unwrap();
+        let mut app = StencilApp::new(None);
+        app.run_command(Command::ShapeAddRect {
+            x: 40.0,
+            y: 20.0,
+            width: 40.0,
+            height: 30.0,
+        });
+        app.prefs.select_after_freehand = true;
+        app.active_tool = ActiveTool::Freehand;
+
+        let canvas: fn(&mut StencilApp, &mut egui::Ui) = |app, ui| app.canvas_body(ui);
+        frame(&ctx, &mut app, vec![], canvas);
+        frame(&ctx, &mut app, vec![], canvas);
+        let at = app.view.world_to_screen(Point::new(40.0, 35.0));
+        frame_after(
+            &ctx,
+            &mut app,
+            vec![
+                egui::Event::ModifiersChanged(egui::Modifiers::SHIFT),
+                egui::Event::PointerMoved(at),
+            ],
+            canvas,
+            0.05,
+        );
+        let mut stroke = freehand::Stroke::default();
+        stroke.push(Point::new(10.0, 35.0), 0.0);
+        stroke.push(Point::new(40.0, 35.0), 0.0);
+        stroke.chaining = true;
+        app.freehand_stroke = Some(stroke);
+        let button = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::SHIFT,
+        };
+        frame_after(&ctx, &mut app, vec![button(true)], canvas, 0.05);
+        frame_after(&ctx, &mut app, vec![button(false)], canvas, 0.05);
+        assert_eq!(app.active_tool, ActiveTool::Freehand);
+        assert!(app.freehand_stroke.is_some());
+        assert_eq!(app.engine.doc.shapes.len(), 1);
+
+        frame_after(&ctx, &mut app, vec![button(true)], canvas, 0.05);
+        frame_after(&ctx, &mut app, vec![button(false)], canvas, 0.05);
+
+        assert!(app.freehand_stroke.is_none());
+        assert_eq!(app.active_tool, ActiveTool::Select);
+        assert_eq!(app.engine.doc.shapes.len(), 2);
+        assert_eq!(app.selected_shapes, vec![2]);
     }
 
     #[test]
