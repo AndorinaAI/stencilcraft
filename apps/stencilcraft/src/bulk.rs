@@ -215,9 +215,9 @@ impl StencilApp {
         let (id, color) = (op.id, profile.color.clone());
         self.run_command(Command::Document(DocumentCommand::OperationSetColor {
             id,
-            color: Some(color),
+            color: Some(color.clone()),
         }));
-        self.mark_profile_colour_op(id);
+        self.mark_profile_colour_op(id, &color);
     }
 
     /// The "Choose an operation" dialog (OP-07).

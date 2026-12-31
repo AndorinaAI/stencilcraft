@@ -187,13 +187,19 @@ impl StencilApp {
         self.add_shapes_to_operation(id, &ids);
     }
 
+    /// Record that `op_id`'s stored colour came from linking or recolouring a profile on
+    /// `engine_id`, storing the written hex colour so undo stops matching.
+    pub(crate) fn mark_profile_colour_op_for(&mut self, engine_id: u64, op_id: u64, color: &str) {
+        self.profile_colour_ops
+            .entry(engine_id)
+            .or_default()
+            .insert(op_id, color.to_string());
+    }
+
     /// Record that `op_id`'s stored colour came from linking or recolouring a profile on the
     /// active document.
-    pub(crate) fn mark_profile_colour_op(&mut self, op_id: u64) {
-        self.profile_colour_ops
-            .entry(self.engine.instance_id())
-            .or_default()
-            .insert(op_id);
+    pub(crate) fn mark_profile_colour_op(&mut self, op_id: u64, color: &str) {
+        self.mark_profile_colour_op_for(self.engine.instance_id(), op_id, color);
     }
 
     /// Clear profile-colour provenance when an operation takes a custom colour or clears it.
@@ -203,11 +209,12 @@ impl StencilApp {
         }
     }
 
-    /// Whether `op`'s colour is still linked to `profile` (not detached and not carrying an
-    /// independent custom colour). Matches `op.color == None`, operations marked as
-    /// profile-coloured on the active engine, and operations still holding `expected_color`.
-    pub(crate) fn is_colour_linked_to_profile(
+    /// Whether `op`'s colour on `engine_id` is still linked to `profile` (not detached and not
+    /// carrying an independent custom colour). Matches `op.color == None`, `expected_color`, and
+    /// operations whose stored colour still equals the profile colour recorded for `engine_id`.
+    pub(crate) fn is_colour_linked_to_profile_for(
         &self,
+        engine_id: u64,
         op: &stencilcraft_doc::Operation,
         profile: &operations::Profile,
         expected_color: &str,
@@ -218,15 +225,25 @@ impl StencilApp {
         {
             return false;
         }
-        op.color.is_none()
+        let Some(stored) = op.color.as_deref() else {
+            return true;
+        };
+        stored.eq_ignore_ascii_case(expected_color)
             || self
                 .profile_colour_ops
-                .get(&self.engine.instance_id())
-                .is_some_and(|ids| ids.contains(&op.id))
-            || op
-                .color
-                .as_deref()
-                .is_some_and(|c| c.eq_ignore_ascii_case(expected_color))
+                .get(&engine_id)
+                .and_then(|ops| ops.get(&op.id))
+                .is_some_and(|recorded| stored.eq_ignore_ascii_case(recorded))
+    }
+
+    /// Whether `op`'s colour is still linked to `profile` on the active document.
+    pub(crate) fn is_colour_linked_to_profile(
+        &self,
+        op: &stencilcraft_doc::Operation,
+        profile: &operations::Profile,
+        expected_color: &str,
+    ) -> bool {
+        self.is_colour_linked_to_profile_for(self.engine.instance_id(), op, profile, expected_color)
     }
 
     /// The colour shown for profile `index`, reflecting an active live colour picker draft.

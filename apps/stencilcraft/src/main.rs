@@ -2095,9 +2095,11 @@ pub struct StencilApp {
     /// Operation ids explicitly unlinked from a matching profile (OP-03).
     /// Links are derived from kind+settings; this detach marker is session-only.
     pub detached_ops: std::collections::BTreeSet<u64>,
-    /// Operation ids whose stored colour came from linking or recolouring a profile, keyed by
-    /// engine `instance_id` so switching tabs preserves profile colour provenance.
-    pub profile_colour_ops: std::collections::BTreeMap<u64, std::collections::BTreeSet<u64>>,
+    /// Operation ids and recorded profile colours written by linking or recolouring a profile,
+    /// keyed by engine `instance_id` so switching tabs preserves provenance while undo of the
+    /// stored colour stops matching.
+    pub profile_colour_ops:
+        std::collections::BTreeMap<u64, std::collections::BTreeMap<u64, String>>,
     /// A profile application waiting for its differing-settings confirm (OP-03).
     /// A pending operation → profile link: the profile index and the operations
     /// that asked, captured when the dialog opened.

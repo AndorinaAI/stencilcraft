@@ -410,7 +410,7 @@ impl StencilApp {
                 }
             }
             self.detached_ops.remove(id);
-            self.mark_profile_colour_op(*id);
+            self.mark_profile_colour_op(*id, &profile.color);
         }
         self.status = format!(
             "linked {} operation(s) to Profile {}",
@@ -503,7 +503,7 @@ impl StencilApp {
                 id,
                 color: Some(profile.color.clone()),
             }));
-            self.mark_profile_colour_op(id);
+            self.mark_profile_colour_op(id, &profile.color);
         } else if !ids.is_empty() {
             let marked = ids.clone();
             self.run_command(Command::Document(DocumentCommand::OperationSetColorMany {
@@ -511,7 +511,59 @@ impl StencilApp {
                 color: Some(profile.color.clone()),
             }));
             for id in marked {
-                self.mark_profile_colour_op(id);
+                self.mark_profile_colour_op(id, &profile.color);
+            }
+        }
+        // Keep linked operations in background tabs in sync so save/reopen preserves both the
+        // displayed colour and profile linkage.
+        let bg_updates: Vec<(usize, u64, Vec<u64>)> = self
+            .tabs
+            .entries
+            .iter()
+            .enumerate()
+            .filter_map(|(entry_idx, entry)| {
+                let slot = entry.slot.as_ref()?;
+                let engine = slot.engine();
+                let engine_id = engine.instance_id();
+                let ids: Vec<u64> = engine
+                    .doc
+                    .operations
+                    .iter()
+                    .filter(|op| {
+                        self.is_colour_linked_to_profile_for(
+                            engine_id,
+                            op,
+                            &profile,
+                            previous_color,
+                        )
+                    })
+                    .map(|op| op.id)
+                    .collect();
+                (!ids.is_empty()).then_some((entry_idx, engine_id, ids))
+            })
+            .collect();
+        for (entry_idx, engine_id, ids) in bg_updates {
+            let command = if ids.len() == 1 {
+                DocumentCommand::OperationSetColor {
+                    id: ids[0],
+                    color: Some(profile.color.clone()),
+                }
+            } else {
+                DocumentCommand::OperationSetColorMany {
+                    ids: ids.clone(),
+                    color: Some(profile.color.clone()),
+                }
+            };
+            if let Some(slot) = self
+                .tabs
+                .entries
+                .get_mut(entry_idx)
+                .and_then(|entry| entry.slot.as_mut())
+                && slot.engine_mut().run(Command::Document(command)).is_ok()
+            {
+                for id in ids {
+                    self.mark_profile_colour_op_for(engine_id, id, &profile.color);
+                }
             }
         }
     }
@@ -1383,6 +1435,104 @@ pub(crate) mod tests {
         );
 
         // Successive recolour in tab 2 updates the linked operation too.
+        app.color_popup_engine = Some(app.engine.instance_id());
+        app.color_popup_value = egui::Color32::from_rgb(0xff, 0x88, 0x00);
+        app.commit_profile_color(cut_idx);
+        assert_eq!(
+            app.engine.doc.operations[0].color.as_deref(),
+            Some("#ff8800")
+        );
+    }
+
+    #[test]
+    fn undo_after_linking_profile_restores_explicit_operation_colour_and_skips_recolour() {
+        let mut app = StencilApp::new(None);
+        app.run_command(Command::ShapeAddRect {
+            x: 0.0,
+            y: 0.0,
+            width: 10.0,
+            height: 10.0,
+        });
+        let op_id = app.engine.doc.operations[0].id;
+        app.run_command(Command::Document(DocumentCommand::OperationSetColor {
+            id: op_id,
+            color: Some("#ff0000".to_string()),
+        }));
+        let cut_idx = app
+            .prefs
+            .profiles
+            .iter()
+            .position(|p| p.kind == stencilcraft_doc::OperationKind::Cut)
+            .expect("Cut profile");
+        app.prefs.profiles[cut_idx].color = "#0000ff".to_string();
+        app.apply_profile_to_selection(cut_idx, &[op_id]);
+        assert_eq!(
+            app.engine.doc.operations[0].color.as_deref(),
+            Some("#0000ff")
+        );
+
+        // Undo restores the explicit red colour; the stale marker must no longer match it.
+        assert!(app.engine.undo());
+        assert_eq!(
+            app.engine.doc.operations[0].color.as_deref(),
+            Some("#ff0000")
+        );
+        let profile = app.prefs.profiles[cut_idx].clone();
+        assert!(!app.is_colour_linked_to_profile(
+            &app.engine.doc.operations[0],
+            &profile,
+            &profile.color
+        ));
+        assert_eq!(
+            app.operation_colour(&app.engine.doc.operations[0]),
+            egui::Color32::from_rgb(0xff, 0x00, 0x00)
+        );
+
+        // Recolouring the profile leaves the undone explicit red colour untouched.
+        app.color_popup_engine = Some(app.engine.instance_id());
+        app.color_popup_value = egui::Color32::from_rgb(0x00, 0xff, 0x80);
+        app.commit_profile_color(cut_idx);
+        assert_eq!(
+            app.engine.doc.operations[0].color.as_deref(),
+            Some("#ff0000")
+        );
+    }
+
+    #[test]
+    fn recolouring_profile_updates_stored_colour_in_background_tab_for_save_reopen() {
+        let mut app = StencilApp::new(None);
+        app.run_command(Command::ShapeAddRect {
+            x: 0.0,
+            y: 0.0,
+            width: 10.0,
+            height: 10.0,
+        });
+        let cut_idx = app
+            .prefs
+            .profiles
+            .iter()
+            .position(|p| p.kind == stencilcraft_doc::OperationKind::Cut)
+            .expect("Cut profile");
+        app.prefs.profiles[cut_idx].color = "#ccccff".to_string();
+        let tab1_id = app.tabs.active;
+        let tab1_op_id = app.engine.doc.operations[0].id;
+        app.apply_profile_to_selection(cut_idx, &[tab1_op_id]);
+
+        assert!(app.open_blank_tab());
+        app.color_popup_engine = Some(app.engine.instance_id());
+        app.color_popup_value = egui::Color32::from_rgb(0x00, 0xff, 0x80);
+        app.commit_profile_color(cut_idx);
+
+        // Tab 1's stored document colour is already updated before switching back.
+        app.switch_tab(tab1_id);
+        assert_eq!(
+            app.engine.doc.operations[0].color.as_deref(),
+            Some("#00ff80")
+        );
+
+        // Simulate save/reopen (no session markers); the operation still follows recolours.
+        app.profile_colour_ops.clear();
+        app.detached_ops.clear();
         app.color_popup_engine = Some(app.engine.instance_id());
         app.color_popup_value = egui::Color32::from_rgb(0xff, 0x88, 0x00);
         app.commit_profile_color(cut_idx);

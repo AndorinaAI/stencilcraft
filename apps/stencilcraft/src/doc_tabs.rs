@@ -62,6 +62,16 @@ pub struct DocTabs {
     pub pending_close_all: bool,
 }
 
+impl DocSlot {
+    pub(crate) fn engine(&self) -> &stencilcraft_engine::Engine {
+        &self.engine
+    }
+
+    pub(crate) fn engine_mut(&mut self) -> &mut stencilcraft_engine::Engine {
+        &mut self.engine
+    }
+}
+
 impl Default for DocTabs {
     fn default() -> Self {
         DocTabs {
