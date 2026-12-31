@@ -1,10 +1,13 @@
 //! Freehand and Smooth Freehand drawing, following Silhouette Studio: the stroke follows the
 //! pointer until release and closes when it ends on its start. Freehand keeps the stroke's
 //! shape (dropping points that add nothing); Smooth Freehand simplifies it further and passes a
-//! smooth curve through what is left, so it has no sharp angles.
+//! smooth curve through what is left, so it has no sharp angles. Straight spans drawn while
+//! holding Shift stay straight in both Freehand and Smooth Freehand.
 
 use std::borrow::Cow;
+use std::collections::BTreeSet;
 
+use craft_behavior::kurbo::PathEl;
 use stencilcraft_geom::{BezPath, Point};
 
 use crate::click_draw::{constrain_45, curve_through, polyline};
@@ -118,6 +121,24 @@ fn trimmed_len_for_close(
     Some(trimmed_len)
 }
 
+#[derive(Clone, Copy)]
+struct StraightSpans<'a> {
+    edges: &'a BTreeSet<usize>,
+    pending: bool,
+    points_len: usize,
+}
+
+impl StraightSpans<'_> {
+    fn edge(self, edge_index: usize) -> bool {
+        self.edges.contains(&edge_index)
+            || (self.pending && self.points_len > 0 && edge_index == self.points_len - 1)
+    }
+
+    fn touches_vertex(self, vertex_index: usize) -> bool {
+        self.edge(vertex_index) || (vertex_index > 0 && self.edge(vertex_index - 1))
+    }
+}
+
 fn closes_after_trimming(
     points: &[Point],
     live_end: Option<Point>,
@@ -125,6 +146,7 @@ fn closes_after_trimming(
     base_tolerance: f64,
     close_radius: f64,
     max_dist: f64,
+    straight: StraightSpans<'_>,
 ) -> bool {
     let Some(trimmed_len) =
         trimmed_len_for_close(points, live_end, base_tolerance, close_radius, max_dist)
@@ -143,8 +165,12 @@ fn closes_after_trimming(
         base_tolerance
     };
     (1..trimmed_len - 1).any(|i| {
-        point_at(points, live_end, i)
-            .is_some_and(|p| distance_to_segment(p, first, last) > tolerance)
+        let tol = if straight.touches_vertex(i) {
+            CONSTRAINED_EPS
+        } else {
+            tolerance
+        };
+        point_at(points, live_end, i).is_some_and(|p| distance_to_segment(p, first, last) > tol)
     })
 }
 
@@ -184,6 +210,7 @@ fn finalize_points(
 pub struct Stroke {
     pub points: Vec<Point>,
     constrained_end: Option<Point>,
+    straight_edges: BTreeSet<usize>,
     /// Whether the stroke stays open after mouse release to chain more segments while `Shift` is held.
     pub chaining: bool,
 }
@@ -213,6 +240,7 @@ impl Stroke {
     pub fn undo_last_point(&mut self) -> bool {
         self.constrained_end = None;
         self.points.pop();
+        self.straight_edges.retain(|&i| i + 1 < self.points.len());
         !self.points.is_empty()
     }
 
@@ -221,6 +249,9 @@ impl Stroke {
         let end = self.active_constrained_end();
         self.constrained_end = None;
         if let Some(end) = end {
+            if let Some(edge_index) = self.points.len().checked_sub(1) {
+                self.straight_edges.insert(edge_index);
+            }
             self.points.push(end);
         }
     }
@@ -338,6 +369,11 @@ impl Stroke {
                 base_tolerance,
                 close_radius,
                 max_dist,
+                StraightSpans {
+                    edges: &self.straight_edges,
+                    pending: constrained_active && live_end.is_some(),
+                    points_len: self.points.len(),
+                },
             ) {
                 CloseState::Ready
             } else {
@@ -382,7 +418,9 @@ impl Stroke {
     pub fn finish(&self, smooth: bool, tolerance: f64, close_radius: f64) -> Option<BezPath> {
         let base_tolerance = sanitize_non_negative(tolerance);
         let close_radius = sanitize_non_negative(close_radius);
-        let points: Cow<'_, [Point]> = if let Some(end) = self.active_constrained_end() {
+        let pending_end = self.active_constrained_end();
+        let pending_straight = pending_end.is_some();
+        let points: Cow<'_, [Point]> = if let Some(end) = pending_end {
             let mut combined = Vec::with_capacity(self.points.len() + 1);
             combined.extend_from_slice(&self.points);
             combined.push(end);
@@ -391,13 +429,79 @@ impl Stroke {
             Cow::Borrowed(&self.points)
         };
         let max_dist = max_distance_from_first(&points, None);
-        let (kept, closed) =
-            finalize_points(&points, smooth, base_tolerance, close_radius, max_dist)?;
-        Some(if smooth {
-            curve_through(&kept, closed)
+        if self.straight_edges.is_empty() && !pending_straight {
+            let (kept, closed) =
+                finalize_points(&points, smooth, base_tolerance, close_radius, max_dist)?;
+            return Some(if smooth {
+                curve_through(&kept, closed)
+            } else {
+                polyline(&kept, closed)
+            });
+        }
+        let straight = StraightSpans {
+            edges: &self.straight_edges,
+            pending: pending_straight,
+            points_len: self.points.len(),
+        };
+        let trimmed_len =
+            trimmed_len_for_close(&points, None, base_tolerance, close_radius, max_dist);
+        let closed = trimmed_len.is_some()
+            && closes_after_trimming(
+                &self.points,
+                pending_end,
+                smooth,
+                base_tolerance,
+                close_radius,
+                max_dist,
+                straight,
+            );
+        let pts = if closed {
+            trimmed_len.map_or(points.as_ref(), |len| {
+                points.get(..len).unwrap_or(points.as_ref())
+            })
         } else {
-            polyline(&kept, closed)
-        })
+            points.as_ref()
+        };
+        if pts.len() < 2 {
+            return None;
+        }
+        let run_tolerance = if smooth {
+            base_tolerance * 8.0
+        } else {
+            base_tolerance
+        };
+        let mut path = BezPath::new();
+        path.move_to(pts[0]);
+        let mut i = 0usize;
+        let last_edge = pts.len() - 1;
+        while i < last_edge {
+            if straight.edge(i) {
+                path.line_to(pts[i + 1]);
+                i += 1;
+                continue;
+            }
+            let start = i;
+            let mut end_idx = i + 1;
+            while end_idx < last_edge && !straight.edge(end_idx) {
+                end_idx += 1;
+            }
+            let kept_run = simplify(&pts[start..=end_idx], run_tolerance);
+            let seg = if smooth {
+                curve_through(&kept_run, false)
+            } else {
+                polyline(&kept_run, false)
+            };
+            for el in seg.elements() {
+                if !matches!(el, PathEl::MoveTo(_)) {
+                    path.push(*el);
+                }
+            }
+            i = end_idx;
+        }
+        if closed {
+            path.close_path();
+        }
+        Some(path)
     }
 }
 
@@ -971,5 +1075,73 @@ mod tests {
         );
         assert_eq!(preview.close_state, CloseState::Armed);
         assert!(!is_closed(&preview.path));
+    }
+
+    #[test]
+    fn smooth_freehand_keeps_chained_shift_segments_straight() {
+        let mut s = Stroke::default();
+        s.push(Point::new(0.0, 0.0), 0.0);
+        s.end_at(Some(Point::new(40.0, 0.0)), StraightMode::Free);
+        s.end_at(Some(Point::new(40.0, 40.0)), StraightMode::Free);
+
+        let path = s
+            .finish(true, SIMPLIFY_PX, AUTO_CLOSE_RADIUS_PX)
+            .expect("smooth chained path");
+        assert_eq!(
+            path.elements(),
+            &[
+                PathEl::MoveTo(Point::new(0.0, 0.0)),
+                PathEl::LineTo(Point::new(40.0, 0.0)),
+                PathEl::LineTo(Point::new(40.0, 40.0)),
+            ]
+        );
+    }
+
+    #[test]
+    fn smooth_freehand_mixed_and_narrow_closed_shift_polygon() {
+        // Freehand curve followed by two straight Shift segments in Smooth Freehand.
+        let mut mixed = Stroke::default();
+        for i in 0..=20 {
+            let x = f64::from(i) * 2.0;
+            mixed.push(Point::new(x, (x * 0.15).sin() * 8.0), 0.0);
+        }
+        mixed.end_at(Some(Point::new(80.0, 0.0)), StraightMode::Free);
+        mixed.end_at(Some(Point::new(80.0, 40.0)), StraightMode::Free);
+        let path = mixed
+            .finish(true, SIMPLIFY_PX, AUTO_CLOSE_RADIUS_PX)
+            .expect("mixed path");
+        let els = path.elements();
+        assert!(
+            els.iter().any(|e| matches!(e, PathEl::CurveTo(..))),
+            "freehand portion stays curved: {els:?}"
+        );
+        assert_eq!(
+            els.get(els.len().saturating_sub(2)),
+            Some(&PathEl::LineTo(Point::new(80.0, 0.0)))
+        );
+        assert_eq!(els.last(), Some(&PathEl::LineTo(Point::new(80.0, 40.0))));
+
+        // Narrow straight rectangle in Smooth Freehand: preview and finish agree on closure.
+        let mut rect = Stroke::default();
+        rect.push(Point::new(0.0, 0.0), 0.0);
+        rect.end_at(Some(Point::new(4.0, 0.0)), StraightMode::Snap45);
+        rect.end_at(Some(Point::new(4.0, 8.0)), StraightMode::Snap45);
+        rect.end_at(Some(Point::new(0.0, 8.0)), StraightMode::Snap45);
+        rect.update_pointer(Point::new(0.0, 0.0), 0.0, StraightMode::Snap45);
+        let preview = rect.preview(None, true, SIMPLIFY_PX, AUTO_CLOSE_RADIUS_PX);
+        assert_eq!(preview.close_state, CloseState::Ready);
+        assert!(is_closed(&preview.path));
+        rect.end_at(Some(Point::new(0.0, 0.0)), StraightMode::Snap45);
+        let finished = rect
+            .finish(true, SIMPLIFY_PX, AUTO_CLOSE_RADIUS_PX)
+            .expect("closed rect");
+        assert!(is_closed(&finished));
+        assert!(
+            finished
+                .elements()
+                .iter()
+                .all(|e| !matches!(e, PathEl::CurveTo(..))),
+            "all straight edges stay straight: {finished:?}"
+        );
     }
 }
