@@ -406,8 +406,6 @@ impl StencilApp {
             });
         let escaped =
             escaped || shown.output.closed == Some(craft_ui::runtime::overlay::CloseReason::Escape);
-        let escaped = escaped
-            || shown.output.closed == Some(craft_ui::runtime::overlay::CloseReason::Escape);
         self.color_popup_value = value;
         self.color_popup_dirty = dirty;
         self.color_popup_custom = custom;
