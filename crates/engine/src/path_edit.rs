@@ -892,6 +892,9 @@ fn remove_duplicates_guarded_fixed_point(
     min_area_mm2: f64,
 ) -> usize {
     let mut lower_bound_area = closed_guard_area(sp, close_gap_mm).unwrap_or(0.0);
+    if !lower_bound_area.is_finite() {
+        return 0;
+    }
     let mut removed = 0usize;
     loop {
         let mut step = 0usize;
@@ -975,6 +978,7 @@ fn remove_duplicates_guarded_fixed_point(
                     }
                     let candidate = SubPath::new(cand_anchors, sp.closed);
                     if let Some(exact) = closed_guard_area(&candidate, close_gap_mm)
+                        && exact.is_finite()
                         && exact >= min_area_mm2
                     {
                         if let Some(last_mut) = kept.last_mut() {
@@ -1047,6 +1051,7 @@ fn remove_duplicates_guarded_fixed_point(
                     *first_mut = merged_first;
                 }
                 if let Some(exact) = closed_guard_area(&candidate, close_gap_mm)
+                    && exact.is_finite()
                     && exact >= min_area_mm2
                 {
                     *sp = candidate;
