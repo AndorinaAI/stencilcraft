@@ -4867,6 +4867,14 @@ impl StencilApp {
         }
     }
 
+    fn finish_freehand_stroke(&mut self, stroke: &freehand::Stroke, smooth: bool, px_mm: f64) {
+        let before = self.engine.doc.shape_count();
+        self.commit_freehand(stroke, smooth, px_mm);
+        if self.prefs.select_after_freehand && self.engine.doc.shape_count() > before {
+            self.active_tool = ActiveTool::Select;
+        }
+    }
+
     /// The Knife: cut the selected shapes along `from` → `to` with the options bar's mode and gap.
     /// Like Silhouette it needs a selection; the pieces become the new selection.
     pub fn knife_cut(&mut self, from: stencilcraft_geom::Point, to: stencilcraft_geom::Point) {
@@ -4976,6 +4984,46 @@ impl StencilApp {
     /// Enter/Esc end a Polyline/Curve draft and keep it; Backspace, Delete and Cmd+Z take back
     /// its last point. Returns whether a key was used.
     fn handle_click_draft_keys(&mut self, ctx: &egui::Context) -> bool {
+        if matches!(
+            self.active_tool,
+            ActiveTool::Freehand | ActiveTool::SmoothFreehand
+        ) && self.freehand_stroke.as_ref().is_some_and(|s| s.chaining)
+            && !crate::framework::editing_text(ctx)
+        {
+            let drop = take_escape(ctx)
+                | take_shortcut(ctx, Mods::SHIFT, Key::Escape)
+                | take_shortcut(ctx, framework::CMD_SHIFT, Key::Escape);
+            let place = take_shortcut(ctx, Mods::NONE, Key::Enter)
+                | take_shortcut(ctx, Mods::SHIFT, Key::Enter)
+                | take_shortcut(ctx, framework::CMD_SHIFT, Key::Enter);
+            let back = take_shortcut(ctx, Mods::NONE, Key::Backspace)
+                | take_shortcut(ctx, Mods::SHIFT, Key::Backspace)
+                | take_shortcut(ctx, framework::CMD_SHIFT, Key::Backspace)
+                | take_shortcut(ctx, Mods::NONE, Key::Delete)
+                | take_shortcut(ctx, Mods::SHIFT, Key::Delete)
+                | take_shortcut(ctx, framework::CMD_SHIFT, Key::Delete);
+            if drop {
+                self.freehand_stroke = None;
+                return true;
+            }
+            if place {
+                if let Some(mut stroke) = self.freehand_stroke.take() {
+                    stroke.clear_constrained();
+                    let px_mm = 1.0 / f64::from(self.view.zoom.max(f32::EPSILON));
+                    let smooth = self.active_tool == ActiveTool::SmoothFreehand;
+                    self.finish_freehand_stroke(&stroke, smooth, px_mm);
+                }
+                return true;
+            }
+            if back {
+                if let Some(stroke) = self.freehand_stroke.as_mut()
+                    && !stroke.undo_last_point()
+                {
+                    self.freehand_stroke = None;
+                }
+                return true;
+            }
+        }
         if self.arc_draft.is_some() && !crate::framework::editing_text(ctx) {
             // Enter places the arc as swept so far; Esc or Backspace drops it.
             let (place, back) = (
@@ -9153,6 +9201,8 @@ impl StencilApp {
         }
 
         // Freehand / Smooth Freehand: the stroke follows the pointer until release.
+        // Holding Shift draws straight segments in any direction and keeps the stroke open
+        // across clicks/drags to chain segments; Shift+Ctrl/Cmd snaps to 45-degree increments.
         if matches!(
             self.active_tool,
             ActiveTool::Freehand | ActiveTool::SmoothFreehand
@@ -9160,22 +9210,93 @@ impl StencilApp {
             let px_mm = 1.0 / f64::from(view.zoom.max(f32::EPSILON));
             let close_radius = self.freehand_close_radius_mm(px_mm);
             let smooth = self.active_tool == ActiveTool::SmoothFreehand;
-            if !tool_blocked && gesture.started {
-                // Start at the press, not where the drag threshold was crossed.
-                let mut stroke = freehand::Stroke::default();
-                if let Some(press) = gesture.origin {
-                    stroke.push(self.view.screen_to_world(press.to_vec2()), 0.0);
+            let shift = gesture.pointer.mods.shift;
+            let straight_mode = if shift {
+                if gesture.pointer.mods.cmd {
+                    freehand::StraightMode::Snap45
+                } else {
+                    freehand::StraightMode::Free
                 }
-                self.freehand_stroke = Some(stroke);
+            } else {
+                freehand::StraightMode::Off
+            };
+            if !tool_blocked
+                && shift
+                && let Some(pointer) = gesture.click
+            {
+                let click_world = self.view.screen_to_world(pointer.to_vec2());
+                if let Some(mut stroke) = self.freehand_stroke.take() {
+                    stroke.end_at(Some(click_world), straight_mode);
+                    let closed_now = stroke
+                        .preview(None, smooth, freehand::SIMPLIFY_PX * px_mm, close_radius)
+                        .close_state
+                        == freehand::CloseState::Ready;
+                    if closed_now || gesture.double_click.is_some() {
+                        self.finish_freehand_stroke(&stroke, smooth, px_mm);
+                    } else {
+                        stroke.chaining = true;
+                        self.freehand_stroke = Some(stroke);
+                    }
+                } else {
+                    let mut stroke = freehand::Stroke::default();
+                    stroke.push(click_world, 0.0);
+                    stroke.chaining = true;
+                    self.freehand_stroke = Some(stroke);
+                }
+                craft_ui::runtime::frame::request_repaint(ui.ctx());
+            }
+            if !tool_blocked && gesture.started {
+                let press_world = gesture
+                    .origin
+                    .or(gesture.at)
+                    .map(|press| self.view.screen_to_world(press.to_vec2()));
+                if let Some(stroke) = self.freehand_stroke.as_mut().filter(|s| s.chaining) {
+                    stroke.chaining = false;
+                    if let Some(press) = press_world {
+                        stroke.update_pointer(press, px_mm, straight_mode);
+                    }
+                } else {
+                    // Start at the press, not where the drag threshold was crossed.
+                    let mut stroke = freehand::Stroke::default();
+                    if let Some(press) = press_world {
+                        stroke.push(press, 0.0);
+                    }
+                    self.freehand_stroke = Some(stroke);
+                }
+            }
+            if !gesture.dragging
+                && !gesture.stopped
+                && !shift
+                && self.freehand_stroke.as_ref().is_some_and(|s| s.chaining)
+                && let Some(mut stroke) = self.freehand_stroke.take()
+            {
+                stroke.clear_constrained();
+                self.finish_freehand_stroke(&stroke, smooth, px_mm);
+                craft_ui::runtime::frame::request_repaint(ui.ctx());
             }
             if !self.canvas_panning
-                && let (Some(stroke), Some(pointer)) = (self.freehand_stroke.as_mut(), gesture.at)
-                && gesture.dragging
+                && let Some(stroke) = self.freehand_stroke.as_mut()
             {
-                stroke.push(self.view.screen_to_world(pointer.to_vec2()), px_mm);
+                if stroke.chaining {
+                    let hover_world = gesture
+                        .hover
+                        .map(|pointer| self.view.screen_to_world(pointer.to_vec2()));
+                    stroke.update_chained_preview(hover_world, straight_mode);
+                    craft_ui::runtime::frame::request_repaint(ui.ctx());
+                } else if gesture.dragging
+                    && let Some(pointer) = gesture.at
+                {
+                    stroke.update_pointer(
+                        self.view.screen_to_world(pointer.to_vec2()),
+                        px_mm,
+                        straight_mode,
+                    );
+                } else if !shift {
+                    stroke.commit_constrained();
+                }
             }
             if let Some(stroke) = &self.freehand_stroke {
-                let live_world = (!self.canvas_panning)
+                let live_world = (!self.canvas_panning && !shift && !stroke.chaining)
                     .then_some(gesture.at)
                     .flatten()
                     .map(|p| self.view.screen_to_world(p.to_vec2()));
@@ -9222,19 +9343,33 @@ impl StencilApp {
             if gesture.stopped
                 && let Some(mut stroke) = self.freehand_stroke.take()
             {
-                // End where the button came up, so a loop can meet its start (unless panning).
-                if !self.canvas_panning
-                    && let Some(pointer) = craft_ui::runtime::pointer::frame(ui.ctx()).pos
-                {
-                    stroke.push(self.view.screen_to_world(pointer.to_vec2()), 0.0);
+                if stroke.chaining {
+                    // Panning or overlay drag ended while chaining; keep the chained stroke untouched.
+                    self.freehand_stroke = Some(stroke);
+                } else {
+                    // End where the button came up, so a loop can meet its start (unless panning).
+                    let release_world = (!self.canvas_panning)
+                        .then(|| craft_ui::runtime::pointer::frame(ui.ctx()).pos)
+                        .flatten()
+                        .map(|pointer| self.view.screen_to_world(pointer.to_vec2()));
+                    stroke.end_at(release_world, straight_mode);
+                    let closed_now = stroke
+                        .preview(None, smooth, freehand::SIMPLIFY_PX * px_mm, close_radius)
+                        .close_state
+                        == freehand::CloseState::Ready;
+                    if shift && !closed_now && !stroke.points.is_empty() {
+                        stroke.chaining = true;
+                        self.freehand_stroke = Some(stroke);
+                        craft_ui::runtime::frame::request_repaint(ui.ctx());
+                    } else {
+                        self.finish_freehand_stroke(&stroke, smooth, px_mm);
+                        craft_ui::runtime::frame::request_repaint(ui.ctx());
+                    }
                 }
-                self.commit_freehand(&stroke, smooth, px_mm);
-                if self.prefs.select_after_freehand {
-                    self.active_tool = ActiveTool::Select;
-                }
-                craft_ui::runtime::frame::request_repaint(ui.ctx());
             }
-        } else if self.active_tool != ActiveTool::Eraser {
+        } else if self.active_tool != ActiveTool::Eraser
+            || self.freehand_stroke.as_ref().is_some_and(|s| s.chaining)
+        {
             self.freehand_stroke = None;
         }
 
@@ -12282,6 +12417,102 @@ mod tests {
         dot.push(Point::new(1.0, 1.0), 0.1);
         app.commit_freehand(&dot, false, 0.1);
         assert_eq!(app.engine.doc.shape_count(), 2);
+    }
+
+    #[test]
+    fn shift_constrained_freehand_commits_straight_cut_path() {
+        use stencilcraft_geom::Point;
+        let mut app = StencilApp::new(None);
+
+        app.active_tool = ActiveTool::Freehand;
+        let mut free_angle = freehand::Stroke::default();
+        free_angle.push(Point::new(10.0, 20.0), 0.0);
+        free_angle.update_pointer(Point::new(50.0, 33.0), 0.1, freehand::StraightMode::Free);
+        free_angle.end_at(Some(Point::new(50.0, 33.0)), freehand::StraightMode::Free);
+        app.commit_freehand(&free_angle, false, 0.1);
+
+        app.active_tool = ActiveTool::Freehand;
+        let mut horizontal = freehand::Stroke::default();
+        horizontal.push(Point::new(10.0, 20.0), 0.0);
+        horizontal.update_pointer(Point::new(50.0, 23.0), 0.1, freehand::StraightMode::Snap45);
+        horizontal.end_at(Some(Point::new(50.0, 23.0)), freehand::StraightMode::Snap45);
+        app.commit_freehand(&horizontal, false, 0.1);
+
+        app.active_tool = ActiveTool::SmoothFreehand;
+        let mut diagonal = freehand::Stroke::default();
+        diagonal.push(Point::new(10.0, 20.0), 0.0);
+        diagonal.update_pointer(Point::new(38.0, 50.0), 0.1, freehand::StraightMode::Snap45);
+        diagonal.end_at(Some(Point::new(38.0, 50.0)), freehand::StraightMode::Snap45);
+        app.commit_freehand(&diagonal, true, 0.1);
+
+        let f_shape = app.engine.doc.get_shape(1).expect("free-angle path");
+        assert_eq!(
+            stencilcraft_engine::document::style_of_shape(&app.engine.doc, 1),
+            CutStyle::Cut
+        );
+        assert_eq!(f_shape.path.elements().len(), 2);
+        let f_end = f_shape.path.elements()[1].end_point().expect("f end");
+        assert!((f_end.x - 50.0).abs() < 1e-9);
+        assert!((f_end.y - 33.0).abs() < 1e-9);
+
+        let h_shape = app.engine.doc.get_shape(2).expect("horizontal path");
+        assert_eq!(
+            stencilcraft_engine::document::style_of_shape(&app.engine.doc, 2),
+            CutStyle::Cut
+        );
+        assert_eq!(h_shape.path.elements().len(), 2);
+        let h_end = h_shape.path.elements()[1].end_point().expect("h end");
+        assert!((h_end.y - 20.0).abs() < 1e-9);
+        assert!((h_end.x - (10.0 + (40.0_f64).hypot(3.0))).abs() < 1e-9);
+
+        let d_shape = app.engine.doc.get_shape(3).expect("diagonal path");
+        assert_eq!(
+            stencilcraft_engine::document::style_of_shape(&app.engine.doc, 3),
+            CutStyle::Cut
+        );
+        assert_eq!(d_shape.path.elements().len(), 2);
+        let d_end = d_shape.path.elements()[1].end_point().expect("d end");
+        assert!(((d_end.x - 10.0) - (d_end.y - 20.0)).abs() < 1e-9);
+    }
+
+    #[test]
+    fn chained_freehand_keys_backspace_escape_and_enter() {
+        use stencilcraft_geom::Point;
+        let mut app = StencilApp::new(None);
+        app.active_tool = ActiveTool::Freehand;
+
+        let make_chained = || {
+            let mut s = freehand::Stroke::default();
+            s.push(Point::new(0.0, 0.0), 0.0);
+            s.end_at(Some(Point::new(30.0, 10.0)), freehand::StraightMode::Free);
+            s.chaining = true;
+            s.update_chained_preview(Some(Point::new(90.0, 90.0)), freehand::StraightMode::Free);
+            s
+        };
+
+        // Shift+Backspace removes the last committed vertex and clears preview.
+        app.freehand_stroke = Some(make_chained());
+        press_key(&mut app, egui::Key::Backspace, egui::Modifiers::SHIFT);
+        assert_eq!(
+            app.freehand_stroke.as_ref().map(|s| s.points.len()),
+            Some(1)
+        );
+
+        // Shift+Enter commits committed points only, discarding unclicked hover preview.
+        app.freehand_stroke = Some(make_chained());
+        press_key(&mut app, egui::Key::Enter, egui::Modifiers::SHIFT);
+        assert!(app.freehand_stroke.is_none());
+        let shape = app.engine.doc.get_shape(1).expect("committed shape");
+        assert_eq!(shape.path.elements().len(), 2);
+        let end = shape.path.elements()[1].end_point().expect("end");
+        assert!((end.x - 30.0).abs() < 1e-9);
+        assert!((end.y - 10.0).abs() < 1e-9);
+
+        // Shift+Escape cancels without adding a shape.
+        app.freehand_stroke = Some(make_chained());
+        press_key(&mut app, egui::Key::Escape, egui::Modifiers::SHIFT);
+        assert!(app.freehand_stroke.is_none());
+        assert_eq!(app.engine.doc.shape_count(), 1);
     }
 
     #[test]

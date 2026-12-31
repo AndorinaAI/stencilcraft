@@ -3,9 +3,11 @@
 //! shape (dropping points that add nothing); Smooth Freehand simplifies it further and passes a
 //! smooth curve through what is left, so it has no sharp angles.
 
+use std::borrow::Cow;
+
 use stencilcraft_geom::{BezPath, Point};
 
-use crate::click_draw::{curve_through, polyline};
+use crate::click_draw::{constrain_45, curve_through, polyline};
 
 /// The most samples one stroke keeps, so a long scribble stays bounded.
 pub const MAX_SAMPLES: usize = 20_000;
@@ -15,6 +17,26 @@ pub const SIMPLIFY_PX: f64 = 0.75;
 
 /// Auto-close radius in screen pixels when closing a freehand stroke on its start.
 pub const AUTO_CLOSE_RADIUS_PX: f64 = 16.0;
+
+const CONSTRAINED_EPS: f64 = 1e-6;
+
+/// How a live straight segment is constrained while `Shift` is held.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StraightMode {
+    /// Freehand drawing (no straight-line constraint).
+    Off,
+    /// Straight segment from the last committed point to the exact pointer position.
+    Free,
+    /// Straight segment snapped to 45-degree increments (0/45/90/...).
+    Snap45,
+}
+
+fn constrain_point(anchor: Point, at: Point, mode: StraightMode) -> Point {
+    match mode {
+        StraightMode::Off | StraightMode::Free => at,
+        StraightMode::Snap45 => constrain_45(anchor, at),
+    }
+}
 
 fn sanitize_non_negative(value: f64) -> f64 {
     if value.is_finite() {
@@ -161,11 +183,51 @@ fn finalize_points(
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Stroke {
     pub points: Vec<Point>,
+    constrained_end: Option<Point>,
+    /// Whether the stroke stays open after mouse release to chain more segments while `Shift` is held.
+    pub chaining: bool,
 }
 
 impl Stroke {
+    fn active_constrained_end(&self) -> Option<Point> {
+        if self.points.len() >= MAX_SAMPLES {
+            return None;
+        }
+        let end = self.constrained_end?;
+        if !(end.x.is_finite() && end.y.is_finite()) {
+            return None;
+        }
+        self.points
+            .last()
+            .is_none_or(|last| (end - *last).hypot() > CONSTRAINED_EPS)
+            .then_some(end)
+    }
+
+    /// Clear any unclicked or pending straight-segment preview endpoint.
+    pub fn clear_constrained(&mut self) {
+        self.constrained_end = None;
+    }
+
+    /// Pop the last committed vertex and clear any preview endpoint.
+    /// Returns `true` if at least one point remains in the stroke.
+    pub fn undo_last_point(&mut self) -> bool {
+        self.constrained_end = None;
+        self.points.pop();
+        !self.points.is_empty()
+    }
+
+    /// Commit any pending straight-segment endpoint onto the stroke samples.
+    pub fn commit_constrained(&mut self) {
+        let end = self.active_constrained_end();
+        self.constrained_end = None;
+        if let Some(end) = end {
+            self.points.push(end);
+        }
+    }
+
     /// Add a pointer sample, skipping ones closer than `min_step` (mm) to the last.
     pub fn push(&mut self, at: Point, min_step: f64) {
+        self.commit_constrained();
         if !(at.x.is_finite() && at.y.is_finite()) || self.points.len() >= MAX_SAMPLES {
             return;
         }
@@ -178,6 +240,56 @@ impl Stroke {
             return;
         }
         self.points.push(at);
+    }
+
+    /// Update the stroke with a pointer position, either drawing freehand (`Off`),
+    /// stretching a straight segment to the exact cursor (`Free`), or snapping to 45 degrees (`Snap45`).
+    pub fn update_pointer(&mut self, at: Point, min_step: f64, mode: StraightMode) {
+        if !(at.x.is_finite() && at.y.is_finite()) {
+            if mode == StraightMode::Off {
+                self.commit_constrained();
+            }
+            return;
+        }
+        if mode == StraightMode::Off {
+            self.chaining = false;
+            self.commit_constrained();
+            self.push(at, min_step);
+            return;
+        }
+        let Some(&anchor) = self.points.last() else {
+            self.push(at, min_step);
+            return;
+        };
+        if self.points.len() >= MAX_SAMPLES {
+            self.constrained_end = None;
+            return;
+        }
+        let snapped = constrain_point(anchor, at, mode);
+        if snapped.x.is_finite() && snapped.y.is_finite() {
+            self.constrained_end = Some(snapped);
+        }
+    }
+
+    /// Update the live hover rubber-band preview while chaining segments with `Shift` held.
+    pub fn update_chained_preview(&mut self, at: Option<Point>, mode: StraightMode) {
+        if mode == StraightMode::Off {
+            self.constrained_end = None;
+            return;
+        }
+        if let Some(at) = at {
+            self.update_pointer(at, 0.0, mode);
+        } else {
+            self.constrained_end = None;
+        }
+    }
+
+    /// Finalize the stroke endpoint on release and commit any pending constrained segment.
+    pub fn end_at(&mut self, at: Option<Point>, mode: StraightMode) {
+        if let Some(at) = at {
+            self.update_pointer(at, 0.0, mode);
+        }
+        self.commit_constrained();
     }
 
     /// Preview the stroke geometry and auto-close state for an optional live pointer `end`.
@@ -199,10 +311,15 @@ impl Stroke {
                 close_state: CloseState::Inactive,
             };
         };
-        let live_end = (self.points.len() < MAX_SAMPLES)
-            .then_some(end)
-            .flatten()
-            .filter(|p| p.x.is_finite() && p.y.is_finite());
+        let constrained_active = self.constrained_end.is_some();
+        let live_end = if constrained_active {
+            self.active_constrained_end()
+        } else {
+            (self.points.len() < MAX_SAMPLES)
+                .then_some(end)
+                .flatten()
+                .filter(|p| p.x.is_finite() && p.y.is_finite())
+        };
         let max_dist = max_distance_from_first(&self.points, live_end);
         let close_state = if close_radius <= 0.0 || max_dist <= close_radius * 0.25 {
             CloseState::Inactive
@@ -227,16 +344,17 @@ impl Stroke {
                 CloseState::Armed
             }
         };
-        let path = if close_state == CloseState::Ready {
+        let path = if close_state == CloseState::Ready || (constrained_active && live_end.is_some())
+        {
             let mut preview_pts = self.points.clone();
             if let Some(end) = live_end
                 && preview_pts
                     .last()
-                    .is_none_or(|last| (end - *last).hypot() > 1e-6)
+                    .is_none_or(|last| (end - *last).hypot() > CONSTRAINED_EPS)
             {
                 preview_pts.push(end);
             }
-            polyline(&preview_pts, true)
+            polyline(&preview_pts, close_state == CloseState::Ready)
         } else {
             polyline(&self.points, false)
         };
@@ -264,9 +382,17 @@ impl Stroke {
     pub fn finish(&self, smooth: bool, tolerance: f64, close_radius: f64) -> Option<BezPath> {
         let base_tolerance = sanitize_non_negative(tolerance);
         let close_radius = sanitize_non_negative(close_radius);
-        let max_dist = max_distance_from_first(&self.points, None);
+        let points: Cow<'_, [Point]> = if let Some(end) = self.active_constrained_end() {
+            let mut combined = Vec::with_capacity(self.points.len() + 1);
+            combined.extend_from_slice(&self.points);
+            combined.push(end);
+            Cow::Owned(combined)
+        } else {
+            Cow::Borrowed(&self.points)
+        };
+        let max_dist = max_distance_from_first(&points, None);
         let (kept, closed) =
-            finalize_points(&self.points, smooth, base_tolerance, close_radius, max_dist)?;
+            finalize_points(&points, smooth, base_tolerance, close_radius, max_dist)?;
         Some(if smooth {
             curve_through(&kept, closed)
         } else {
@@ -646,5 +772,204 @@ mod tests {
             .finish(true, SIMPLIFY_PX, AUTO_CLOSE_RADIUS_PX)
             .expect("path");
         assert!(!is_closed(&finished));
+    }
+
+    #[test]
+    fn shift_constrain_snaps_straight_rubber_band_in_freehand_and_smooth() {
+        let mut s = Stroke::default();
+        s.push(Point::new(0.0, 0.0), 0.0);
+        // Free mode tracks the exact cursor angle without snapping to 45 degrees.
+        s.update_pointer(Point::new(60.0, 17.0), 1.0, StraightMode::Free);
+        assert_eq!(s.points.len(), 1, "rubber-band does not leave zig-zags");
+        let free_preview = s.preview(None, false, SIMPLIFY_PX, AUTO_CLOSE_RADIUS_PX);
+        assert_eq!(free_preview.path.elements().len(), 2);
+        let free_end = free_preview.path.elements()[1].end_point().expect("end");
+        assert!((free_end.x - 60.0).abs() < 1e-9);
+        assert!((free_end.y - 17.0).abs() < 1e-9);
+
+        // Snap45 mode constrains to 0/45/90-degree increments.
+        s.update_pointer(Point::new(30.0, 5.0), 1.0, StraightMode::Snap45);
+        s.update_pointer(Point::new(40.0, 38.0), 1.0, StraightMode::Snap45);
+        s.update_pointer(Point::new(60.0, 4.0), 1.0, StraightMode::Snap45);
+        assert_eq!(s.points.len(), 1, "rubber-band does not leave zig-zags");
+
+        let preview = s.preview(None, false, SIMPLIFY_PX, AUTO_CLOSE_RADIUS_PX);
+        assert_eq!(preview.close_state, CloseState::Armed);
+        assert!(!is_closed(&preview.path));
+        assert_eq!(preview.path.elements().len(), 2);
+        let preview_end = preview.path.elements()[1].end_point().expect("end");
+        let expected_len = (60.0_f64).hypot(4.0);
+        assert!((preview_end.x - expected_len).abs() < 1e-9);
+        assert!(preview_end.y.abs() < 1e-9);
+
+        for smooth in [false, true] {
+            let direct = s
+                .finish(smooth, SIMPLIFY_PX, AUTO_CLOSE_RADIUS_PX)
+                .expect("direct path");
+            assert_eq!(direct.elements().len(), 2, "smooth={smooth}");
+            let end = direct.elements()[1].end_point().expect("end");
+            assert!((end.x - expected_len).abs() < 1e-9);
+            assert!(end.y.abs() < 1e-9);
+        }
+
+        s.end_at(Some(Point::new(60.0, 4.0)), StraightMode::Snap45);
+        assert_eq!(s.points.len(), 2);
+        for smooth in [false, true] {
+            let finished = s
+                .finish(smooth, SIMPLIFY_PX, AUTO_CLOSE_RADIUS_PX)
+                .expect("finished path");
+            assert_eq!(finished.elements().len(), 2, "smooth={smooth}");
+            let end = finished.elements()[1].end_point().expect("end");
+            assert!((end.x - expected_len).abs() < 1e-9);
+            assert!(end.y.abs() < 1e-9);
+        }
+    }
+
+    #[test]
+    fn shift_constrain_mixes_with_freehand_and_chains_straight_segments() {
+        let mut s = stroke([(0.0, 0.0), (10.0, 2.0), (20.0, 5.0)]);
+        s.update_pointer(Point::new(60.0, 17.0), 1.0, StraightMode::Free);
+        assert_eq!(s.points.len(), 3);
+
+        // Releasing Shift commits the exact free-angle endpoint and continues freehand.
+        s.update_pointer(Point::new(65.0, 25.0), 1.0, StraightMode::Off);
+        assert_eq!(s.points.len(), 5);
+        assert_eq!(s.points[3], Point::new(60.0, 17.0));
+        assert_eq!(s.points[4], Point::new(65.0, 25.0));
+
+        // Second Shift+Ctrl segment anchors at (65, 25) and snaps vertically.
+        s.update_pointer(Point::new(67.0, 65.0), 1.0, StraightMode::Snap45);
+        s.commit_constrained();
+        assert_eq!(s.points.len(), 6);
+        let last = s.points[5];
+        let expected_v = 25.0 + (2.0_f64).hypot(40.0);
+        assert!((last.x - 65.0).abs() < 1e-9);
+        assert!((last.y - expected_v).abs() < 1e-9);
+
+        // Chaining hover preview does not mutate committed points; clear discards it.
+        s.chaining = true;
+        s.update_chained_preview(Some(Point::new(100.0, 80.0)), StraightMode::Free);
+        assert_eq!(s.points.len(), 6);
+        let hover_preview = s.preview(None, false, SIMPLIFY_PX, AUTO_CLOSE_RADIUS_PX);
+        assert_eq!(hover_preview.path.elements().len(), 7);
+        s.clear_constrained();
+        let after_clear = s.preview(None, false, SIMPLIFY_PX, AUTO_CLOSE_RADIUS_PX);
+        assert_eq!(after_clear.path.elements().len(), 6);
+
+        // Undo removes the last committed vertex and clears any preview endpoint.
+        s.update_chained_preview(Some(Point::new(100.0, 80.0)), StraightMode::Free);
+        assert!(s.undo_last_point());
+        assert_eq!(s.points.len(), 5);
+        assert_eq!(
+            s.preview(None, false, SIMPLIFY_PX, AUTO_CLOSE_RADIUS_PX)
+                .path
+                .elements()
+                .len(),
+            5
+        );
+    }
+
+    #[test]
+    fn shift_constrain_closes_polygon_and_preview_matches_finish() {
+        // Closed 45-degree snapped square.
+        let mut s = Stroke::default();
+        s.push(Point::new(0.0, 0.0), 0.0);
+        s.update_pointer(Point::new(40.0, 1.0), 1.0, StraightMode::Snap45);
+        s.commit_constrained();
+        s.update_pointer(Point::new(41.0, 40.0), 1.0, StraightMode::Snap45);
+        s.commit_constrained();
+        s.update_pointer(Point::new(1.0, 41.0), 1.0, StraightMode::Snap45);
+        s.commit_constrained();
+        s.update_pointer(Point::new(0.5, 0.2), 1.0, StraightMode::Snap45);
+
+        let preview = s.preview(None, false, SIMPLIFY_PX, AUTO_CLOSE_RADIUS_PX);
+        assert_eq!(preview.close_state, CloseState::Ready);
+        assert!(is_closed(&preview.path));
+
+        s.end_at(Some(Point::new(0.5, 0.2)), StraightMode::Snap45);
+        let finished = s
+            .finish(false, SIMPLIFY_PX, AUTO_CLOSE_RADIUS_PX)
+            .expect("closed polygon");
+        assert!(is_closed(&finished));
+
+        // Closed arbitrary-angle triangle with StraightMode::Free.
+        let mut tri = Stroke::default();
+        tri.push(Point::new(0.0, 0.0), 0.0);
+        tri.end_at(Some(Point::new(40.0, 13.0)), StraightMode::Free);
+        tri.end_at(Some(Point::new(12.0, 48.0)), StraightMode::Free);
+        tri.update_pointer(Point::new(0.4, 0.3), 1.0, StraightMode::Free);
+        let tri_preview = tri.preview(None, false, SIMPLIFY_PX, AUTO_CLOSE_RADIUS_PX);
+        assert_eq!(tri_preview.close_state, CloseState::Ready);
+        assert!(is_closed(&tri_preview.path));
+        tri.end_at(Some(Point::new(0.4, 0.3)), StraightMode::Free);
+        assert!(is_closed(
+            &tri.finish(false, SIMPLIFY_PX, AUTO_CLOSE_RADIUS_PX)
+                .expect("triangle")
+        ));
+
+        // A 2-point Shift stroke never reports Ready.
+        let mut line = Stroke::default();
+        line.push(Point::new(0.0, 0.0), 0.0);
+        line.update_pointer(Point::new(30.0, 1.0), 1.0, StraightMode::Snap45);
+        let line_preview = line.preview(
+            Some(Point::new(0.0, 0.0)),
+            false,
+            SIMPLIFY_PX,
+            AUTO_CLOSE_RADIUS_PX,
+        );
+        assert_eq!(line_preview.close_state, CloseState::Armed);
+        assert!(!is_closed(&line_preview.path));
+
+        // Zero-length Shift press must not leak an unsnapped raw `end` passed to `preview`.
+        let mut zero = Stroke::default();
+        zero.push(Point::new(0.0, 0.0), 0.0);
+        zero.update_pointer(Point::new(0.0, 0.0), 1.0, StraightMode::Free);
+        let zero_preview = zero.preview(
+            Some(Point::new(50.0, 17.0)),
+            false,
+            SIMPLIFY_PX,
+            AUTO_CLOSE_RADIUS_PX,
+        );
+        assert_eq!(zero_preview.close_state, CloseState::Inactive);
+        assert_eq!(zero_preview.path.elements().len(), 1);
+    }
+
+    #[test]
+    fn shift_constrain_handles_hostile_points_cap_and_panning_release() {
+        let mut s = Stroke::default();
+        s.push(Point::new(0.0, 0.0), 0.0);
+        s.update_pointer(Point::new(20.0, 2.0), 1.0, StraightMode::Snap45);
+        s.update_pointer(Point::new(f64::NAN, 0.0), 1.0, StraightMode::Snap45);
+        s.update_pointer(Point::new(f64::INFINITY, 10.0), 1.0, StraightMode::Free);
+        // Simulate release while panning: no release position, still commits last valid snap.
+        s.end_at(None, StraightMode::Snap45);
+        assert_eq!(s.points.len(), 2);
+        let expected_len = (20.0_f64).hypot(2.0);
+        assert!((s.points[1].x - expected_len).abs() < 1e-9);
+        assert!(s.points[1].y.abs() < 1e-9);
+
+        // Capped stroke ignores constrained updates and preview endpoints.
+        let mut capped = Stroke::default();
+        for i in 0..MAX_SAMPLES {
+            capped.push(Point::new(i as f64, 0.0), 0.0);
+        }
+        capped.update_pointer(
+            Point::new(MAX_SAMPLES as f64 + 50.0, 5.0),
+            1.0,
+            StraightMode::Free,
+        );
+        capped.end_at(
+            Some(Point::new(MAX_SAMPLES as f64 + 50.0, 5.0)),
+            StraightMode::Snap45,
+        );
+        assert_eq!(capped.points.len(), MAX_SAMPLES);
+        let preview = capped.preview(
+            Some(Point::new(0.0, 0.0)),
+            false,
+            SIMPLIFY_PX,
+            AUTO_CLOSE_RADIUS_PX,
+        );
+        assert_eq!(preview.close_state, CloseState::Armed);
+        assert!(!is_closed(&preview.path));
     }
 }
