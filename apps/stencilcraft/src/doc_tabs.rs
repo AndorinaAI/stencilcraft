@@ -40,6 +40,7 @@ pub struct DocSlot {
     /// The placed images picked with them (Select All and a marquee pick both).
     selected_images: Vec<u64>,
     geo: GeoState,
+    detached_ops: BTreeSet<u64>,
     view: stencilcraft_ui_egui::View,
     view_initialized: bool,
     last_board: Option<(f64, f64)>,
@@ -69,6 +70,10 @@ impl DocSlot {
 
     pub(crate) fn engine_mut(&mut self) -> &mut stencilcraft_engine::Engine {
         &mut self.engine
+    }
+
+    pub(crate) fn detached_ops(&self) -> &BTreeSet<u64> {
+        &self.detached_ops
     }
 }
 
@@ -217,6 +222,7 @@ impl StencilApp {
             last_selection: std::mem::take(&mut self.last_selection),
             selected_images: self.selected_images.clone(),
             geo: self.take_geo_state(),
+            detached_ops: std::mem::take(&mut self.detached_ops),
             view: self.view,
             view_initialized: self.view_initialized,
             last_board: self.last_board,
@@ -264,6 +270,7 @@ impl StencilApp {
         self.geo_synced = slot.geo.synced;
         self.open_geo_groups = slot.geo.open_groups;
         self.entered_group = slot.geo.entered;
+        self.detached_ops = slot.detached_ops;
         // Restore the shapes exactly: a child selected in the tree must not widen to its
         // group when its tab comes back.
         self.select_exact(slot.selected);

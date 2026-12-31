@@ -2095,11 +2095,14 @@ pub struct StencilApp {
     /// Operation ids explicitly unlinked from a matching profile (OP-03).
     /// Links are derived from kind+settings; this detach marker is session-only.
     pub detached_ops: std::collections::BTreeSet<u64>,
-    /// Operation ids and recorded profile colours written by linking or recolouring a profile,
-    /// keyed by engine `instance_id` so switching tabs preserves provenance while undo of the
-    /// stored colour stops matching.
-    pub profile_colour_ops:
-        std::collections::BTreeMap<u64, std::collections::BTreeMap<u64, String>>,
+    /// Operation ids and history of profile colours written by linking or recolouring a profile,
+    /// keyed by engine `instance_id` so switching tabs preserves provenance and undoing a
+    /// profile recolour keeps the previous profile colour linked while undoing onto an explicit
+    /// custom colour stops matching.
+    pub profile_colour_ops: std::collections::BTreeMap<
+        u64,
+        std::collections::BTreeMap<u64, std::collections::BTreeSet<String>>,
+    >,
     /// A profile application waiting for its differing-settings confirm (OP-03).
     /// A pending operation → profile link: the profile index and the operations
     /// that asked, captured when the dialog opened.
@@ -8418,6 +8421,8 @@ impl StencilApp {
                 None => (Vec::new(), false),
             };
             let active_custom = self.active_custom_colour_draft().cloned();
+            let popup_for_active_engine =
+                self.color_popup_engine == Some(self.engine.instance_id());
             let selection = stencilcraft_ui_egui::SelectionState {
                 selected_shapes: self.selected_shapes.clone(),
                 highlighted_shapes,
@@ -8425,8 +8430,8 @@ impl StencilApp {
                 operation_colours: self.linked_operation_colours(),
                 preserve_selected_line_colour: self.prefs.line_colour_mode
                     == stencilcraft_ui_egui::LineColourMode::ByLineStyle
-                    || self.color_popup.is_some()
-                    || self.profile_color_popup.is_some()
+                    || (popup_for_active_engine
+                        && (self.color_popup.is_some() || self.profile_color_popup.is_some()))
                     || active_custom.is_some(),
                 preview_fill_colour: active_custom
                     .as_ref()

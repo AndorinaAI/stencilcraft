@@ -532,6 +532,7 @@ impl StencilApp {
                     .filter(|op| {
                         self.is_colour_linked_to_profile_for(
                             engine_id,
+                            slot.detached_ops(),
                             op,
                             &profile,
                             previous_color,
@@ -1539,6 +1540,107 @@ pub(crate) mod tests {
         assert_eq!(
             app.engine.doc.operations[0].color.as_deref(),
             Some("#ff8800")
+        );
+    }
+
+    #[test]
+    fn undo_after_profile_recolour_keeps_operation_colour_linked() {
+        let mut app = StencilApp::new(None);
+        app.run_command(Command::ShapeAddRect {
+            x: 0.0,
+            y: 0.0,
+            width: 10.0,
+            height: 10.0,
+        });
+        let op_id = app.engine.doc.operations[0].id;
+        let cut_idx = app
+            .prefs
+            .profiles
+            .iter()
+            .position(|p| p.kind == stencilcraft_doc::OperationKind::Cut)
+            .expect("Cut profile");
+        app.prefs.profiles[cut_idx].color = "#0000ff".to_string();
+        app.apply_profile_to_selection(cut_idx, &[op_id]);
+
+        app.color_popup_engine = Some(app.engine.instance_id());
+        app.color_popup_value = egui::Color32::from_rgb(0x00, 0xff, 0x80);
+        app.commit_profile_color(cut_idx);
+        assert_eq!(
+            app.engine.doc.operations[0].color.as_deref(),
+            Some("#00ff80")
+        );
+
+        // Undo reverts the document colour to the previous profile colour (#0000ff).
+        assert!(app.engine.undo());
+        assert_eq!(
+            app.engine.doc.operations[0].color.as_deref(),
+            Some("#0000ff")
+        );
+        let profile = app.prefs.profiles[cut_idx].clone();
+        assert!(app.is_colour_linked_to_profile(
+            &app.engine.doc.operations[0],
+            &profile,
+            &profile.color
+        ));
+        assert_eq!(
+            app.operation_colour(&app.engine.doc.operations[0]),
+            egui::Color32::from_rgb(0x00, 0xff, 0x80)
+        );
+
+        app.color_popup_engine = Some(app.engine.instance_id());
+        app.color_popup_value = egui::Color32::from_rgb(0xff, 0x88, 0x00);
+        app.commit_profile_color(cut_idx);
+        assert_eq!(
+            app.engine.doc.operations[0].color.as_deref(),
+            Some("#ff8800")
+        );
+    }
+
+    #[test]
+    fn detaching_operation_in_active_tab_does_not_block_background_tab_profile_recolour() {
+        let mut app = StencilApp::new(None);
+        app.run_command(Command::ShapeAddRect {
+            x: 0.0,
+            y: 0.0,
+            width: 10.0,
+            height: 10.0,
+        });
+        let cut_idx = app
+            .prefs
+            .profiles
+            .iter()
+            .position(|p| p.kind == stencilcraft_doc::OperationKind::Cut)
+            .expect("Cut profile");
+        app.prefs.profiles[cut_idx].color = "#ccccff".to_string();
+        let tab1_id = app.tabs.active;
+        let tab1_op_id = app.engine.doc.operations[0].id;
+        app.apply_profile_to_selection(cut_idx, &[tab1_op_id]);
+
+        assert!(app.open_blank_tab());
+        app.run_command(Command::ShapeAddRect {
+            x: 0.0,
+            y: 0.0,
+            width: 10.0,
+            height: 10.0,
+        });
+        let tab2_op_id = app.engine.doc.operations[0].id;
+        assert_eq!(tab1_op_id, tab2_op_id);
+        app.apply_profile_to_selection(cut_idx, &[tab2_op_id]);
+        app.detached_ops.insert(tab2_op_id);
+
+        app.color_popup_engine = Some(app.engine.instance_id());
+        app.color_popup_value = egui::Color32::from_rgb(0x00, 0xff, 0x80);
+        app.commit_profile_color(cut_idx);
+        assert_eq!(
+            app.engine.doc.operations[0].color.as_deref(),
+            Some("#ccccff")
+        );
+
+        app.switch_tab(tab1_id);
+        assert!(!app.detached_ops.contains(&tab1_op_id));
+        assert_eq!(
+            app.engine.doc.operations[0].color.as_deref(),
+            Some("#00ff80")
         );
     }
 }
