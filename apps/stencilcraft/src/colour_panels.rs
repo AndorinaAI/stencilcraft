@@ -115,7 +115,11 @@ impl StencilApp {
     }
 
     fn sync_hex_draft(&mut self, target: ColourTarget, current: &Option<String>) {
-        let key = (self.selected_shapes.clone(), current.clone());
+        let key = (
+            self.engine.instance_id(),
+            self.selected_shapes.clone(),
+            current.clone(),
+        );
         let (draft, synced) = match target {
             ColourTarget::Fill => (&mut self.fill_hex_draft, &mut self.fill_hex_synced),
             ColourTarget::Line => (&mut self.line_hex_draft, &mut self.line_hex_synced),
@@ -243,15 +247,22 @@ impl StencilApp {
             let mut open = 0usize;
             for id in &self.selected_shapes {
                 if let Some(shape) = self.engine.doc.get_shape(*id) {
-                    if shape
-                        .path
-                        .elements()
-                        .iter()
-                        .any(|el| matches!(el, kurbo::PathEl::ClosePath))
+                    for (index, pl) in stencilcraft_geom::path_to_polylines(
+                        &shape.path,
+                        stencilcraft_geom::DEFAULT_FLATTEN_STEPS,
+                    )
+                    .into_iter()
+                    .enumerate()
                     {
-                        closed += 1;
-                    } else {
-                        open += 1;
+                        if pl.points.is_empty() || shape.production.hidden_contours.contains(&index)
+                        {
+                            continue;
+                        }
+                        if pl.closed {
+                            closed += 1;
+                        } else {
+                            open += 1;
+                        }
                     }
                 }
             }
@@ -1139,5 +1150,90 @@ mod perforate_tests {
             .as_ref()
             .expect("custom draft stays open");
         assert_eq!(draft.picked, expected_picked);
+    }
+
+    #[test]
+    fn hex_drafts_reset_when_switching_tabs_with_same_selection_and_colour() {
+        let mut app = StencilApp::new(None);
+        app.run_command(Command::ShapeAddRect {
+            x: 0.0,
+            y: 0.0,
+            width: 10.0,
+            height: 10.0,
+        });
+        app.set_selection([1]);
+        let fill = app.selection_uniform_colour(ColourTarget::Fill);
+        let line = app.selection_uniform_colour(ColourTarget::Line);
+        app.sync_hex_draft(ColourTarget::Fill, &fill);
+        app.sync_hex_draft(ColourTarget::Line, &line);
+        app.fill_hex_draft = "#12".to_string();
+        app.line_hex_draft = "#ab".to_string();
+
+        assert!(app.open_blank_tab());
+        app.run_command(Command::ShapeAddRect {
+            x: 0.0,
+            y: 0.0,
+            width: 10.0,
+            height: 10.0,
+        });
+        app.set_selection([1]);
+        let fill_b = app.selection_uniform_colour(ColourTarget::Fill);
+        let line_b = app.selection_uniform_colour(ColourTarget::Line);
+        app.sync_hex_draft(ColourTarget::Fill, &fill_b);
+        app.sync_hex_draft(ColourTarget::Line, &line_b);
+
+        assert_eq!(app.fill_hex_draft, "");
+        assert_eq!(app.line_hex_draft, "");
+    }
+
+    #[test]
+    fn fill_panel_warns_for_mixed_open_and_closed_compound_shape_respecting_hidden_contours() {
+        use egui_kittest::{Harness, kittest::Queryable as _};
+        let mut app = StencilApp::new(None);
+        let mut compound = kurbo::BezPath::new();
+        compound.move_to(kurbo::Point::new(0.0, 0.0));
+        compound.line_to(kurbo::Point::new(10.0, 0.0));
+        compound.line_to(kurbo::Point::new(10.0, 10.0));
+        compound.line_to(kurbo::Point::new(0.0, 10.0));
+        compound.close_path();
+        compound.move_to(kurbo::Point::new(20.0, 0.0));
+        compound.line_to(kurbo::Point::new(30.0, 0.0));
+        app.run_command(Command::ShapeAddPath {
+            path: compound,
+            style: CutStyle::Cut,
+        });
+        let id = app.engine.doc.shapes().next().expect("shape").id;
+        app.set_selection([id]);
+
+        let mut h = Harness::builder()
+            .with_size([360.0, 640.0])
+            .with_context_setup(|ctx| {
+                crate::framework::install_headless(ctx).expect("install runtime");
+            })
+            .build_ui_state(
+                |ui, app: &mut StencilApp| {
+                    app.colour_panel(ui, ColourTarget::Fill);
+                },
+                app,
+            );
+        h.run();
+        assert!(
+            h.query_by_label_contains("Open paths in the selection will not show fill")
+                .is_some()
+        );
+
+        h.state_mut()
+            .engine
+            .doc
+            .get_shape_mut(id)
+            .expect("shape")
+            .production
+            .hidden_contours
+            .push(1);
+        h.run();
+        assert!(
+            h.query_by_label_contains("Open paths in the selection will not show fill")
+                .is_none()
+        );
     }
 }

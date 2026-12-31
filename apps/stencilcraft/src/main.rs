@@ -2200,11 +2200,11 @@ pub struct StencilApp {
     barcode: stencilcraft_engine::barcode::Barcode,
     /// Recovery snapshots and the design library.
     pub stores: library_panel::FileStores,
-    /// Separate hex fields for Fill Color and Line Style, synced on selection change.
+    /// Separate hex fields for Fill Color and Line Style, synced on engine, selection, or colour change.
     pub fill_hex_draft: String,
     pub line_hex_draft: String,
-    pub fill_hex_synced: (Vec<u64>, Option<String>),
-    pub line_hex_synced: (Vec<u64>, Option<String>),
+    pub fill_hex_synced: (u64, Vec<u64>, Option<String>),
+    pub line_hex_synced: (u64, Vec<u64>, Option<String>),
     /// Cancellable, selection-keyed custom `ColorPicker` draft for Fill Color or Line Style.
     pub(crate) custom_colour_draft: Option<colour_panels::CustomColourDraft>,
     pub(crate) custom_colour_panel_drawn: [bool; 2],
@@ -2895,8 +2895,8 @@ impl StencilApp {
             stores: library_panel::FileStores::default(),
             fill_hex_draft: String::new(),
             line_hex_draft: String::new(),
-            fill_hex_synced: (Vec::new(), None),
-            line_hex_synced: (Vec::new(), None),
+            fill_hex_synced: (0, Vec::new(), None),
+            line_hex_synced: (0, Vec::new(), None),
             custom_colour_draft: None,
             custom_colour_panel_drawn: [false, false],
             perforate: (3.0, 1.0),
