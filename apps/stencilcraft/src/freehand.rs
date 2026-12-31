@@ -501,7 +501,24 @@ impl Stroke {
                     run_pts.push(pts[next_v]);
                     step += 1;
                 }
-                let kept_run = simplify(&run_pts, run_tolerance);
+                let mut kept_run = simplify(&run_pts, run_tolerance);
+                if kept_run.len() == 2
+                    && run_pts.len() >= 3
+                    && let (Some(&first_run), Some(&last_run)) = (run_pts.first(), run_pts.last())
+                    && (0..n)
+                        .filter(|&edge| is_straight_ring_edge(edge))
+                        .flat_map(|edge| [pts[edge], pts[(edge + 1) % n]])
+                        .all(|p| distance_to_segment(p, first_run, last_run) <= CONSTRAINED_EPS)
+                    && let Some((best_point, best_dist)) = run_pts[1..run_pts.len() - 1]
+                        .iter()
+                        .copied()
+                        .map(|p| (p, distance_to_segment(p, first_run, last_run)))
+                        .filter(|(_, d)| d.is_finite())
+                        .max_by(|a, b| a.1.total_cmp(&b.1))
+                    && best_dist > CONSTRAINED_EPS
+                {
+                    kept_run = vec![first_run, best_point, last_run];
+                }
                 let seg = if smooth {
                     curve_through(&kept_run, false)
                 } else {
@@ -1233,5 +1250,36 @@ mod tests {
         assert_eq!(els[first_line - 1].end_point(), Some(Point::new(40.0, 0.0)));
         assert_eq!(els[first_line], PathEl::LineTo(Point::new(60.0, 20.0)));
         assert_eq!(els.last(), Some(&PathEl::ClosePath));
+    }
+
+    #[test]
+    fn smooth_freehand_narrow_closed_mixed_loop_does_not_collapse_to_line() {
+        use craft_behavior::kurbo::Shape as _;
+
+        let mut s = Stroke::default();
+        s.push(Point::new(0.0, 0.0), 0.0);
+        s.end_at(Some(Point::new(100.0, 0.0)), StraightMode::Free);
+        s.push(Point::new(100.0, 5.0), 0.0);
+        s.push(Point::new(0.0, 5.0), 0.0);
+        s.push(Point::new(0.0, 0.0), 0.0);
+
+        let preview = s.preview(None, true, SIMPLIFY_PX, AUTO_CLOSE_RADIUS_PX);
+        assert_eq!(preview.close_state, CloseState::Ready);
+
+        let finished = s
+            .finish(true, SIMPLIFY_PX, AUTO_CLOSE_RADIUS_PX)
+            .expect("closed narrow mixed loop");
+        assert!(is_closed(&finished), "expected closed path: {finished:?}");
+        assert!(
+            finished
+                .elements()
+                .iter()
+                .any(|el| matches!(el, PathEl::CurveTo(..))),
+            "expected curved return instead of collapsed line: {finished:?}"
+        );
+        assert!(
+            finished.bounding_box().height() > 0.0,
+            "expected non-zero height: {finished:?}"
+        );
     }
 }

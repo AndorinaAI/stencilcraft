@@ -2307,6 +2307,9 @@ pub struct StencilApp {
     pub arc_draft: Option<arc_draw::ArcDraft>,
     /// The Freehand/Smooth Freehand stroke while the pointer is down.
     pub freehand_stroke: Option<freehand::Stroke>,
+    /// Timestamp when a Freehand auto-close switched the tool to Select, used to suppress the
+    /// trailing double-click within `max_double_click_delay` without blocking later clicks.
+    freehand_autoclose_select_at: Option<f64>,
     pub shape_drag_start: Option<stencilcraft_geom::Point>,
     pub shape_drag_current: Option<stencilcraft_geom::Point>,
     pub ruler_origin: stencilcraft_geom::Point,
@@ -2940,6 +2943,7 @@ impl StencilApp {
             image_box_preview: None,
             arc_draft: None,
             freehand_stroke: None,
+            freehand_autoclose_select_at: None,
             shape_drag_start: None,
             shape_drag_current: None,
             ruler_origin: stencilcraft_geom::Point::ZERO,
@@ -9263,14 +9267,23 @@ impl StencilApp {
                 && let Some(pointer) = gesture.click
             {
                 let click_world = self.view.screen_to_world(pointer.to_vec2());
+                let was_chaining = self.freehand_stroke.is_some();
+                let is_double = gesture.double_click.is_some();
                 self.handle_freehand_shift_click(
                     click_world,
                     straight_mode,
-                    gesture.double_click.is_some(),
+                    is_double,
                     smooth,
                     px_mm,
                     close_radius,
                 );
+                if was_chaining
+                    && !is_double
+                    && self.freehand_stroke.is_none()
+                    && self.active_tool == ActiveTool::Select
+                {
+                    self.freehand_autoclose_select_at = Some(ui.input(|i| i.time));
+                }
                 craft_ui::runtime::frame::request_repaint(ui.ctx());
             }
             if !tool_blocked && gesture.started {
@@ -9617,6 +9630,19 @@ impl StencilApp {
             }
         }
 
+        if !freehand_pass {
+            let now = ui.input(|i| i.time);
+            let max_delay = ui.ctx().options(|o| o.input_options.max_double_click_delay);
+            if self.active_tool != ActiveTool::Select
+                || self.freehand_autoclose_select_at.is_some_and(|t| {
+                    !now.is_finite()
+                        || now < t
+                        || ((now - t) > max_delay && gesture.double_click.is_none())
+                })
+            {
+                self.freehand_autoclose_select_at = None;
+            }
+        }
         if self.canvas_panning {
             if pointer_delta != egui::Vec2::ZERO {
                 self.view.pan_mm -= pointer_delta / self.view.zoom;
@@ -9641,6 +9667,11 @@ impl StencilApp {
                     | ActiveTool::Measure
             )
         {
+            let suppress_freehand_double_click =
+                self.freehand_autoclose_select_at.is_some() && gesture.double_click.is_some();
+            if suppress_freehand_double_click || gesture.click.is_some() {
+                self.freehand_autoclose_select_at = None;
+            }
             if gesture.started
                 && let Some(pointer) = gesture.at
             {
@@ -9733,7 +9764,7 @@ impl StencilApp {
                     }
                 }
                 self.last_drag_delta = egui::Vec2::ZERO;
-            } else if let Some(pointer) = gesture.click {
+            } else if !suppress_freehand_double_click && let Some(pointer) = gesture.click {
                 let hit = stencilcraft_ui_egui::hit_test_shape(&doc, &view, pointer, 8.0);
                 let additive = gesture.pointer.mods.shift;
                 let image = hit
@@ -9785,7 +9816,7 @@ impl StencilApp {
             // empty canvas to leave.
             // Over the selection box's or the overlay's parts the canvas widget only hovers, so a
             // double click there is read from the input (the parts take drags, not double clicks).
-            if let Some(pointer) = gesture.double_click {
+            if !suppress_freehand_double_click && let Some(pointer) = gesture.double_click {
                 let hit = stencilcraft_ui_egui::hit_test_shape(&doc, &view, pointer, 8.0);
                 let text_hit = hit.filter(|id| {
                     self.engine
@@ -12755,6 +12786,129 @@ mod tests {
             1.6,
         );
         assert!(app.freehand_stroke.is_some());
+    }
+
+    #[test]
+    fn shift_double_click_auto_close_with_select_after_freehand_stays_in_select() {
+        use stencilcraft_geom::Point;
+        let canvas: fn(&mut StencilApp, &mut egui::Ui) = |app, ui| app.canvas_body(ui);
+        let new_chaining = || {
+            let mut stroke = freehand::Stroke::default();
+            stroke.push(Point::new(30.0, 25.0), 0.0);
+            stroke.push(Point::new(60.0, 20.0), 0.0);
+            stroke.push(Point::new(60.0, 50.0), 0.0);
+            stroke.push(Point::new(20.0, 50.0), 0.0);
+            stroke.chaining = true;
+            stroke
+        };
+
+        // Part A: Shift double-click whose first click auto-closes keeps Select (not DirectSelect).
+        // Part B: A later intentional double-click after 0.6s still enters DirectSelect.
+        let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx).unwrap();
+        let mut app = StencilApp::new(None);
+        app.prefs.select_after_freehand = true;
+        app.active_tool = ActiveTool::Freehand;
+        frame(&ctx, &mut app, vec![], canvas);
+        frame(&ctx, &mut app, vec![], canvas);
+        let at = app.view.world_to_screen(Point::new(30.0, 25.0));
+        let shift_btn = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::SHIFT,
+        };
+        frame_after(
+            &ctx,
+            &mut app,
+            vec![
+                egui::Event::ModifiersChanged(egui::Modifiers::SHIFT),
+                egui::Event::PointerMoved(at),
+            ],
+            canvas,
+            0.05,
+        );
+        app.freehand_stroke = Some(new_chaining());
+        for pressed in [true, false, true, false] {
+            frame_after(&ctx, &mut app, vec![shift_btn(pressed)], canvas, 0.05);
+        }
+        assert!(app.freehand_stroke.is_none());
+        assert_eq!(app.active_tool, ActiveTool::Select);
+        assert_eq!(app.engine.doc.shapes.len(), 1);
+        assert_eq!(app.selected_shapes, vec![1]);
+
+        let plain_btn = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame_after(
+            &ctx,
+            &mut app,
+            vec![
+                egui::Event::ModifiersChanged(egui::Modifiers::NONE),
+                egui::Event::PointerMoved(at),
+            ],
+            canvas,
+            0.6,
+        );
+        for pressed in [true, false, true, false] {
+            frame_after(&ctx, &mut app, vec![plain_btn(pressed)], canvas, 0.05);
+        }
+        assert_eq!(app.active_tool, ActiveTool::DirectSelect);
+
+        // Part C: A single Shift-click auto-close does not swallow a later intentional double-click.
+        let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx).unwrap();
+        let mut app = StencilApp::new(None);
+        app.prefs.select_after_freehand = true;
+        app.active_tool = ActiveTool::Freehand;
+        frame(&ctx, &mut app, vec![], canvas);
+        frame(&ctx, &mut app, vec![], canvas);
+        let at = app.view.world_to_screen(Point::new(30.0, 25.0));
+        let shift_btn = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::SHIFT,
+        };
+        frame_after(
+            &ctx,
+            &mut app,
+            vec![
+                egui::Event::ModifiersChanged(egui::Modifiers::SHIFT),
+                egui::Event::PointerMoved(at),
+            ],
+            canvas,
+            0.05,
+        );
+        app.freehand_stroke = Some(new_chaining());
+        frame_after(&ctx, &mut app, vec![shift_btn(true)], canvas, 0.05);
+        frame_after(&ctx, &mut app, vec![shift_btn(false)], canvas, 0.05);
+        assert_eq!(app.active_tool, ActiveTool::Select);
+        assert_eq!(app.selected_shapes, vec![1]);
+
+        let plain_btn = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame_after(
+            &ctx,
+            &mut app,
+            vec![
+                egui::Event::ModifiersChanged(egui::Modifiers::NONE),
+                egui::Event::PointerMoved(at),
+            ],
+            canvas,
+            0.6,
+        );
+        for pressed in [true, false, true, false] {
+            frame_after(&ctx, &mut app, vec![plain_btn(pressed)], canvas, 0.05);
+        }
+        assert_eq!(app.active_tool, ActiveTool::DirectSelect);
     }
 
     #[test]
