@@ -217,6 +217,7 @@ impl StencilApp {
             id,
             color: Some(color),
         }));
+        self.mark_profile_colour_op(id);
     }
 
     /// The "Choose an operation" dialog (OP-07).

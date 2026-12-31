@@ -539,16 +539,13 @@ impl StencilApp {
             self.color_popup = None;
             return;
         };
-        let linked_profile = (!self.detached_ops.contains(&id))
-            .then(|| {
-                self.prefs
-                    .profiles
-                    .iter()
-                    .enumerate()
-                    .find(|(_, profile)| profile.kind == op.kind && profile.settings == op.settings)
-                    .map(|(index, profile)| (index, profile.name.clone()))
-            })
-            .flatten();
+        let linked_profile = self
+            .prefs
+            .profiles
+            .iter()
+            .enumerate()
+            .find(|(_, profile)| self.is_colour_linked_to_profile(&op, profile, &profile.color))
+            .map(|(index, profile)| (index, profile.name.clone()));
         let name = op.name;
         let escaped = ui.input(|i| i.key_pressed(egui::Key::Escape));
         let mut open = self.color_popup_open;
@@ -612,6 +609,7 @@ impl StencilApp {
             // Choosing a colour of its own ends the link, which would otherwise show the
             // profile's colour instead.
             self.detached_ops.insert(id);
+            self.unmark_profile_colour_op(id);
             self.run_command(Command::Document(DocumentCommand::OperationSetColor {
                 id,
                 color: None,
@@ -646,6 +644,7 @@ impl StencilApp {
             return;
         }
         self.detached_ops.insert(id);
+        self.unmark_profile_colour_op(id);
         let hex = hex_of(self.color_popup_value);
         self.run_command(Command::Document(DocumentCommand::OperationSetColor {
             id,

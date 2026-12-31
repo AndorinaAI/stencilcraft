@@ -2095,6 +2095,9 @@ pub struct StencilApp {
     /// Operation ids explicitly unlinked from a matching profile (OP-03).
     /// Links are derived from kind+settings; this detach marker is session-only.
     pub detached_ops: std::collections::BTreeSet<u64>,
+    /// Operation ids whose stored colour came from linking or recolouring a profile, keyed by
+    /// engine `instance_id` so switching tabs preserves profile colour provenance.
+    pub profile_colour_ops: std::collections::BTreeMap<u64, std::collections::BTreeSet<u64>>,
     /// A profile application waiting for its differing-settings confirm (OP-03).
     /// A pending operation → profile link: the profile index and the operations
     /// that asked, captured when the dialog opened.
@@ -2194,11 +2197,8 @@ pub struct StencilApp {
     pub line_hex_draft: String,
     pub fill_hex_synced: (Vec<u64>, Option<String>),
     pub line_hex_synced: (Vec<u64>, Option<String>),
-    /// Custom `ColorPicker` popover state for Fill Color and Line Style.
-    pub fill_custom_colour_open: bool,
-    pub line_custom_colour_open: bool,
-    pub fill_custom_colour: egui::Color32,
-    pub line_custom_colour: egui::Color32,
+    /// Cancellable, selection-keyed custom `ColorPicker` draft for Fill Color or Line Style.
+    pub(crate) custom_colour_draft: Option<colour_panels::CustomColourDraft>,
     /// Line Style › Perforate: cut and gap lengths (mm).
     pub perforate: (f64, f64),
     /// Select by Color: the colour row whose recolour palette is open.
@@ -2828,6 +2828,7 @@ impl StencilApp {
             operation_highlight: None,
             open_ops: Default::default(),
             detached_ops: Default::default(),
+            profile_colour_ops: Default::default(),
             pending_profile_link: None,
             profile_link_dialog_open: false,
             pending_profile_apply: None,
@@ -2886,10 +2887,7 @@ impl StencilApp {
             line_hex_draft: String::new(),
             fill_hex_synced: (Vec::new(), None),
             line_hex_synced: (Vec::new(), None),
-            fill_custom_colour_open: false,
-            line_custom_colour_open: false,
-            fill_custom_colour: egui::Color32::BLACK,
-            line_custom_colour: egui::Color32::BLACK,
+            custom_colour_draft: None,
             perforate: (3.0, 1.0),
             recolor_row: None,
             machine_action: None,
@@ -8417,6 +8415,7 @@ impl StencilApp {
                     .unwrap_or_default(),
                 None => (Vec::new(), false),
             };
+            let active_custom = self.active_custom_colour_draft().cloned();
             let selection = stencilcraft_ui_egui::SelectionState {
                 selected_shapes: self.selected_shapes.clone(),
                 highlighted_shapes,
@@ -8426,7 +8425,15 @@ impl StencilApp {
                     == stencilcraft_ui_egui::LineColourMode::ByLineStyle
                     || self.color_popup.is_some()
                     || self.profile_color_popup.is_some()
-                    || self.line_custom_colour_open,
+                    || active_custom.is_some(),
+                preview_fill_colour: active_custom
+                    .as_ref()
+                    .filter(|d| d.target == colour_panels::ColourTarget::Fill && d.dirty)
+                    .map(|d| d.colour),
+                preview_line_colour: active_custom
+                    .as_ref()
+                    .filter(|d| d.target == colour_panels::ColourTarget::Line && d.dirty)
+                    .map(|d| d.colour),
                 overlay: self
                     .canvas_selection_start
                     .zip(gesture.pointer.pick_pos)

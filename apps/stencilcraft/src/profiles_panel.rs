@@ -410,6 +410,7 @@ impl StencilApp {
                 }
             }
             self.detached_ops.remove(id);
+            self.mark_profile_colour_op(*id);
         }
         self.status = format!(
             "linked {} operation(s) to Profile {}",
@@ -465,6 +466,12 @@ impl StencilApp {
             self.color_popup_engine = None;
             return;
         }
+        let previous_color = self
+            .prefs
+            .profiles
+            .get(index)
+            .map(|p| p.color.clone())
+            .unwrap_or_default();
         let c = self.color_popup_value;
         let hex = stencilcraft_doc::canvas::format_hex_color([c.r(), c.g(), c.b()]);
         if let Some(profile) = self.prefs.profiles.get_mut(index) {
@@ -474,10 +481,10 @@ impl StencilApp {
         self.color_popup_custom = false;
         self.color_popup_engine = None;
         self.save_prefs();
-        self.recolor_linked_operations(index);
+        self.recolor_linked_operations(index, &previous_color);
     }
 
-    fn recolor_linked_operations(&mut self, index: usize) {
+    fn recolor_linked_operations(&mut self, index: usize, previous_color: &str) {
         let Some(profile) = self.prefs.profiles.get(index).cloned() else {
             return;
         };
@@ -486,11 +493,7 @@ impl StencilApp {
             .doc
             .operations
             .iter()
-            .filter(|op| {
-                !self.detached_ops.contains(&op.id)
-                    && op.kind == profile.kind
-                    && op.settings == profile.settings
-            })
+            .filter(|op| self.is_colour_linked_to_profile(op, &profile, previous_color))
             .map(|op| op.id)
             .collect();
         if let Some(&id) = ids.first()
@@ -500,11 +503,16 @@ impl StencilApp {
                 id,
                 color: Some(profile.color.clone()),
             }));
+            self.mark_profile_colour_op(id);
         } else if !ids.is_empty() {
+            let marked = ids.clone();
             self.run_command(Command::Document(DocumentCommand::OperationSetColorMany {
                 ids,
                 color: Some(profile.color.clone()),
             }));
+            for id in marked {
+                self.mark_profile_colour_op(id);
+            }
         }
     }
 
@@ -1277,6 +1285,110 @@ pub(crate) mod tests {
             app.engine.undo_labels().len(),
             undo_before + 1,
             "recolouring multiple linked operations takes one undo step"
+        );
+    }
+
+    #[test]
+    fn reloaded_custom_operation_colour_is_excluded_from_profile_preview_and_recolor() {
+        let mut app = StencilApp::new(None);
+        app.run_command(Command::ShapeAddRect {
+            x: 0.0,
+            y: 0.0,
+            width: 10.0,
+            height: 10.0,
+        });
+        let cut_idx = app
+            .prefs
+            .profiles
+            .iter()
+            .position(|p| p.kind == stencilcraft_doc::OperationKind::Cut)
+            .expect("Cut profile");
+        app.prefs.profiles[cut_idx].color = "#ccccff".to_string();
+        let op_id = app.engine.doc.operations[0].id;
+        app.run_command(Command::Document(DocumentCommand::OperationSetColor {
+            id: op_id,
+            color: Some("#123456".to_string()),
+        }));
+        // Simulate reopening: session-only sets are empty.
+        app.detached_ops.clear();
+        app.profile_colour_ops.clear();
+
+        let ctx = egui::Context::default();
+        let mut anchor = None;
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            anchor = Some(Text::new("anchor").show(ui));
+        });
+        output.textures_delta.clear();
+        app.profile_color_popup = Some((cut_idx, anchor.expect("anchor")));
+        app.profile_color_open = true;
+        app.color_popup_engine = Some(app.engine.instance_id());
+        app.color_popup_value = egui::Color32::from_rgb(0x00, 0xff, 0x80);
+        app.color_popup_dirty = true;
+
+        let custom = egui::Color32::from_rgb(0x12, 0x34, 0x56);
+        assert_eq!(app.operation_colour(&app.engine.doc.operations[0]), custom);
+
+        app.commit_profile_color(cut_idx);
+        assert_eq!(
+            app.engine.doc.operations[0].color.as_deref(),
+            Some("#123456")
+        );
+    }
+
+    #[test]
+    fn profile_colour_tracks_linked_operations_across_tabs_and_successive_recolors() {
+        let mut app = StencilApp::new(None);
+        app.run_command(Command::ShapeAddRect {
+            x: 0.0,
+            y: 0.0,
+            width: 10.0,
+            height: 10.0,
+        });
+        let cut_idx = app
+            .prefs
+            .profiles
+            .iter()
+            .position(|p| p.kind == stencilcraft_doc::OperationKind::Cut)
+            .expect("Cut profile");
+        app.prefs.profiles[cut_idx].color = "#ccccff".to_string();
+        let tab1_id = app.tabs.active;
+        let tab1_op_id = app.engine.doc.operations[0].id;
+        app.apply_profile_to_selection(cut_idx, &[tab1_op_id]);
+
+        assert!(app.open_blank_tab());
+        app.run_command(Command::ShapeAddRect {
+            x: 0.0,
+            y: 0.0,
+            width: 10.0,
+            height: 10.0,
+        });
+        let tab2_id = app.tabs.active;
+        let tab2_op_id = app.engine.doc.operations[0].id;
+        app.apply_profile_to_selection(cut_idx, &[tab2_op_id]);
+
+        app.switch_tab(tab1_id);
+        app.color_popup_engine = Some(app.engine.instance_id());
+        app.color_popup_value = egui::Color32::from_rgb(0x00, 0xff, 0x80);
+        app.commit_profile_color(cut_idx);
+        assert_eq!(
+            app.engine.doc.operations[0].color.as_deref(),
+            Some("#00ff80")
+        );
+
+        // Switching to tab 2 displays the updated profile colour immediately.
+        app.switch_tab(tab2_id);
+        assert_eq!(
+            app.operation_colour(&app.engine.doc.operations[0]),
+            egui::Color32::from_rgb(0x00, 0xff, 0x80)
+        );
+
+        // Successive recolour in tab 2 updates the linked operation too.
+        app.color_popup_engine = Some(app.engine.instance_id());
+        app.color_popup_value = egui::Color32::from_rgb(0xff, 0x88, 0x00);
+        app.commit_profile_color(cut_idx);
+        assert_eq!(
+            app.engine.doc.operations[0].color.as_deref(),
+            Some("#ff8800")
         );
     }
 }

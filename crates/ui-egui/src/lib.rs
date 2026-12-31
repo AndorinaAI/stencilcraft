@@ -1110,6 +1110,7 @@ pub fn paint_document(
             .filter_map(|id| doc.get_shape(*id))
             .filter(|shape| !shape.hidden)
         {
+            let selected = selection.selected_shapes.contains(&shape.id);
             let (base_color, mut width) = shape_visual(
                 doc,
                 shape.id,
@@ -1126,7 +1127,24 @@ pub fn paint_document(
                 options.line_colour_mode,
                 palette,
             );
-            if let Some(fill) = artwork_fill(shape, options.kerf_preview, options.outline_view) {
+            if selected
+                && !options.kerf_preview
+                && let Some(preview_line) = selection.preview_line_colour
+                && (options.line_colour_mode == LineColourMode::ByLineStyle
+                    || doc.operation_of_shape(shape.id).is_none())
+            {
+                color = preview_line;
+            }
+            let fill_colour = if selected
+                && !options.kerf_preview
+                && !options.outline_view
+                && selection.preview_fill_colour.is_some()
+            {
+                selection.preview_fill_colour
+            } else {
+                artwork_fill(shape, options.kerf_preview, options.outline_view)
+            };
+            if let Some(fill) = fill_colour {
                 let polygons: Vec<Vec<egui::Pos2>> = stencilcraft_geom::path_to_polylines(
                     &shape.path,
                     stencilcraft_geom::DEFAULT_FLATTEN_STEPS,
@@ -1150,12 +1168,12 @@ pub fn paint_document(
             }
             // A guide layer (shown, never cut) draws in thin grey dashes, so a sizing
             // background never reads as a cut line.
-            let selected = selection.selected_shapes.contains(&shape.id);
             let guide = doc
                 .operation_of_shape(shape.id)
                 .is_some_and(|op| op.kind == stencilcraft_doc::OperationKind::Guide)
                 && !selected
                 && (options.line_colour_mode == LineColourMode::ByOperation
+                    || options.kerf_preview
                     || shape.production.line_color.is_none());
             if guide {
                 color = GUIDE_LAYER_INK;
@@ -1989,6 +2007,10 @@ pub struct SelectionState {
     /// Keep each selected shape's true outline colour and draw a translucent selection halo
     /// behind it (used in `ByLineStyle` view and while a colour popover is open).
     pub preserve_selected_line_colour: bool,
+    /// Temporary live fill colour preview drawn on selected shapes without mutating the doc.
+    pub preview_fill_colour: Option<egui::Color32>,
+    /// Temporary live line colour preview drawn on selected shapes without mutating the doc.
+    pub preview_line_colour: Option<egui::Color32>,
 }
 
 /// A visible selection gesture painted over the canvas.
@@ -3878,6 +3900,98 @@ mod tests {
         assert!(shapes.iter().any(|shape| matches!(
             shape,
             egui::Shape::Path(path) if path.stroke.color == egui::epaint::ColorMode::Solid(halo)
+        )));
+    }
+
+    #[test]
+    fn guide_stays_dashed_during_kerf_preview_in_by_line_style() {
+        let mut doc = simple_square();
+        let id = doc.shapes[0].id;
+        doc.shapes[0].production.line_color = Some("#ff0000".to_string());
+        doc.operations.clear();
+        doc.operations.push(stencilcraft_doc::Operation {
+            id: 1,
+            name: "Guide".to_string(),
+            kind: stencilcraft_doc::OperationKind::Guide,
+            settings: stencilcraft_doc::OperationSettings::default(),
+            color: None,
+            visible: true,
+            locked: false,
+            members: vec![id],
+            icon: None,
+        });
+        let view = View::default();
+        let shapes = painted(|p| {
+            paint_document(
+                p,
+                egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 400.0)),
+                &doc,
+                &view,
+                CanvasLayers {
+                    backdrop: None,
+                    image_textures: &std::collections::HashMap::new(),
+                    kerf_source: None,
+                },
+                CanvasOptions {
+                    show_grid: false,
+                    kerf_preview: true,
+                    line_colour_mode: LineColourMode::ByLineStyle,
+                    ..CanvasOptions::default()
+                },
+                &SelectionState::default(),
+            );
+        });
+        let grey_dashes = shapes
+            .iter()
+            .filter(|s| matches!(s, egui::Shape::LineSegment { stroke, .. } if stroke.color == GUIDE_LAYER_INK))
+            .count();
+        assert!(
+            grey_dashes > 1,
+            "a guide layer must stay grey dashes during kerf preview in ByLineStyle"
+        );
+    }
+
+    #[test]
+    fn selection_preview_colours_override_fill_and_line_without_mutating_doc() {
+        let mut doc = simple_square();
+        let id = doc.shapes[0].id;
+        doc.shapes[0].production.fill_color = Some("#0000ff".to_string());
+        doc.shapes[0].production.line_color = Some("#00ff00".to_string());
+        let preview_fill = egui::Color32::from_rgb(0x11, 0x22, 0x33);
+        let preview_line = egui::Color32::from_rgb(0xaa, 0xbb, 0xcc);
+        let view = View::default();
+        let shapes = painted(|p| {
+            paint_document(
+                p,
+                egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 400.0)),
+                &doc,
+                &view,
+                CanvasLayers {
+                    backdrop: None,
+                    image_textures: &std::collections::HashMap::new(),
+                    kerf_source: None,
+                },
+                CanvasOptions {
+                    show_grid: false,
+                    line_colour_mode: LineColourMode::ByLineStyle,
+                    ..CanvasOptions::default()
+                },
+                &SelectionState {
+                    selected_shapes: vec![id],
+                    preserve_selected_line_colour: true,
+                    preview_fill_colour: Some(preview_fill),
+                    preview_line_colour: Some(preview_line),
+                    ..SelectionState::default()
+                },
+            );
+        });
+        assert!(shapes.iter().any(|shape| matches!(
+            shape,
+            egui::Shape::Mesh(mesh) if mesh.vertices.iter().any(|v| v.color == preview_fill)
+        )));
+        assert!(shapes.iter().any(|shape| matches!(
+            shape,
+            egui::Shape::Path(path) if path.stroke.color == egui::epaint::ColorMode::Solid(preview_line)
         )));
     }
 }

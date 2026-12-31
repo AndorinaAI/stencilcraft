@@ -187,6 +187,48 @@ impl StencilApp {
         self.add_shapes_to_operation(id, &ids);
     }
 
+    /// Record that `op_id`'s stored colour came from linking or recolouring a profile on the
+    /// active document.
+    pub(crate) fn mark_profile_colour_op(&mut self, op_id: u64) {
+        self.profile_colour_ops
+            .entry(self.engine.instance_id())
+            .or_default()
+            .insert(op_id);
+    }
+
+    /// Clear profile-colour provenance when an operation takes a custom colour or clears it.
+    pub(crate) fn unmark_profile_colour_op(&mut self, op_id: u64) {
+        if let Some(ops) = self.profile_colour_ops.get_mut(&self.engine.instance_id()) {
+            ops.remove(&op_id);
+        }
+    }
+
+    /// Whether `op`'s colour is still linked to `profile` (not detached and not carrying an
+    /// independent custom colour). Matches `op.color == None`, operations marked as
+    /// profile-coloured on the active engine, and operations still holding `expected_color`.
+    pub(crate) fn is_colour_linked_to_profile(
+        &self,
+        op: &stencilcraft_doc::Operation,
+        profile: &operations::Profile,
+        expected_color: &str,
+    ) -> bool {
+        if self.detached_ops.contains(&op.id)
+            || op.kind != profile.kind
+            || op.settings != profile.settings
+        {
+            return false;
+        }
+        op.color.is_none()
+            || self
+                .profile_colour_ops
+                .get(&self.engine.instance_id())
+                .is_some_and(|ids| ids.contains(&op.id))
+            || op
+                .color
+                .as_deref()
+                .is_some_and(|c| c.eq_ignore_ascii_case(expected_color))
+    }
+
     /// The colour shown for profile `index`, reflecting an active live colour picker draft.
     pub(crate) fn preview_profile_colour(&self, index: usize) -> egui::Color32 {
         if let Some((open_idx, _)) = self.profile_color_popup
@@ -217,9 +259,7 @@ impl StencilApp {
         }
         if let Some((profile_idx, _)) = self.profile_color_popup
             && let Some(profile) = self.prefs.profiles.get(profile_idx)
-            && !self.detached_ops.contains(&op.id)
-            && op.kind == profile.kind
-            && op.settings == profile.settings
+            && self.is_colour_linked_to_profile(op, profile, &profile.color)
         {
             return Some(self.color_popup_value);
         }
@@ -227,15 +267,14 @@ impl StencilApp {
     }
 
     /// The colour an operation is shown in: an active colour-picker preview first, then
-    /// its linked profile's colour when the operation carries no explicit colour of its own,
-    /// else its own stored colour, else its kind's default.
+    /// its linked profile's colour when its colour is linked to that profile, else its own
+    /// stored colour, else its kind's default.
     pub fn operation_colour(&self, op: &stencilcraft_doc::Operation) -> egui::Color32 {
         if let Some(preview) = self.live_operation_colour_override(op) {
             return preview;
         }
-        if !self.detached_ops.contains(&op.id)
-            && op.color.is_none()
-            && let Some(profile) = operations::matching_profile(op, &self.prefs.profiles)
+        if let Some(profile) = operations::matching_profile(op, &self.prefs.profiles)
+            && self.is_colour_linked_to_profile(op, profile, &profile.color)
         {
             return operations::profile_color(profile);
         }
@@ -243,7 +282,7 @@ impl StencilApp {
     }
 
     /// Display colour overrides for the canvas: live picker previews and linked operations
-    /// that inherit their colour from a profile.
+    /// whose colour tracks a profile.
     pub(crate) fn linked_operation_colours(&self) -> Vec<(u64, egui::Color32)> {
         self.engine
             .doc
@@ -251,9 +290,9 @@ impl StencilApp {
             .iter()
             .filter(|op| {
                 self.live_operation_colour_override(op).is_some()
-                    || (!self.detached_ops.contains(&op.id)
-                        && op.color.is_none()
-                        && operations::matching_profile(op, &self.prefs.profiles).is_some())
+                    || operations::matching_profile(op, &self.prefs.profiles).is_some_and(
+                        |profile| self.is_colour_linked_to_profile(op, profile, &profile.color),
+                    )
             })
             .map(|op| (op.id, self.operation_colour(op)))
             .collect()

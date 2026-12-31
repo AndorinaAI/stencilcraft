@@ -30,6 +30,18 @@ pub enum ColourTarget {
     Line,
 }
 
+/// Active custom `ColorPicker` draft for Fill Color or Line Style, bound to the engine and
+/// selection it opened on so edits preview live and discard cleanly on Cancel, Escape, or
+/// selection change.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct CustomColourDraft {
+    pub(crate) target: ColourTarget,
+    pub(crate) engine_id: u64,
+    pub(crate) selection: Vec<u64>,
+    pub(crate) colour: egui::Color32,
+    pub(crate) dirty: bool,
+}
+
 impl ColourTarget {
     fn field(self) -> ProductionField {
         match self {
@@ -144,8 +156,21 @@ impl StencilApp {
         }
     }
 
+    /// Active custom colour draft only when it still matches the current engine and a
+    /// non-empty selection.
+    pub(crate) fn active_custom_colour_draft(&self) -> Option<&CustomColourDraft> {
+        self.custom_colour_draft.as_ref().filter(|draft| {
+            draft.engine_id == self.engine.instance_id()
+                && !self.selected_shapes.is_empty()
+                && draft.selection == self.selected_shapes
+        })
+    }
+
     fn colour_panel(&mut self, ui: &mut egui::Ui, target: ColourTarget) {
         use stencilcraft_ui_egui::LineColourMode;
+        if self.custom_colour_draft.is_some() && self.active_custom_colour_draft().is_none() {
+            self.custom_colour_draft = None;
+        }
         let any = !self.selected_shapes.is_empty();
         let current = self.selection_uniform_colour(target);
         self.sync_hex_draft(target, &current);
@@ -154,13 +179,25 @@ impl StencilApp {
             ColourTarget::Fill => self.fill_hex_draft.clone(),
             ColourTarget::Line => self.line_hex_draft.clone(),
         };
-        let (mut custom_open, mut custom_colour) = match target {
-            ColourTarget::Fill => (self.fill_custom_colour_open, self.fill_custom_colour),
-            ColourTarget::Line => (self.line_custom_colour_open, self.line_custom_colour),
-        };
-        if !any {
-            custom_open = false;
-        }
+        let custom_open_before = self
+            .custom_colour_draft
+            .as_ref()
+            .is_some_and(|d| d.target == target);
+        let mut custom_open = custom_open_before;
+        let mut custom_colour = self
+            .custom_colour_draft
+            .as_ref()
+            .filter(|d| d.target == target)
+            .map_or(egui::Color32::BLACK, |d| d.colour);
+        let mut custom_dirty = self
+            .custom_colour_draft
+            .as_ref()
+            .filter(|d| d.target == target)
+            .is_some_and(|d| d.dirty);
+        let mut custom_cancel = false;
+        let mut custom_close = false;
+        let mut custom_popover_escaped = false;
+        let escaped = ui.input(|i| i.key_pressed(egui::Key::Escape));
         let mut mode = self.prefs.line_colour_mode;
         let mut open_op_colour: Option<(u64, egui::Response)> = None;
         let selected_ops: Vec<(u64, String)> = if target == ColourTarget::Line && any {
@@ -313,19 +350,21 @@ impl StencilApp {
                         .enabled(any)
                         .show(ui);
                     if btn.clicked() {
-                        custom_open = !custom_open;
                         if custom_open {
+                            custom_close = true;
+                        } else {
                             custom_colour = current
                                 .as_deref()
                                 .and_then(stencilcraft_ui_egui::parse_hex_colour)
                                 .unwrap_or(egui::Color32::BLACK);
+                            custom_dirty = false;
+                            custom_open = true;
                         }
                     }
                     custom_btn = Some(btn.response);
                 });
                 if let Some(anchor) = custom_btn {
-                    let mut close_custom = false;
-                    let _ = craft_ui::popover::Popover::new(
+                    let shown = craft_ui::popover::Popover::new(
                         format!("Custom {title}"),
                         Bind::bound(&mut custom_open),
                     )
@@ -343,23 +382,23 @@ impl StencilApp {
                         .hex_unfocused(true)
                         .show(ui);
                         if !output.events.is_empty() {
-                            custom_colour = egui::Color32::from(custom_picked.color);
+                            let next = egui::Color32::from(custom_picked.color);
+                            if next != custom_colour {
+                                custom_colour = next;
+                                custom_dirty = true;
+                            }
                         }
-                        if let Some(committed) = output.events.committed() {
-                            let color = egui::Color32::from(committed.color);
-                            custom_colour = color;
-                            picked = Some(Some(stencilcraft_doc::canvas::format_hex_color([
-                                color.r(),
-                                color.g(),
-                                color.b(),
-                            ])));
-                        }
-                        if button(ui, "Close", true) {
-                            close_custom = true;
-                        }
+                        Row::new().show(ui, |ui, _| {
+                            if button(ui, "Cancel", true) {
+                                custom_cancel = true;
+                            }
+                            if button(ui, "Close", true) {
+                                custom_close = true;
+                            }
+                        });
                     });
-                    if close_custom {
-                        custom_open = false;
+                    if shown.output.closed == Some(craft_ui::runtime::overlay::CloseReason::Escape) {
+                        custom_popover_escaped = true;
                     }
                 }
                 if target == ColourTarget::Line {
@@ -409,15 +448,31 @@ impl StencilApp {
                 );
             });
         match target {
-            ColourTarget::Fill => {
-                self.fill_hex_draft = hex;
-                self.fill_custom_colour_open = custom_open;
-                self.fill_custom_colour = custom_colour;
-            }
-            ColourTarget::Line => {
-                self.line_hex_draft = hex;
-                self.line_custom_colour_open = custom_open;
-                self.line_custom_colour = custom_colour;
+            ColourTarget::Fill => self.fill_hex_draft = hex,
+            ColourTarget::Line => self.line_hex_draft = hex,
+        }
+        if picked.is_some() {
+            self.custom_colour_draft = None;
+        } else if custom_open_before || custom_open {
+            if custom_cancel || custom_popover_escaped || (custom_open_before && escaped) {
+                self.custom_colour_draft = None;
+            } else if custom_close || !custom_open {
+                if custom_dirty {
+                    picked = Some(Some(stencilcraft_doc::canvas::format_hex_color([
+                        custom_colour.r(),
+                        custom_colour.g(),
+                        custom_colour.b(),
+                    ])));
+                }
+                self.custom_colour_draft = None;
+            } else {
+                self.custom_colour_draft = Some(CustomColourDraft {
+                    target,
+                    engine_id: self.engine.instance_id(),
+                    selection: self.selected_shapes.clone(),
+                    colour: custom_colour,
+                    dirty: custom_dirty,
+                });
             }
         }
         if mode != self.prefs.line_colour_mode {
@@ -849,6 +904,14 @@ mod perforate_tests {
         });
         let id = app.engine.doc.shapes().map(|s| s.id).next().expect("rect");
         app.set_selection([id]);
+        let original_fill = app
+            .engine
+            .doc
+            .get_shape(id)
+            .expect("shape")
+            .production
+            .fill_color
+            .clone();
         let undo_before = app.engine.undo_labels().len();
         let mut h = Harness::builder()
             .with_size([600.0, 800.0])
@@ -871,6 +934,55 @@ mod perforate_tests {
         h.key_press(egui::Key::Enter);
         crate::ui_e2e::settle(&mut h);
 
+        // Live preview updates without mutating the document before Close.
+        let draft = h
+            .state()
+            .active_custom_colour_draft()
+            .expect("active draft");
+        assert!(draft.dirty);
+        assert_eq!(draft.colour, egui::Color32::from_rgb(0x12, 0x34, 0x56));
+        assert_eq!(
+            h.state()
+                .engine
+                .doc
+                .get_shape(id)
+                .expect("shape")
+                .production
+                .fill_color,
+            original_fill
+        );
+
+        // Cancel discards the draft without mutating the document.
+        h.get_by_role_and_label(egui::accesskit::Role::Button, "Cancel")
+            .click();
+        crate::ui_e2e::settle(&mut h);
+        assert!(h.state().custom_colour_draft.is_none());
+        assert_eq!(
+            h.state()
+                .engine
+                .doc
+                .get_shape(id)
+                .expect("shape")
+                .production
+                .fill_color,
+            original_fill
+        );
+        assert_eq!(h.state().engine.undo_labels().len(), undo_before);
+
+        // Reopen, edit to #123456, and commit on Close in one undo step.
+        h.get_by_role_and_label(egui::accesskit::Role::Button, "Custom colour...")
+            .click();
+        crate::ui_e2e::settle(&mut h);
+        let hex_field = h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Hex color");
+        hex_field.focus();
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        h.event(egui::Event::Text("123456".to_string()));
+        h.key_press(egui::Key::Enter);
+        crate::ui_e2e::settle(&mut h);
+        h.get_by_role_and_label(egui::accesskit::Role::Button, "Close")
+            .click();
+        crate::ui_e2e::settle(&mut h);
+
         let shape = h
             .state()
             .engine
@@ -879,5 +991,35 @@ mod perforate_tests {
             .expect("shape still exists");
         assert_eq!(shape.production.fill_color.as_deref(), Some("#123456"));
         assert_eq!(h.state().engine.undo_labels().len(), undo_before + 1);
+    }
+
+    #[test]
+    fn custom_colour_draft_resets_when_selection_changes() {
+        let mut app = StencilApp::new(None);
+        app.run_command(Command::ShapeAddRect {
+            x: 0.0,
+            y: 0.0,
+            width: 10.0,
+            height: 10.0,
+        });
+        app.run_command(Command::ShapeAddRect {
+            x: 20.0,
+            y: 0.0,
+            width: 10.0,
+            height: 10.0,
+        });
+        let ids: Vec<u64> = app.engine.doc.shapes().map(|s| s.id).collect();
+        app.set_selection([ids[0]]);
+        app.custom_colour_draft = Some(CustomColourDraft {
+            target: ColourTarget::Fill,
+            engine_id: app.engine.instance_id(),
+            selection: vec![ids[0]],
+            colour: egui::Color32::from_rgb(0x12, 0x34, 0x56),
+            dirty: true,
+        });
+        assert!(app.active_custom_colour_draft().is_some());
+
+        app.set_selection([ids[1]]);
+        assert!(app.active_custom_colour_draft().is_none());
     }
 }
