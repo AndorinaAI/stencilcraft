@@ -4902,6 +4902,9 @@ impl StencilApp {
                 self.freehand_stroke = Some(stroke);
             }
         } else {
+            if double_click {
+                return;
+            }
             let mut stroke = freehand::Stroke::default();
             stroke.push(click_world, 0.0);
             stroke.chaining = true;
@@ -12693,6 +12696,65 @@ mod tests {
         assert_eq!(app.active_tool, ActiveTool::Select);
         assert_eq!(app.engine.doc.shapes.len(), 2);
         assert_eq!(app.selected_shapes, vec![2]);
+    }
+
+    #[test]
+    fn shift_double_click_after_auto_close_does_not_start_new_draft() {
+        use stencilcraft_geom::Point;
+        let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx).unwrap();
+        let mut app = StencilApp::new(None);
+        app.prefs.select_after_freehand = false;
+        app.active_tool = ActiveTool::Freehand;
+
+        let canvas: fn(&mut StencilApp, &mut egui::Ui) = |app, ui| app.canvas_body(ui);
+        frame(&ctx, &mut app, vec![], canvas);
+        frame(&ctx, &mut app, vec![], canvas);
+        let at = app.view.world_to_screen(Point::new(20.0, 35.0));
+        frame_after(
+            &ctx,
+            &mut app,
+            vec![
+                egui::Event::ModifiersChanged(egui::Modifiers::SHIFT),
+                egui::Event::PointerMoved(at),
+            ],
+            canvas,
+            0.05,
+        );
+        let mut stroke = freehand::Stroke::default();
+        stroke.push(Point::new(20.0, 35.0), 0.0);
+        stroke.push(Point::new(50.0, 35.0), 0.0);
+        stroke.push(Point::new(35.0, 50.0), 0.0);
+        stroke.chaining = true;
+        app.freehand_stroke = Some(stroke);
+        let button = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::SHIFT,
+        };
+        // First click auto-closes and commits shape 1.
+        frame_after(&ctx, &mut app, vec![button(true)], canvas, 0.05);
+        frame_after(&ctx, &mut app, vec![button(false)], canvas, 0.05);
+        assert!(app.freehand_stroke.is_none());
+        assert_eq!(app.engine.doc.shapes.len(), 1);
+        // Second click completes the double-click and must not start a new draft.
+        frame_after(&ctx, &mut app, vec![button(true)], canvas, 0.05);
+        frame_after(&ctx, &mut app, vec![button(false)], canvas, 0.05);
+        assert!(app.freehand_stroke.is_none());
+        assert_eq!(app.active_tool, ActiveTool::Freehand);
+        assert_eq!(app.engine.doc.shapes.len(), 1);
+
+        // An ordinary first Shift-click still starts a new draft.
+        app.handle_freehand_shift_click(
+            Point::new(10.0, 10.0),
+            freehand::StraightMode::Free,
+            false,
+            false,
+            0.1,
+            1.6,
+        );
+        assert!(app.freehand_stroke.is_some());
     }
 
     #[test]
