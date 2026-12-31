@@ -188,6 +188,17 @@ pub fn set_length_unit(unit: LengthUnit) {
     LENGTH_UNIT.set(unit);
 }
 
+/// Which colour paints shape outlines on the canvas outside kerf preview.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum LineColourMode {
+    /// Operation/profile colour on assigned shapes, `line_color` on unassigned shapes.
+    #[default]
+    ByOperation,
+    /// Show each shape's artwork `line_color` (falling back to default ink).
+    ByLineStyle,
+}
+
 /// Semantic canvas colours and overlay flags for a specific workspace theme.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CanvasOptions {
@@ -204,6 +215,8 @@ pub struct CanvasOptions {
     pub theme: ColorTheme,
     /// View › Outline View: every line a hairline, whatever its weight.
     pub outline_view: bool,
+    /// Whether outlines show Operation/Profile colours or artwork `line_color`.
+    pub line_colour_mode: LineColourMode,
     /// View › Show Cut Border: the area the machine can cut, just inside the page.
     pub cut_border: bool,
     /// Preferences › Cut to Edge of Page: the cut border is the page's own edge.
@@ -249,6 +262,7 @@ impl Default for CanvasOptions {
             show_selection_bounds: true,
             theme: ColorTheme::Dark,
             outline_view: false,
+            line_colour_mode: LineColourMode::ByOperation,
             cut_border: true,
             print_border: false,
             show_dimensions: true,
@@ -833,6 +847,39 @@ fn shape_visual(
     (line_color, 1.5_f32.max(0.4 * view.zoom))
 }
 
+/// Resolve the outline colour for a shape before selection highlighting is applied.
+fn resolve_shape_line_colour(
+    doc: &stencilcraft_doc::Document,
+    shape: &stencilcraft_doc::Shape,
+    base_color: egui::Color32,
+    kerf_preview: bool,
+    line_colour_mode: LineColourMode,
+    palette: Palette,
+) -> egui::Color32 {
+    if kerf_preview {
+        return base_color;
+    }
+    if line_colour_mode == LineColourMode::ByLineStyle {
+        return shape
+            .production
+            .line_color
+            .as_deref()
+            .and_then(parse_hex_colour)
+            .unwrap_or(palette.text);
+    }
+    let unassigned = doc.operation_of_shape(shape.id).is_none();
+    if unassigned
+        && let Some(line) = shape
+            .production
+            .line_color
+            .as_deref()
+            .and_then(parse_hex_colour)
+    {
+        return line;
+    }
+    base_color
+}
+
 /// The stored artwork fill a shape is painted with in the current view: its own
 /// `production.fill_color`, unless kerf preview or Outline View suppresses fills. An
 /// operation-assigned shape keeps its artwork fill; only its outline takes the operation
@@ -1063,7 +1110,7 @@ pub fn paint_document(
             .filter_map(|id| doc.get_shape(*id))
             .filter(|shape| !shape.hidden)
         {
-            let (mut color, mut width) = shape_visual(
+            let (base_color, mut width) = shape_visual(
                 doc,
                 shape.id,
                 view,
@@ -1071,20 +1118,14 @@ pub fn paint_document(
                 palette,
                 &selection.operation_colours,
             );
-            // An operation's colour goes on the outline; a per-shape line colour only
-            // stands in for unassigned shapes. The stored artwork fill is painted
-            // separately below, so an assigned shape keeps its own fill in normal view.
-            let unassigned = doc.operation_of_shape(shape.id).is_none();
-            if unassigned
-                && !options.kerf_preview
-                && let Some(line) = shape
-                    .production
-                    .line_color
-                    .as_deref()
-                    .and_then(parse_hex_colour)
-            {
-                color = line;
-            }
+            let mut color = resolve_shape_line_colour(
+                doc,
+                shape,
+                base_color,
+                options.kerf_preview,
+                options.line_colour_mode,
+                palette,
+            );
             if let Some(fill) = artwork_fill(shape, options.kerf_preview, options.outline_view) {
                 let polygons: Vec<Vec<egui::Pos2>> = stencilcraft_geom::path_to_polylines(
                     &shape.path,
@@ -1109,17 +1150,25 @@ pub fn paint_document(
             }
             // A guide layer (shown, never cut) draws in thin grey dashes, so a sizing
             // background never reads as a cut line.
+            let selected = selection.selected_shapes.contains(&shape.id);
             let guide = doc
                 .operation_of_shape(shape.id)
                 .is_some_and(|op| op.kind == stencilcraft_doc::OperationKind::Guide)
-                && !selection.selected_shapes.contains(&shape.id);
+                && !selected
+                && (options.line_colour_mode == LineColourMode::ByOperation
+                    || shape.production.line_color.is_none());
             if guide {
                 color = GUIDE_LAYER_INK;
                 width = 1.0;
             }
-            if selection.selected_shapes.contains(&shape.id) {
-                color = palette.selection;
-                width = width.max(if options.outline_view { 1.5 } else { 2.5 });
+            let draw_halo = selected && selection.preserve_selected_line_colour;
+            if selected {
+                if draw_halo {
+                    width = width.max(1.5);
+                } else {
+                    color = palette.selection;
+                    width = width.max(if options.outline_view { 1.5 } else { 2.5 });
+                }
             }
             for (index, pl) in stencilcraft_geom::path_to_polylines(
                 &shape.path,
@@ -1143,6 +1192,15 @@ pub fn paint_document(
                     && let Some(first) = pl.points.first()
                 {
                     screen.push(view.world_to_screen(*first));
+                }
+                if draw_halo {
+                    painter.with_draw(|draw| {
+                        draw.stroke_path(
+                            screen.clone(),
+                            DataWidth::points(width + 3.0),
+                            DataColor::from(palette.selection.linear_multiply(0.45)),
+                        )
+                    });
                 }
                 if guide {
                     painter.with_draw(|draw| {
@@ -1928,6 +1986,9 @@ pub struct SelectionState {
     /// Display colours that replace an operation's own: an operation linked to a profile
     /// is drawn in the profile's colour. Keyed by operation id; nothing is written back.
     pub operation_colours: Vec<(u64, egui::Color32)>,
+    /// Keep each selected shape's true outline colour and draw a translucent selection halo
+    /// behind it (used in `ByLineStyle` view and while a colour popover is open).
+    pub preserve_selected_line_colour: bool,
 }
 
 /// A visible selection gesture painted over the canvas.
@@ -2492,6 +2553,66 @@ mod fill_tests {
             artwork_fill(shape, true, false),
             None,
             "kerf preview suppresses fills"
+        );
+    }
+
+    #[test]
+    fn line_colour_mode_by_line_style_shows_artwork_line_colour_on_assigned_shapes() {
+        use stencilcraft_testkit::simple_square;
+        let mut doc = simple_square();
+        let id = doc.shapes[0].id;
+        doc.shapes[0].production.line_color = Some("#0000ff".to_string());
+        doc.operations.clear();
+        doc.operations.push(stencilcraft_doc::Operation {
+            id: 1,
+            name: "cut".to_string(),
+            kind: stencilcraft_doc::OperationKind::Cut,
+            settings: Default::default(),
+            color: Some("#00ff00".to_string()),
+            visible: true,
+            locked: false,
+            members: vec![id],
+            icon: None,
+        });
+        let view = View::default();
+        let palette = Palette::for_theme(ColorTheme::Dark);
+        let (base, _) = shape_visual(&doc, id, &view, false, palette, &[]);
+        let shape = doc.get_shape(id).expect("shape");
+        assert_eq!(
+            resolve_shape_line_colour(
+                &doc,
+                shape,
+                base,
+                false,
+                LineColourMode::ByOperation,
+                palette,
+            ),
+            egui::Color32::from_rgb(0, 255, 0)
+        );
+        assert_eq!(
+            resolve_shape_line_colour(
+                &doc,
+                shape,
+                base,
+                false,
+                LineColourMode::ByLineStyle,
+                palette,
+            ),
+            egui::Color32::from_rgb(0, 0, 255)
+        );
+        // Without a line_color, ByLineStyle falls back to palette.text.
+        doc.shapes[0].production.line_color = None;
+        let shape = doc.get_shape(id).expect("shape");
+        assert_eq!(
+            resolve_shape_line_colour(
+                &doc,
+                shape,
+                base,
+                false,
+                LineColourMode::ByLineStyle,
+                palette,
+            ),
+            palette.text
         );
     }
 }
@@ -3710,5 +3831,53 @@ mod tests {
             icon: None,
         });
         assert!(count_overlay_dashes(&multi_op, true) > 4);
+    }
+
+    #[test]
+    fn preserve_selected_line_colour_keeps_true_stroke_colour() {
+        let mut doc = stencilcraft_testkit::simple_square();
+        let id = doc.shapes[0].id;
+        doc.shapes[0].production.line_color = Some("#ff0000".to_string());
+        let view = View {
+            zoom: 2.0,
+            ..View::default()
+        };
+        let clip =
+            egui::Rect::from_min_size(egui::pos2(-500.0, -500.0), egui::vec2(2000.0, 2000.0));
+        let shapes = painted(|p| {
+            paint_document(
+                p,
+                clip,
+                &doc,
+                &view,
+                CanvasLayers {
+                    backdrop: None,
+                    image_textures: &std::collections::HashMap::new(),
+                    kerf_source: None,
+                },
+                CanvasOptions {
+                    show_grid: false,
+                    line_colour_mode: LineColourMode::ByLineStyle,
+                    ..CanvasOptions::default()
+                },
+                &SelectionState {
+                    selected_shapes: vec![id],
+                    preserve_selected_line_colour: true,
+                    ..SelectionState::default()
+                },
+            );
+        });
+        let red = egui::Color32::from_rgb(255, 0, 0);
+        let halo = Palette::for_theme(ColorTheme::Dark)
+            .selection
+            .linear_multiply(0.45);
+        assert!(shapes.iter().any(|shape| matches!(
+            shape,
+            egui::Shape::Path(path) if path.stroke.color == egui::epaint::ColorMode::Solid(red)
+        )));
+        assert!(shapes.iter().any(|shape| matches!(
+            shape,
+            egui::Shape::Path(path) if path.stroke.color == egui::epaint::ColorMode::Solid(halo)
+        )));
     }
 }

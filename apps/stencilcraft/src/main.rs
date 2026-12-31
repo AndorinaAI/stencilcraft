@@ -167,6 +167,9 @@ pub struct UserPrefs {
     pub show_dimensions: bool,
     /// View › Outline View: hairlines only.
     pub outline_view: bool,
+    /// Whether canvas outlines show Operation/Profile colours or artwork `line_color`.
+    #[serde(default)]
+    pub line_colour_mode: stencilcraft_ui_egui::LineColourMode,
     /// Machine › Mat Preview: draw the cutting mat behind the page.
     pub mat_preview: bool,
     /// Panels › Starter Mode: only the everyday panels.
@@ -358,6 +361,7 @@ impl Default for UserPrefs {
             show_print_border: false,
             show_dimensions: true,
             outline_view: false,
+            line_colour_mode: stencilcraft_ui_egui::LineColourMode::ByOperation,
             mat_preview: true,
             starter_mode: false,
             custom_materials: Vec::new(),
@@ -1254,6 +1258,7 @@ pub enum TopMenuAction {
     /// Effect › Apply Last Effect.
     ApplyLastEffect,
     ToggleOutlineView,
+    ToggleLineColourMode,
     ToggleCutBorder,
     TogglePrintBorder,
     ToggleDimensions,
@@ -2141,6 +2146,8 @@ pub struct StencilApp {
     pub color_popup_value: egui::Color32,
     /// Whether the working colour changed since the popup opened.
     pub color_popup_dirty: bool,
+    /// Whether the active colour popover shows the full `Custom` picker instead of `Palette`.
+    pub color_popup_custom: bool,
     /// The colour popups stay open until they close themselves.
     pub color_popup_open: bool,
     pub profile_color_open: bool,
@@ -2182,8 +2189,16 @@ pub struct StencilApp {
     barcode: stencilcraft_engine::barcode::Barcode,
     /// Recovery snapshots and the design library.
     pub stores: library_panel::FileStores,
-    /// The colour panels' hex field, and a line style picked there (applied after drawing).
-    pub colour_hex_draft: String,
+    /// Separate hex fields for Fill Color and Line Style, synced on selection change.
+    pub fill_hex_draft: String,
+    pub line_hex_draft: String,
+    pub fill_hex_synced: (Vec<u64>, Option<String>),
+    pub line_hex_synced: (Vec<u64>, Option<String>),
+    /// Custom `ColorPicker` popover state for Fill Color and Line Style.
+    pub fill_custom_colour_open: bool,
+    pub line_custom_colour_open: bool,
+    pub fill_custom_colour: egui::Color32,
+    pub line_custom_colour: egui::Color32,
     /// Line Style › Perforate: cut and gap lengths (mm).
     pub perforate: (f64, f64),
     /// Select by Color: the colour row whose recolour palette is open.
@@ -2836,6 +2851,7 @@ impl StencilApp {
             color_popup_engine: None,
             color_popup_value: egui::Color32::WHITE,
             color_popup_dirty: false,
+            color_popup_custom: false,
             color_popup_open: false,
             profile_color_open: false,
             text_dialog: false,
@@ -2866,7 +2882,14 @@ impl StencilApp {
                 height: 15.0,
             },
             stores: library_panel::FileStores::default(),
-            colour_hex_draft: String::new(),
+            fill_hex_draft: String::new(),
+            line_hex_draft: String::new(),
+            fill_hex_synced: (Vec::new(), None),
+            line_hex_synced: (Vec::new(), None),
+            fill_custom_colour_open: false,
+            line_custom_colour_open: false,
+            fill_custom_colour: egui::Color32::BLACK,
+            line_custom_colour: egui::Color32::BLACK,
             perforate: (3.0, 1.0),
             recolor_row: None,
             machine_action: None,
@@ -6443,6 +6466,17 @@ impl StencilApp {
                 self.prefs.outline_view = !self.prefs.outline_view;
                 self.save_prefs();
             }
+            TopMenuAction::ToggleLineColourMode => {
+                self.prefs.line_colour_mode = match self.prefs.line_colour_mode {
+                    stencilcraft_ui_egui::LineColourMode::ByOperation => {
+                        stencilcraft_ui_egui::LineColourMode::ByLineStyle
+                    }
+                    stencilcraft_ui_egui::LineColourMode::ByLineStyle => {
+                        stencilcraft_ui_egui::LineColourMode::ByOperation
+                    }
+                };
+                self.save_prefs();
+            }
             TopMenuAction::ToggleCutBorder => {
                 self.prefs.show_cut_border = !self.prefs.show_cut_border;
                 self.save_prefs();
@@ -8388,6 +8422,11 @@ impl StencilApp {
                 highlighted_shapes,
                 highlight_dimmed,
                 operation_colours: self.linked_operation_colours(),
+                preserve_selected_line_colour: self.prefs.line_colour_mode
+                    == stencilcraft_ui_egui::LineColourMode::ByLineStyle
+                    || self.color_popup.is_some()
+                    || self.profile_color_popup.is_some()
+                    || self.line_custom_colour_open,
                 overlay: self
                     .canvas_selection_start
                     .zip(gesture.pointer.pick_pos)
@@ -8456,6 +8495,7 @@ impl StencilApp {
                     show_selection_bounds: true,
                     theme: self.theme,
                     outline_view: self.prefs.outline_view,
+                    line_colour_mode: self.prefs.line_colour_mode,
                     cut_border: physical_cut_border && self.prefs.show_cut_border,
                     cut_to_page_edge: self.prefs.cut_to_page_edge,
                     print_border: self.prefs.show_print_border,

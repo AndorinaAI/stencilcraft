@@ -184,6 +184,12 @@ impl StencilApp {
         if mode == SendMode::Standard {
             return;
         }
+        if mode == SendMode::LineColor {
+            crate::panels::hint(
+                ui,
+                "Groups shapes by their Line Style colour, not by Operation colour.",
+            );
+        }
         let defaults = (
             self.send.draw,
             self.send.pressure_override,

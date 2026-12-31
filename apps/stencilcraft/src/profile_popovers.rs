@@ -1,4 +1,4 @@
-use crate::operation_popovers::colour_picker_body;
+use crate::operation_popovers::{ColorPickerOutcome, colour_picker_body};
 use crate::{StencilApp, live_number, operations, panels};
 use craft_ui::choice::Checkbox;
 use craft_ui::contract::{Bind, Gap, LeastWidth, Props as _, Show as _, ShowContainer as _};
@@ -363,36 +363,66 @@ impl StencilApp {
         let Some((index, anchor)) = self.profile_color_popup.clone() else {
             return;
         };
+        if self
+            .color_popup_engine
+            .is_some_and(|engine| engine != self.engine.instance_id())
+        {
+            self.profile_color_popup = None;
+            self.profile_color_open = false;
+            self.color_popup_dirty = false;
+            self.color_popup_custom = false;
+            self.color_popup_engine = None;
+            return;
+        }
         let Some(profile) = self.prefs.profiles.get(index) else {
             self.profile_color_popup = None;
+            self.color_popup_custom = false;
+            self.color_popup_engine = None;
             return;
         };
         let name = profile.name.clone();
+        let escaped = ui.input(|i| i.key_pressed(egui::Key::Escape));
         let mut open = self.profile_color_open;
         let mut value = self.color_popup_value;
         let mut dirty = self.color_popup_dirty;
-        let mut close = false;
+        let mut custom = self.color_popup_custom;
+        let mut outcome = ColorPickerOutcome {
+            clear: false,
+            cancel: false,
+            close: false,
+        };
         let _ = craft_ui::popover::Popover::new("Profile colour", Bind::bound(&mut open))
+            .id_salt("profile-colour-popover")
             .opened_by(&anchor)
             .show(ui, |ui, _| {
-                (_, close) = colour_picker_body(
+                outcome = colour_picker_body(
                     ui,
                     &format!("Colour of Profile {name}"),
                     &mut value,
                     &mut dirty,
+                    &mut custom,
                     false,
                 );
             });
         self.color_popup_value = value;
         self.color_popup_dirty = dirty;
+        self.color_popup_custom = custom;
         self.profile_color_open = open;
-        if open && !close {
+        if outcome.cancel || escaped {
+            self.profile_color_popup = None;
+            self.profile_color_open = false;
+            self.color_popup_dirty = false;
+            self.color_popup_custom = false;
+            self.color_popup_engine = None;
+        } else if open && !outcome.close {
             self.profile_color_popup = Some((index, anchor));
         } else {
             if self.color_popup_dirty {
                 self.commit_profile_color(index);
             }
             self.profile_color_popup = None;
+            self.color_popup_custom = false;
+            self.color_popup_engine = None;
         }
     }
 }

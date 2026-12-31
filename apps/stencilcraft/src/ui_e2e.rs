@@ -755,6 +755,158 @@ fn a_linked_operation_is_shown_in_its_profiles_colour() {
 }
 
 #[test]
+fn editing_linked_profile_colour_from_operation_popover_stays_open_and_commits_in_one_undo() {
+    use craft_ui::contract::Show as _;
+    use craft_ui::display::Text;
+
+    let mut app = StencilApp::new(None);
+    add_nested_fixture(&mut app);
+    let profile_idx = app
+        .prefs
+        .profiles
+        .iter()
+        .position(|p| p.kind == stencilcraft_doc::OperationKind::Cut)
+        .expect("a Cut profile");
+    let op_id = app.engine.doc.operations[0].id;
+    let profile_name = app.prefs.profiles[profile_idx].name.clone();
+    let original_color = app.prefs.profiles[profile_idx].color.clone();
+    let target_color = "#ff0000";
+    assert_ne!(original_color.to_lowercase(), target_color);
+    let expected_rgb = stencilcraft_ui_egui::parse_hex_colour(target_color).expect("red");
+    let undo_before = app.engine.undo_labels().len();
+
+    let mut opened_once = false;
+    let mut h = Harness::builder()
+        .with_size([700.0, 600.0])
+        .with_context_setup(|ctx| {
+            crate::framework::install_headless(ctx).expect("install runtime");
+        })
+        .build_ui_state(
+            move |ui, app: &mut StencilApp| {
+                let anchor = Text::new("anchor").show(ui);
+                if !opened_once {
+                    opened_once = true;
+                    app.color_popup_value = app.operation_colour(&app.engine.doc.operations[0]);
+                    app.color_popup_dirty = false;
+                    app.color_popup_engine = Some(app.engine.instance_id());
+                    app.color_popup_open = true;
+                    app.color_popup = Some((op_id, anchor));
+                }
+                app.operation_overlays(ui);
+            },
+            app,
+        );
+    settle(&mut h);
+    assert!(h.state().color_popup.is_some());
+
+    let edit_label = format!("Edit Profile {profile_name} colour");
+    h.get_by_role_and_label(egui::accesskit::Role::Button, &edit_label)
+        .click();
+    settle(&mut h);
+
+    assert!(h.state().color_popup.is_none());
+    assert!(matches!(h.state().profile_color_popup, Some((idx, _)) if idx == profile_idx));
+    assert!(
+        h.query_by_label_contains(&format!("Colour of Profile {profile_name}"))
+            .is_some(),
+        "profile colour popover title must stay visible"
+    );
+    assert!(
+        h.query_by_label_contains("Palette colour 5").is_some(),
+        "palette swatches must stay visible after switching popovers"
+    );
+
+    h.get_by_label("Palette colour 5").click();
+    settle(&mut h);
+    assert_eq!(h.state().preview_profile_colour(profile_idx), expected_rgb);
+    assert_eq!(
+        h.state()
+            .operation_colour(&h.state().engine.doc.operations[0]),
+        expected_rgb
+    );
+
+    h.get_by_role_and_label(egui::accesskit::Role::Button, "Close")
+        .click();
+    settle(&mut h);
+
+    assert_eq!(h.state().prefs.profiles[profile_idx].color, target_color);
+    assert_eq!(
+        h.state().engine.doc.operations[0].color.as_deref(),
+        Some(target_color)
+    );
+    assert_eq!(h.state().engine.undo_labels().len(), undo_before + 1);
+}
+
+#[test]
+fn operation_colour_popover_custom_picker_previews_and_commits_custom_hex() {
+    use craft_ui::contract::Show as _;
+    use craft_ui::display::Text;
+
+    let mut app = StencilApp::new(None);
+    add_nested_fixture(&mut app);
+    let op_id = app.engine.doc.operations[0].id;
+    let original_doc_color = app.engine.doc.operations[0].color.clone();
+    let expected_rgb = stencilcraft_ui_egui::parse_hex_colour("#123456").expect("hex");
+
+    let mut opened_once = false;
+    let mut h = Harness::builder()
+        .with_size([700.0, 700.0])
+        .with_context_setup(|ctx| {
+            crate::framework::install_headless(ctx).expect("install runtime");
+        })
+        .build_ui_state(
+            move |ui, app: &mut StencilApp| {
+                let anchor = Text::new("anchor").show(ui);
+                if !opened_once {
+                    opened_once = true;
+                    app.color_popup_value = app.operation_colour(&app.engine.doc.operations[0]);
+                    app.color_popup_dirty = false;
+                    app.color_popup_custom = false;
+                    app.color_popup_engine = Some(app.engine.instance_id());
+                    app.color_popup_open = true;
+                    app.color_popup = Some((op_id, anchor));
+                }
+                app.operation_overlays(ui);
+            },
+            app,
+        );
+    settle(&mut h);
+    h.get_by_label("Custom").click();
+    settle(&mut h);
+    assert!(
+        h.query_by_label_contains("Hex color").is_some(),
+        "custom picker hex field must be visible"
+    );
+
+    let hex_field = h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Hex color");
+    hex_field.focus();
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.event(egui::Event::Text("123456".to_string()));
+    h.key_press(egui::Key::Enter);
+    settle(&mut h);
+
+    assert_eq!(
+        h.state()
+            .operation_colour(&h.state().engine.doc.operations[0]),
+        expected_rgb,
+        "live preview updates before Close"
+    );
+    assert_eq!(
+        h.state().engine.doc.operations[0].color,
+        original_doc_color,
+        "document is untouched until Close"
+    );
+
+    h.get_by_role_and_label(egui::accesskit::Role::Button, "Close")
+        .click();
+    settle(&mut h);
+    assert_eq!(
+        h.state().engine.doc.operations[0].color.as_deref(),
+        Some("#123456")
+    );
+}
+
+#[test]
 fn nested_fixture_shows_groups_in_the_geometry_panel() {
     let mut h = boot();
     add_nested_fixture(h.state_mut());

@@ -28,6 +28,7 @@ craft-theme = { git = "https://github.com/storytold/craft-libs", rev = "23104aa3
 craft-atomic = { git = "https://github.com/storytold/craft-libs", rev = "23104aa32251628b6932b64f77d358001714fc1e" }
 craft-automation = { git = "https://github.com/storytold/craft-libs", rev = "23104aa32251628b6932b64f77d358001714fc1e", default-features = false }
 craft-draw = { git = "https://github.com/storytold/craft-libs", rev = "23104aa32251628b6932b64f77d358001714fc1e", features = ["ui"] }
+craft-color-ui = { git = "https://github.com/storytold/craft-libs", rev = "23104aa32251628b6932b64f77d358001714fc1e", features = ["ui"] }
 craft-raster-codecs = { git = "https://github.com/storytold/craft-libs", rev = "23104aa32251628b6932b64f77d358001714fc1e" }
 craft-stencilcraft-format = { git = "https://github.com/storytold/craft-libs", rev = "23104aa32251628b6932b64f77d358001714fc1e" }
 craft-stencilcraft-document = { git = "https://github.com/storytold/craft-libs", rev = "23104aa32251628b6932b64f77d358001714fc1e" }

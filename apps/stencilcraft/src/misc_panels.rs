@@ -247,6 +247,16 @@ impl StencilApp {
                         .label(crate::i18n::t(label))
                         .show(ui);
                 }
+                let mut show_line_colours =
+                    prefs.line_colour_mode == stencilcraft_ui_egui::LineColourMode::ByLineStyle;
+                let _ = Checkbox::new(Bind::bound(&mut show_line_colours))
+                    .label(crate::i18n::t("Show line style colours"))
+                    .show(ui);
+                prefs.line_colour_mode = if show_line_colours {
+                    stencilcraft_ui_egui::LineColourMode::ByLineStyle
+                } else {
+                    stencilcraft_ui_egui::LineColourMode::ByOperation
+                };
                 Divider::horizontal().show(ui);
                 let _ = Text::new(crate::i18n::t("Units"))
                     .role(TypeRole::Label)
@@ -282,6 +292,10 @@ impl StencilApp {
                 }
                 hint(ui, &crate::i18n::t("Line"));
                 swatch_row(ui, "pref-line", &mut prefs.default_line, true);
+                hint(
+                    ui,
+                    &crate::i18n::t("Shown in By Line Style view, Print & Cut, and exports."),
+                );
                 let _ = Checkbox::new(Bind::bound(&mut prefs.cut_to_page_edge))
                     .label(crate::i18n::t("Cut to edge of page"))
                     .show(ui);

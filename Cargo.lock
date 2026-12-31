@@ -7183,6 +7183,7 @@ dependencies = [
  "craft-atomic",
  "craft-automation",
  "craft-behavior",
+ "craft-color-ui",
  "craft-draw",
  "craft-file-import",
  "craft-font-manager",

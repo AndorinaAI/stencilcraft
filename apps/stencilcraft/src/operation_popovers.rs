@@ -28,51 +28,89 @@ fn hex_of(color: egui::Color32) -> String {
     stencilcraft_doc::canvas::format_hex_color([color.r(), color.g(), color.b()])
 }
 
-/// The body both colour popups share: just the 40-colour palette, then `Clear colour`
-/// (operations only) and `Close`. Free-form colour editing (HSB, hex) is not offered
-/// here. Returns `(clear, close)`.
+/// Actions returned by the shared palette colour picker body.
+pub(crate) struct ColorPickerOutcome {
+    pub(crate) clear: bool,
+    pub(crate) cancel: bool,
+    pub(crate) close: bool,
+}
+
+/// The body both colour popups share: a `Palette | Custom` toggle switching between the
+/// 40-colour palette and Craft's compact `ColorPicker` (HSB, RGB, Lab, OKLCH), followed by
+/// `Clear colour` (operations only), `Cancel` (discard draft), and `Close` (commit draft).
 pub(crate) fn colour_picker_body(
     ui: &mut egui::Ui,
     title: &str,
     value: &mut egui::Color32,
     dirty: &mut bool,
+    custom: &mut bool,
     clearable: bool,
-) -> (bool, bool) {
+) -> ColorPickerOutcome {
     let _ = Text::new(title.to_owned()).show(ui);
-    let cells: Vec<(craft_ui::runtime::env::Label, Srgba)> = OPERATION_PALETTE
-        .iter()
-        .enumerate()
-        .map(|(index, code)| {
-            let color =
-                stencilcraft_ui_egui::parse_hex_colour(code).unwrap_or(egui::Color32::WHITE);
-            (
-                craft_ui::runtime::env::Label::from(format!("Palette colour {}", index + 1)),
-                Srgba::from(color),
-            )
-        })
-        .collect();
-    let current = OPERATION_PALETTE
-        .iter()
-        .position(|code| stencilcraft_ui_egui::parse_hex_colour(code) == Some(*value));
-    let mut selection = current.map_or_else(Selection::default, |i| {
-        Selection::new(vec![i], Some(i), Some(i))
-    });
-    let table = craft_ui::choice::SwatchTable::new("Palette", &cells)
-        .tips(true)
-        .per_row(8)
-        .wells(true)
-        .activate(craft_ui::contract::ActivateOn::Click)
-        .selection(Bind::bound(&mut selection))
-        .show_all(ui);
-    if let Some(index) = table.selected
-        && let Some(code) = OPERATION_PALETTE.get(index)
-        && let Some(color) = stencilcraft_ui_egui::parse_hex_colour(code)
-    {
-        *value = color;
-        *dirty = true;
+    let mode_entries = [
+        Entry::new(false, crate::i18n::t("Palette")),
+        Entry::new(true, crate::i18n::t("Custom")),
+    ];
+    let _ = craft_ui::choice::Segmented::new(
+        crate::i18n::t("Colour picker mode"),
+        Bind::bound(custom),
+        &mode_entries,
+    )
+    .id_salt("colour-picker-mode")
+    .show(ui);
+    if *custom {
+        let mut picked = craft_color_ui::ui::PickedColor::rgb(Srgba::from(*value));
+        let output =
+            craft_color_ui::ui::ColorPicker::new("Custom colour", Bind::bound(&mut picked))
+                .layout(craft_color_ui::ui::ColorPickerLayout::Compact)
+                .models(craft_theme::builtin_models())
+                .hex_unfocused(true)
+                .show(ui);
+        if !output.events.is_empty() {
+            let next = egui::Color32::from(picked.color);
+            if next != *value {
+                *value = next;
+                *dirty = true;
+            }
+        }
+    } else {
+        let cells: Vec<(craft_ui::runtime::env::Label, Srgba)> = OPERATION_PALETTE
+            .iter()
+            .enumerate()
+            .map(|(index, code)| {
+                let color =
+                    stencilcraft_ui_egui::parse_hex_colour(code).unwrap_or(egui::Color32::WHITE);
+                (
+                    craft_ui::runtime::env::Label::from(format!("Palette colour {}", index + 1)),
+                    Srgba::from(color),
+                )
+            })
+            .collect();
+        let current = OPERATION_PALETTE
+            .iter()
+            .position(|code| stencilcraft_ui_egui::parse_hex_colour(code) == Some(*value));
+        let mut selection = current.map_or_else(Selection::default, |i| {
+            Selection::new(vec![i], Some(i), Some(i))
+        });
+        let table = craft_ui::choice::SwatchTable::new("Palette", &cells)
+            .tips(true)
+            .per_row(8)
+            .wells(true)
+            .activate(craft_ui::contract::ActivateOn::Click)
+            .selection(Bind::bound(&mut selection))
+            .show_all(ui);
+        if let Some(index) = table.selected
+            && let Some(code) = OPERATION_PALETTE.get(index)
+            && let Some(color) = stencilcraft_ui_egui::parse_hex_colour(code)
+        {
+            *value = color;
+            *dirty = true;
+        }
     }
 
     let mut clear = false;
+    let mut cancel = false;
+    let mut close = false;
     Row::new().show(ui, |ui, _| {
         if clearable
             && Button::new("Clear colour")
@@ -82,12 +120,26 @@ pub(crate) fn colour_picker_body(
         {
             clear = true;
         }
+        if Button::new("Cancel")
+            .size(ControlSize::Sm)
+            .show(ui)
+            .clicked()
+        {
+            cancel = true;
+        }
+        if Button::new("Close")
+            .size(ControlSize::Sm)
+            .show(ui)
+            .clicked()
+        {
+            close = true;
+        }
     });
-    let close = Button::new("Close")
-        .size(ControlSize::Sm)
-        .show(ui)
-        .clicked();
-    (clear, close)
+    ColorPickerOutcome {
+        clear,
+        cancel,
+        close,
+    }
 }
 
 /// Record an explicit Engrave strategy and seed its settings block, so a Fill or Raster
@@ -240,6 +292,7 @@ impl StencilApp {
         let mut commit = false;
         let mut cancel = false;
         let _ = craft_ui::popover::Popover::new("Rename operation", Bind::bound(&mut open))
+            .id_salt("operation-rename-popover")
             .opened_by(&anchor)
             .show(ui, |ui, _| {
                 let field = TextField::new("Operation name", Bind::bound(&mut text))
@@ -326,6 +379,7 @@ impl StencilApp {
         let mut strategy = op.effective_strategy();
         let focus_unsupported = crate::machine_catalog::focus_unsupported(self.send.model);
         let _ = craft_ui::popover::Popover::new("Operation settings", Bind::bound(&mut open))
+            .id_salt("operation-settings-popover")
             .opened_by(&anchor)
             .show(ui, |ui, _| {
                 let kind_before = kind;
@@ -454,8 +508,9 @@ impl StencilApp {
         }
     }
 
-    /// The colour-picker popup for an operation row (UI-05); the picked colour
-    /// is canonicalised and dispatched as OperationSetColor when it closes.
+    /// The colour-picker popup for an operation row (UI-05); previews picked colours live
+    /// on the canvas and row, discards on Cancel/Escape, and dispatches OperationSetColor
+    /// in a single undo step when closed.
     pub(crate) fn operation_color_popup(&mut self, ui: &mut egui::Ui) {
         let Some((id, anchor)) = self.color_popup.clone() else {
             return;
@@ -469,40 +524,91 @@ impl StencilApp {
             self.color_popup = None;
             self.color_popup_open = false;
             self.color_popup_dirty = false;
+            self.color_popup_custom = false;
             self.color_popup_engine = None;
             return;
         }
-        let Some(name) = self
+        let Some(op) = self
             .engine
             .doc
             .operations
             .iter()
             .find(|op| op.id == id)
-            .map(|op| op.name.clone())
+            .cloned()
         else {
             self.color_popup = None;
             return;
         };
+        let linked_profile = (!self.detached_ops.contains(&id))
+            .then(|| {
+                self.prefs
+                    .profiles
+                    .iter()
+                    .enumerate()
+                    .find(|(_, profile)| profile.kind == op.kind && profile.settings == op.settings)
+                    .map(|(index, profile)| (index, profile.name.clone()))
+            })
+            .flatten();
+        let name = op.name;
+        let escaped = ui.input(|i| i.key_pressed(egui::Key::Escape));
         let mut open = self.color_popup_open;
         let mut value = self.color_popup_value;
         let mut dirty = self.color_popup_dirty;
-        let mut clear = false;
-        let mut close = false;
+        let mut custom = self.color_popup_custom;
+        let mut outcome = ColorPickerOutcome {
+            clear: false,
+            cancel: false,
+            close: false,
+        };
+        let mut switch_to_profile: Option<usize> = None;
         let _ = craft_ui::popover::Popover::new("Operation colour", Bind::bound(&mut open))
+            .id_salt("operation-colour-popover")
             .opened_by(&anchor)
             .show(ui, |ui, _| {
-                (clear, close) = colour_picker_body(
+                if let Some((profile_index, profile_name)) = &linked_profile {
+                    let _ = Text::new(format!(
+                        "Linked to Profile {profile_name}. Picking a custom colour detaches this operation."
+                    ))
+                    .shade(Shade::Muted)
+                    .show(ui);
+                    if Button::new(format!("Edit Profile {profile_name} colour"))
+                        .size(ControlSize::Sm)
+                        .show(ui)
+                        .clicked()
+                    {
+                        switch_to_profile = Some(*profile_index);
+                    }
+                }
+                outcome = colour_picker_body(
                     ui,
                     &format!("Colour of {name}"),
                     &mut value,
                     &mut dirty,
+                    &mut custom,
                     true,
                 );
             });
         self.color_popup_value = value;
         self.color_popup_dirty = dirty;
+        self.color_popup_custom = custom;
         self.color_popup_open = open;
-        if clear {
+        if let Some(profile_index) = switch_to_profile {
+            self.color_popup = None;
+            self.color_popup_open = false;
+            self.color_popup_dirty = false;
+            self.color_popup_custom = false;
+            self.color_popup_value = self.preview_profile_colour(profile_index);
+            self.color_popup_engine = Some(self.engine.instance_id());
+            self.profile_color_open = true;
+            self.profile_color_popup = Some((profile_index, anchor));
+            craft_ui::runtime::frame::request_repaint(ui.ctx());
+        } else if outcome.cancel || escaped {
+            self.color_popup = None;
+            self.color_popup_open = false;
+            self.color_popup_dirty = false;
+            self.color_popup_custom = false;
+            self.color_popup_engine = None;
+        } else if outcome.clear {
             // Choosing a colour of its own ends the link, which would otherwise show the
             // profile's colour instead.
             self.detached_ops.insert(id);
@@ -511,14 +617,18 @@ impl StencilApp {
                 color: None,
             }));
             self.color_popup = None;
+            self.color_popup_dirty = false;
+            self.color_popup_custom = false;
             self.color_popup_engine = None;
-        } else if open && !close {
+        } else if open && !outcome.close {
             self.color_popup = Some((id, anchor));
         } else {
             if self.color_popup_dirty {
                 self.commit_operation_colour(id);
             }
             self.color_popup = None;
+            self.color_popup_custom = false;
+            self.color_popup_engine = None;
         }
     }
 

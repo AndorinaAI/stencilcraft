@@ -91,7 +91,7 @@ impl StencilApp {
                                 &self.engine.doc.operations,
                                 &self.detached_ops,
                             );
-                            let color = operations::profile_color(profile);
+                            let color = self.preview_profile_colour(index);
                             let summary = profile_row_summary(profile, &self.prefs.definitions);
                             craft_ui::layout_components::Row::new()
                                 .id_salt(("profile", index))
@@ -429,6 +429,8 @@ impl StencilApp {
         if !was_open {
             self.color_popup_value = operations::profile_color(&self.prefs.profiles[index]);
             self.color_popup_dirty = false;
+            self.color_popup_custom = false;
+            self.color_popup_engine = Some(self.engine.instance_id());
             self.profile_color_open = true;
             self.profile_color_popup = Some((index, anchor));
         }
@@ -448,17 +450,29 @@ impl StencilApp {
         self.profile_color_popup = None;
         self.color_popup = None;
         self.color_popup_dirty = false;
+        self.color_popup_custom = false;
+        self.color_popup_engine = None;
     }
 
     /// Write the working colour into profile `index`, persist it and repaint
-    /// every linked operation.
+    /// every linked operation in a single undo step.
     pub(crate) fn commit_profile_color(&mut self, index: usize) {
+        if self
+            .color_popup_engine
+            .is_some_and(|engine| engine != self.engine.instance_id())
+        {
+            self.color_popup_dirty = false;
+            self.color_popup_engine = None;
+            return;
+        }
         let c = self.color_popup_value;
         let hex = stencilcraft_doc::canvas::format_hex_color([c.r(), c.g(), c.b()]);
         if let Some(profile) = self.prefs.profiles.get_mut(index) {
             profile.color = hex;
         }
         self.color_popup_dirty = false;
+        self.color_popup_custom = false;
+        self.color_popup_engine = None;
         self.save_prefs();
         self.recolor_linked_operations(index);
     }
@@ -479,9 +493,16 @@ impl StencilApp {
             })
             .map(|op| op.id)
             .collect();
-        for id in ids {
+        if let Some(&id) = ids.first()
+            && ids.len() == 1
+        {
             self.run_command(Command::Document(DocumentCommand::OperationSetColor {
                 id,
+                color: Some(profile.color.clone()),
+            }));
+        } else if !ids.is_empty() {
+            self.run_command(Command::Document(DocumentCommand::OperationSetColorMany {
+                ids,
                 color: Some(profile.color.clone()),
             }));
         }
@@ -1194,5 +1215,68 @@ pub(crate) mod tests {
         assert!(status.contains("non-finite"));
         assert!(status.contains("no profile id is left"));
         assert!(status.contains("profile limit"));
+    }
+
+    #[test]
+    fn profile_colour_live_preview_updates_profile_and_linked_operations_and_recolors_in_one_undo_step()
+     {
+        let mut app = StencilApp::new(None);
+        app.run_command(Command::ShapeAddRect {
+            x: 0.0,
+            y: 0.0,
+            width: 10.0,
+            height: 10.0,
+        });
+        let cut_idx = app
+            .prefs
+            .profiles
+            .iter()
+            .position(|p| p.kind == stencilcraft_doc::OperationKind::Cut)
+            .expect("Cut profile");
+        let profile = app.prefs.profiles[cut_idx].clone();
+        // Add a second linked Cut operation.
+        app.run_command(Command::Document(DocumentCommand::OperationCreate {
+            name: "Cut 2".to_string(),
+            kind: profile.kind,
+            settings: profile.settings.clone(),
+            color: None,
+            icon: None,
+            members: vec![1],
+        }));
+        assert_eq!(app.engine.doc.operations.len(), 2);
+        let ctx = egui::Context::default();
+        let mut anchor = None;
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            anchor = Some(Text::new("anchor").show(ui));
+        });
+        output.textures_delta.clear();
+        let anchor = anchor.expect("anchor");
+        app.profile_color_popup = Some((cut_idx, anchor));
+        app.profile_color_open = true;
+        app.color_popup_engine = Some(app.engine.instance_id());
+        let mint = egui::Color32::from_rgb(0x00, 0xff, 0x80);
+        app.color_popup_value = mint;
+        app.color_popup_dirty = true;
+
+        assert_eq!(app.preview_profile_colour(cut_idx), mint);
+        assert_eq!(app.operation_colour(&app.engine.doc.operations[0]), mint);
+        assert_eq!(app.operation_colour(&app.engine.doc.operations[1]), mint);
+        let undo_before = app.engine.undo_labels().len();
+
+        app.commit_profile_color(cut_idx);
+        assert_eq!(app.prefs.profiles[cut_idx].color, "#00ff80");
+        assert_eq!(
+            app.engine.doc.operations[0].color.as_deref(),
+            Some("#00ff80")
+        );
+        assert_eq!(
+            app.engine.doc.operations[1].color.as_deref(),
+            Some("#00ff80")
+        );
+        assert_eq!(
+            app.engine.undo_labels().len(),
+            undo_before + 1,
+            "recolouring multiple linked operations takes one undo step"
+        );
     }
 }

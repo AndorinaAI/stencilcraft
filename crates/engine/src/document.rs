@@ -152,6 +152,12 @@ pub enum DocumentCommand {
     /// Set or clear (`null`) an operation's material colour, `#rrggbb`.
     #[serde(rename = "operation.set-color")]
     OperationSetColor { id: u64, color: Option<String> },
+    /// Set or clear (`null`) the material colour of several operations in one undoable edit.
+    #[serde(rename = "operation.set-color-many")]
+    OperationSetColorMany {
+        ids: Vec<u64>,
+        color: Option<String>,
+    },
     #[serde(rename = "operation.set-visible")]
     OperationSetVisible { id: u64, visible: bool },
     /// Lock or unlock an operation: its shapes cannot be selected or edited while locked.
@@ -1278,6 +1284,28 @@ fn apply(engine: &mut Engine, command: DocumentCommand) -> Result<Effect, Engine
                 )?)),
             };
             engine.doc.operations[p].color = color;
+            changed
+        }
+        DocumentCommand::OperationSetColorMany { ids, color } => {
+            if ids.is_empty() {
+                return Err(invalid(
+                    "operation.set-color-many: at least one operation id is required".to_string(),
+                ));
+            }
+            let color = match &color {
+                None => None,
+                Some(text) => Some(format_hex_color(parse_hex_color(text).ok_or_else(
+                    || invalid("operation.set-color-many: color must be #rrggbb".to_string()),
+                )?)),
+            };
+            // Validate every id before mutating so a bad id leaves the document untouched.
+            let mut indices = std::collections::BTreeSet::new();
+            for id in ids {
+                indices.insert(op_index(engine, id, "operation.set-color-many")?);
+            }
+            for p in indices {
+                engine.doc.operations[p].color = color.clone();
+            }
             changed
         }
         DocumentCommand::OperationSetVisible { id, visible } => {
@@ -5058,6 +5086,73 @@ mod tests {
             e.run(Command::Document(DocumentCommand::OperationDelete { id }))
                 .is_err()
         );
+    }
+
+    #[test]
+    fn operation_set_color_many_updates_all_in_one_undo_step_and_rejects_invalid() {
+        let mut e = three();
+        run(
+            &mut e,
+            DocumentCommand::OperationCreate {
+                name: "Op A".to_string(),
+                kind: OperationKind::Cut,
+                settings: Default::default(),
+                color: Some("#111111".to_string()),
+                members: vec![1],
+                icon: None,
+            },
+        );
+        let a = e.doc.operations.last().unwrap().id;
+        run(
+            &mut e,
+            DocumentCommand::OperationCreate {
+                name: "Op B".to_string(),
+                kind: OperationKind::Score,
+                settings: Default::default(),
+                color: Some("#222222".to_string()),
+                members: vec![2],
+                icon: None,
+            },
+        );
+        let b = e.doc.operations.last().unwrap().id;
+        let rev_before = e.revision();
+        assert!(
+            e.run(Command::Document(DocumentCommand::OperationSetColorMany {
+                ids: Vec::new(),
+                color: Some("#ff0000".to_string()),
+            }))
+            .is_err()
+        );
+        assert!(
+            e.run(Command::Document(DocumentCommand::OperationSetColorMany {
+                ids: vec![a, 999],
+                color: Some("#ff0000".to_string()),
+            }))
+            .is_err()
+        );
+        assert!(
+            e.run(Command::Document(DocumentCommand::OperationSetColorMany {
+                ids: vec![a, b],
+                color: Some("not-a-hex".to_string()),
+            }))
+            .is_err()
+        );
+        assert_eq!(e.revision(), rev_before);
+        assert_eq!(e.doc.operations[0].color.as_deref(), Some("#111111"));
+        assert_eq!(e.doc.operations[1].color.as_deref(), Some("#222222"));
+
+        run(
+            &mut e,
+            DocumentCommand::OperationSetColorMany {
+                ids: vec![a, b, a],
+                color: Some("#00FF00".to_string()),
+            },
+        );
+        assert_eq!(e.doc.operations[0].color.as_deref(), Some("#00ff00"));
+        assert_eq!(e.doc.operations[1].color.as_deref(), Some("#00ff00"));
+        e.run(Command::Undo).unwrap();
+        assert_eq!(e.doc.operations[0].color.as_deref(), Some("#111111"));
+        assert_eq!(e.doc.operations[1].color.as_deref(), Some("#222222"));
     }
 
     #[test]

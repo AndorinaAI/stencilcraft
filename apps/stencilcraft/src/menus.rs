@@ -1368,6 +1368,9 @@ fn view(app: &StencilApp) -> Vec<MenuEntry<A>> {
         item("Outline", A::ToggleOutlineView)
             .check(app.prefs.outline_view)
             .into(),
+        item("Show Line Style Colours", A::ToggleLineColourMode)
+            .check(app.prefs.line_colour_mode == stencilcraft_ui_egui::LineColourMode::ByLineStyle)
+            .into(),
         todo("Pixel Preview"),
         todo("Trim View"),
         item("Presentation Mode", A::TogglePresentationMode)
