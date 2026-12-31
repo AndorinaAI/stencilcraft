@@ -471,6 +471,51 @@ impl Stroke {
             base_tolerance
         };
         let mut path = BezPath::new();
+        if closed {
+            let n = pts.len();
+            let is_straight_ring_edge = |e: usize| straight.edge(e);
+            let Some(closing_straight) = (0..n).rev().find(|&e| is_straight_ring_edge(e)) else {
+                let (kept, closed) =
+                    finalize_points(&points, smooth, base_tolerance, close_radius, max_dist)?;
+                return Some(if smooth {
+                    curve_through(&kept, closed)
+                } else {
+                    polyline(&kept, closed)
+                });
+            };
+            let start = (closing_straight + 1) % n;
+            path.move_to(pts[start]);
+            let mut step = 0usize;
+            while step < n {
+                let e = (start + step) % n;
+                if is_straight_ring_edge(e) {
+                    if step + 1 < n {
+                        path.line_to(pts[(e + 1) % n]);
+                    }
+                    step += 1;
+                    continue;
+                }
+                let mut run_pts = vec![pts[e]];
+                while step < n && !is_straight_ring_edge((start + step) % n) {
+                    let next_v = (start + step + 1) % n;
+                    run_pts.push(pts[next_v]);
+                    step += 1;
+                }
+                let kept_run = simplify(&run_pts, run_tolerance);
+                let seg = if smooth {
+                    curve_through(&kept_run, false)
+                } else {
+                    polyline(&kept_run, false)
+                };
+                for el in seg.elements() {
+                    if !matches!(el, PathEl::MoveTo(_)) {
+                        path.push(*el);
+                    }
+                }
+            }
+            path.close_path();
+            return Some(path);
+        }
         path.move_to(pts[0]);
         let mut i = 0usize;
         let last_edge = pts.len() - 1;
@@ -497,9 +542,6 @@ impl Stroke {
                 }
             }
             i = end_idx;
-        }
-        if closed {
-            path.close_path();
         }
         Some(path)
     }
@@ -1143,5 +1185,53 @@ mod tests {
                 .all(|e| !matches!(e, PathEl::CurveTo(..))),
             "all straight edges stay straight: {finished:?}"
         );
+    }
+
+    #[test]
+    fn smooth_freehand_closed_mixed_stroke_preserves_smoothing_across_freehand_seam() {
+        // Start in the middle of a smooth arc at (0, 20), draw to (40, 0), add two straight
+        // Shift edges (40, 0) -> (60, 20) -> (40, 40), then continue smoothly back to (0, 20).
+        let mut s = Stroke::default();
+        for i in 0..=10 {
+            let t = std::f64::consts::PI - (f64::from(i) / 10.0) * (std::f64::consts::PI * 0.5);
+            s.push(
+                Point::new(40.0 + 40.0 * t.cos(), 20.0 - 20.0 * t.sin()),
+                0.0,
+            );
+        }
+        // Force exact boundary at (40, 0) before starting the straight Shift segments.
+        s.push(Point::new(40.0, 0.0), 0.0);
+        s.end_at(Some(Point::new(60.0, 20.0)), StraightMode::Free);
+        s.end_at(Some(Point::new(40.0, 40.0)), StraightMode::Free);
+        for i in 1..=10 {
+            let t =
+                std::f64::consts::PI * 0.5 + (f64::from(i) / 10.0) * (std::f64::consts::PI * 0.5);
+            s.push(
+                Point::new(40.0 + 40.0 * t.cos(), 20.0 + 20.0 * t.sin()),
+                0.0,
+            );
+        }
+
+        let path = s
+            .finish(true, SIMPLIFY_PX, AUTO_CLOSE_RADIUS_PX)
+            .expect("closed mixed smooth path");
+        assert!(is_closed(&path), "path should close: {path:?}");
+        let els = path.elements();
+        assert_eq!(els.first(), Some(&PathEl::MoveTo(Point::new(40.0, 40.0))));
+
+        let first_line = els
+            .iter()
+            .position(|el| matches!(el, PathEl::LineTo(_)))
+            .expect("straight edge line_to");
+        assert!(first_line > 1, "freehand run should emit curves: {els:?}");
+        assert!(
+            els[1..first_line]
+                .iter()
+                .all(|el| matches!(el, PathEl::CurveTo(..))),
+            "unconstrained seam must stay curved: {els:?}"
+        );
+        assert_eq!(els[first_line - 1].end_point(), Some(Point::new(40.0, 0.0)));
+        assert_eq!(els[first_line], PathEl::LineTo(Point::new(60.0, 20.0)));
+        assert_eq!(els.last(), Some(&PathEl::ClosePath));
     }
 }
