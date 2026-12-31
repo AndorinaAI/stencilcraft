@@ -869,79 +869,130 @@ fn closed_for_area_guard(sp: &SubPath, close_gap_mm: f64) -> Option<SubPath> {
     Some(closed)
 }
 
+fn triangle_area(a: Point, b: Point, c: Point) -> f64 {
+    0.5 * ((b.x - a.x) * (c.y - b.y) - (b.y - a.y) * (c.x - b.x)).abs()
+}
+
+fn closed_guard_area(sp: &SubPath, close_gap_mm: f64) -> Option<f64> {
+    closed_for_area_guard(sp, close_gap_mm).and_then(|closed| closed_contour_filled_area(&closed))
+}
+
 fn preserves_area_guard(candidate: &SubPath, close_gap_mm: f64, min_area_mm2: f64) -> bool {
     closed_for_area_guard(candidate, close_gap_mm)
         .is_some_and(|closed| closed_contour_meets_min_area(&closed, min_area_mm2))
 }
 
 /// Per-removal fixed-point duplicate cleanup used only when the fast batch pass would drop a
-/// valid (or soon-to-close valid) contour below `min_area_mm2`. Guarantees idempotence in one call.
+/// valid (or soon-to-close valid) contour below `min_area_mm2`. Uses an O(1) triangle-area lower
+/// bound for straight interior removals so dense thin contours avoid O(n^2) clones and area calls.
 fn remove_duplicates_guarded_fixed_point(
     sp: &mut SubPath,
     eps: f64,
     close_gap_mm: f64,
     min_area_mm2: f64,
 ) -> usize {
+    let mut lower_bound_area = closed_guard_area(sp, close_gap_mm).unwrap_or(0.0);
     let mut removed = 0usize;
     loop {
         let mut step = 0usize;
-        let mut i = 1usize;
-        while i < sp.anchors.len() {
-            let len = sp.anchors.len();
-            if len <= 2 {
-                break;
-            }
-            let (Some(prev), Some(curr)) =
-                (sp.anchors.get(i - 1).copied(), sp.anchors.get(i).copied())
-            else {
-                break;
-            };
-            if prev.p.distance(curr.p) > eps
-                || prev.h_out.distance(prev.p) > eps
-                || curr.h_in.distance(curr.p) > eps
+        let anchors = std::mem::take(&mut sp.anchors);
+        let total = anchors.len();
+        let mut kept: Vec<vectorcraft_geom::Anchor> = Vec::with_capacity(total);
+        for (i, &curr) in anchors.iter().enumerate() {
+            let remaining_after = total.saturating_sub(i + 1);
+            let resulting_len = kept.len().saturating_add(remaining_after);
+            if resulting_len >= 2
+                && let Some(&prev) = kept.last()
+                && prev.p.distance(curr.p) <= eps
+                && prev.h_out.distance(prev.p) <= eps
+                && curr.h_in.distance(curr.p) <= eps
             {
-                i += 1;
-                continue;
-            }
-            let mut merged_prev = prev;
-            if !sp.closed && i + 1 == len {
-                merged_prev.h_out = merged_prev.p;
-                merged_prev.kind = AnchorKind::Corner;
-            } else {
-                merged_prev.h_out = if curr.has_out() {
-                    curr.h_out
+                let mut merged_prev = prev;
+                if !sp.closed && i + 1 == total {
+                    merged_prev.h_out = merged_prev.p;
+                    merged_prev.kind = AnchorKind::Corner;
                 } else {
-                    merged_prev.p
+                    merged_prev.h_out = if curr.has_out() {
+                        curr.h_out
+                    } else {
+                        merged_prev.p
+                    };
+                    recompute_kind(&mut merged_prev);
+                }
+                let allowed_two = if sp.closed && resulting_len == 2 {
+                    if kept.len() == 2 {
+                        kept.first().copied().is_some_and(|first_kept| {
+                            can_merge_closed_to_two(
+                                &[first_kept, prev, curr],
+                                &[first_kept, merged_prev],
+                                min_area_mm2,
+                            )
+                        })
+                    } else {
+                        anchors.get(i + 1).copied().is_some_and(|next| {
+                            can_merge_closed_to_two(
+                                &[prev, curr, next],
+                                &[merged_prev, next],
+                                min_area_mm2,
+                            )
+                        })
+                    }
+                } else {
+                    true
                 };
-                recompute_kind(&mut merged_prev);
+                if allowed_two {
+                    let next_anchor = anchors
+                        .get(i + 1)
+                        .copied()
+                        .or_else(|| sp.closed.then(|| kept.first().copied()).flatten());
+                    let straight_safe = (sp.closed || i + 1 < total)
+                        && !prev.has_out()
+                        && !curr.has_in()
+                        && !curr.has_out()
+                        && next_anchor.is_some_and(|n| !n.has_in());
+                    if straight_safe
+                        && let Some(next) = next_anchor
+                        && (sp.closed || resulting_len >= 3)
+                    {
+                        let tri = triangle_area(prev.p, curr.p, next.p);
+                        if tri.is_finite() && lower_bound_area - tri >= min_area_mm2 {
+                            if let Some(last_mut) = kept.last_mut() {
+                                *last_mut = merged_prev;
+                            }
+                            lower_bound_area -= tri;
+                            removed = removed.saturating_add(1);
+                            step = step.saturating_add(1);
+                            continue;
+                        }
+                    }
+                    let mut cand_anchors = Vec::with_capacity(resulting_len);
+                    cand_anchors.extend_from_slice(&kept);
+                    if let Some(last_mut) = cand_anchors.last_mut() {
+                        *last_mut = merged_prev;
+                    }
+                    if let Some(tail) = anchors.get(i + 1..) {
+                        cand_anchors.extend_from_slice(tail);
+                    }
+                    let candidate = SubPath::new(cand_anchors, sp.closed);
+                    if let Some(exact) = closed_guard_area(&candidate, close_gap_mm)
+                        && exact >= min_area_mm2
+                    {
+                        if let Some(last_mut) = kept.last_mut() {
+                            *last_mut = merged_prev;
+                        }
+                        lower_bound_area = exact;
+                        removed = removed.saturating_add(1);
+                        step = step.saturating_add(1);
+                        continue;
+                    }
+                }
             }
-            let allowed_two = if sp.closed && len == 3 {
-                let next_idx = (i + 1) % len;
-                sp.anchors.get(next_idx).copied().is_some_and(|next| {
-                    can_merge_closed_to_two(&[prev, curr, next], &[merged_prev, next], min_area_mm2)
-                })
-            } else {
-                true
-            };
-            if !allowed_two {
-                i += 1;
-                continue;
-            }
-            let mut candidate = sp.clone();
-            if let Some(prev_mut) = candidate.anchors.get_mut(i - 1) {
-                *prev_mut = merged_prev;
-            }
-            candidate.anchors.remove(i);
-            if preserves_area_guard(&candidate, close_gap_mm, min_area_mm2) {
-                *sp = candidate;
-                removed = removed.saturating_add(1);
-                step = step.saturating_add(1);
-            } else {
-                i += 1;
-            }
+            kept.push(curr);
         }
+        sp.anchors = kept;
         if sp.closed {
             while sp.anchors.len() > 2 {
+                let len = sp.anchors.len();
                 let (Some(first), Some(last)) =
                     (sp.anchors.first().copied(), sp.anchors.last().copied())
                 else {
@@ -960,7 +1011,7 @@ fn remove_duplicates_guarded_fixed_point(
                     merged_first.p
                 };
                 recompute_kind(&mut merged_first);
-                if sp.anchors.len() == 3 {
+                if len == 3 {
                     let Some(mid) = sp.anchors.get(1).copied() else {
                         break;
                     };
@@ -972,13 +1023,34 @@ fn remove_duplicates_guarded_fixed_point(
                         break;
                     }
                 }
+                let prev = sp.anchors.get(len - 2).copied();
+                let straight_safe = prev.is_some_and(|p| !p.has_out())
+                    && !last.has_in()
+                    && !last.has_out()
+                    && !first.has_in();
+                if straight_safe && let Some(p) = prev {
+                    let tri = triangle_area(p.p, last.p, first.p);
+                    if tri.is_finite() && lower_bound_area - tri >= min_area_mm2 {
+                        sp.anchors.pop();
+                        if let Some(first_mut) = sp.anchors.first_mut() {
+                            *first_mut = merged_first;
+                        }
+                        lower_bound_area -= tri;
+                        removed = removed.saturating_add(1);
+                        step = step.saturating_add(1);
+                        continue;
+                    }
+                }
                 let mut candidate = sp.clone();
                 candidate.anchors.pop();
                 if let Some(first_mut) = candidate.anchors.first_mut() {
                     *first_mut = merged_first;
                 }
-                if preserves_area_guard(&candidate, close_gap_mm, min_area_mm2) {
+                if let Some(exact) = closed_guard_area(&candidate, close_gap_mm)
+                    && exact >= min_area_mm2
+                {
                     *sp = candidate;
+                    lower_bound_area = exact;
                     removed = removed.saturating_add(1);
                     step = step.saturating_add(1);
                 } else {
@@ -1302,6 +1374,51 @@ pub(crate) fn smallest_open_gap_mm(path: &PathData) -> Option<f64> {
     smallest
 }
 
+/// Returns the nonzero-fill area of a closed contour in mm^2 (`Some(f64::INFINITY)` when
+/// `TooComplex` so the contour is conservatively kept).
+fn closed_contour_filled_area(sp: &SubPath) -> Option<f64> {
+    const NORM_SPAN: f64 = 1e7;
+    const NORM_AREA: f64 = NORM_SPAN * NORM_SPAN;
+
+    let single = PathData::single(sp.clone());
+    let bounds = single.bounds()?;
+    let width = bounds.width();
+    let height = bounds.height();
+    if !width.is_finite() || !height.is_finite() || width <= 0.0 || height <= 0.0 {
+        return Some(0.0);
+    }
+    let bbox_area = width * height;
+    if bbox_area.is_nan() {
+        return None;
+    }
+    let shifted = single.transformed(kurbo::Affine::translate((-bounds.x0, -bounds.y0)));
+    let scale_x = NORM_SPAN / width;
+    let scale_y = NORM_SPAN / height;
+    let mut best: Option<f64> = None;
+    if scale_x.is_finite() && scale_y.is_finite() {
+        let normalized = shifted.transformed(kurbo::Affine::scale_non_uniform(scale_x, scale_y));
+        match vectorcraft_pathops::try_area(&normalized, vectorcraft_geom::FillRule::NonZero) {
+            Ok(norm_area) if norm_area.is_finite() => {
+                best = Some((norm_area / NORM_AREA) * bbox_area);
+            }
+            Err(vectorcraft_pathops::PathOpsError::TooComplex) => return Some(f64::INFINITY),
+            Ok(_) | Err(_) => {}
+        }
+    }
+    match vectorcraft_pathops::try_area(&shifted, vectorcraft_geom::FillRule::NonZero) {
+        Ok(area) if area.is_finite() => Some(best.map_or(area, |b| b.max(area))),
+        Err(vectorcraft_pathops::PathOpsError::TooComplex) => Some(f64::INFINITY),
+        Ok(_) | Err(_) => {
+            if let Some(b) = best {
+                Some(b)
+            } else {
+                let net_area = sp.signed_area().abs();
+                net_area.is_finite().then_some(net_area)
+            }
+        }
+    }
+}
+
 /// Returns true if a closed contour encloses at least `min_area_mm2` (mm^2).
 /// Rejects contours whose bounding box is below `min_area_mm2` (including multiply-wound
 /// specks whose signed area sums across laps), then measures the nonzero-fill area via
@@ -1309,9 +1426,6 @@ pub(crate) fn smallest_open_gap_mm(path: &PathData) -> Option<f64> {
 /// resolution relative to the `1e-6` floor) and falls back to the origin-shifted geometry
 /// if the normalized measurement falls below `min_area_mm2` or fails.
 fn closed_contour_meets_min_area(sp: &SubPath, min_area_mm2: f64) -> bool {
-    const NORM_SPAN: f64 = 1e7;
-    const NORM_AREA: f64 = NORM_SPAN * NORM_SPAN;
-
     let single = PathData::single(sp.clone());
     let Some(bounds) = single.bounds() else {
         return false;
@@ -1325,30 +1439,7 @@ fn closed_contour_meets_min_area(sp: &SubPath, min_area_mm2: f64) -> bool {
     if bbox_area.is_nan() || bbox_area < min_area_mm2 {
         return false;
     }
-    let shifted = single.transformed(kurbo::Affine::translate((-bounds.x0, -bounds.y0)));
-    let scale_x = NORM_SPAN / width;
-    let scale_y = NORM_SPAN / height;
-    if scale_x.is_finite() && scale_y.is_finite() {
-        let normalized = shifted.transformed(kurbo::Affine::scale_non_uniform(scale_x, scale_y));
-        match vectorcraft_pathops::try_area(&normalized, vectorcraft_geom::FillRule::NonZero) {
-            Ok(norm_area) if norm_area.is_finite() => {
-                let area = (norm_area / NORM_AREA) * bbox_area;
-                if area >= min_area_mm2 {
-                    return true;
-                }
-            }
-            Err(vectorcraft_pathops::PathOpsError::TooComplex) => return true,
-            Ok(_) | Err(_) => {}
-        }
-    }
-    match vectorcraft_pathops::try_area(&shifted, vectorcraft_geom::FillRule::NonZero) {
-        Ok(area) => area.is_finite() && area >= min_area_mm2,
-        Err(vectorcraft_pathops::PathOpsError::TooComplex) => true,
-        Err(_) => {
-            let net_area = sp.signed_area().abs();
-            net_area.is_finite() && net_area >= min_area_mm2
-        }
-    }
+    closed_contour_filled_area(sp).is_some_and(|area| area >= min_area_mm2)
 }
 
 /// Apply the enabled `path.repair` passes in idempotent order without flattening curves:
@@ -1398,13 +1489,24 @@ pub(crate) fn repair_path(
                         options.min_area_mm2,
                     ));
         }
-        counts.merged_collinear = counts
-            .merged_collinear
-            .saturating_add(merge_collinear_subpath(
+        loop {
+            let merged =
+                merge_collinear_subpath(&mut sp, options.collinear_angle_deg, options.min_area_mm2);
+            counts.merged_collinear = counts.merged_collinear.saturating_add(merged);
+            if merged == 0 {
+                break;
+            }
+            let extra_dups = remove_duplicates_subpath(
                 &mut sp,
-                options.collinear_angle_deg,
+                options.duplicate_mm,
+                options.close_gap_mm,
                 options.min_area_mm2,
-            ));
+            );
+            counts.removed_duplicates = counts.removed_duplicates.saturating_add(extra_dups);
+            if extra_dups == 0 {
+                break;
+            }
+        }
         if sp.anchors.len() < 2 {
             if options.min_area_mm2 > 0.0 {
                 counts.dropped_loops = counts.dropped_loops.saturating_add(1);
@@ -2507,5 +2609,68 @@ mod tests {
             .counts;
         assert_eq!(second.total(), 0);
         assert_eq!(line, after_first);
+    }
+
+    #[test]
+    fn repair_is_idempotent_after_collinear_merge_changes_area() {
+        let mut path = PathData::single(SubPath::new(
+            vec![
+                Anchor::corner(Point::new(0.0, 0.0)),
+                Anchor::corner(Point::new(0.04, 0.0)),
+                Anchor::corner(Point::new(0.04, 14.0)),
+                Anchor::corner(Point::new(0.0, 14.0)),
+                Anchor::corner(Point::new(0.026, 7.0)),
+            ],
+            true,
+        ));
+        let first = repair_path(&mut path, PathRepairOptions::default())
+            .unwrap()
+            .counts;
+        assert_eq!(path.subpaths.len(), 1);
+        assert!(path.subpaths[0].closed);
+        assert_eq!(first.dropped_loops, 0);
+        assert!(closed_contour_meets_min_area(
+            &path.subpaths[0],
+            PathRepairOptions::default().min_area_mm2
+        ));
+        let after_first = path.clone();
+        let second = repair_path(&mut path, PathRepairOptions::default())
+            .unwrap()
+            .counts;
+        assert_eq!(second.total(), 0);
+        assert_eq!(path, after_first);
+    }
+
+    #[test]
+    fn repair_handles_dense_thin_closed_rectangle_quickly_and_idempotently() {
+        let mut anchors = vec![
+            Anchor::corner(Point::new(0.0, 0.0)),
+            Anchor::corner(Point::new(0.04, 0.0)),
+            Anchor::corner(Point::new(0.04, 10.0)),
+            Anchor::corner(Point::new(0.0, 10.0)),
+        ];
+        for i in (1..500).rev() {
+            anchors.push(Anchor::corner(Point::new(0.0, f64::from(i) * 0.02)));
+        }
+        let mut rect = PathData::single(SubPath::new(anchors, true));
+        let first = repair_path(&mut rect, PathRepairOptions::default())
+            .unwrap()
+            .counts;
+        assert_eq!(rect.subpaths.len(), 1);
+        assert!(rect.subpaths[0].closed);
+        assert_eq!(rect.subpaths[0].anchors.len(), 4);
+        assert_eq!(first.dropped_loops, 0);
+        assert!(first.removed_duplicates > 0);
+        assert!(first.removed_duplicates + first.merged_collinear >= 490);
+        assert!(closed_contour_meets_min_area(
+            &rect.subpaths[0],
+            PathRepairOptions::default().min_area_mm2
+        ));
+        let after_first = rect.clone();
+        let second = repair_path(&mut rect, PathRepairOptions::default())
+            .unwrap()
+            .counts;
+        assert_eq!(second.total(), 0);
+        assert_eq!(rect, after_first);
     }
 }
