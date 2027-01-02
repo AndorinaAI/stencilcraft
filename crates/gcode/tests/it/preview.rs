@@ -553,6 +553,50 @@ fn multipass_fill_export_tags_both_passes_for_filtering_and_stats() {
 }
 
 #[test]
+fn multipass_raster_row_with_over_256_runs_tags_both_passes() {
+    use std::fmt::Write as _;
+    use stencilcraft_gcode::preview::MoveKind;
+
+    let runs = 300usize;
+    let mut text =
+        String::from("; operation dense_raster (engrave)\n; 400 power, 2 passes, ramped\n");
+    for (pass_power, _) in [(200u32, 1u32), (400u32, 2u32)] {
+        for r in 0..runs {
+            let x0 = r as f64 * 0.4;
+            let x1 = x0 + 0.2;
+            let _ = writeln!(text, "G0 X{x0:.4} Y0.0000");
+            let _ = writeln!(text, "M4 S0");
+            let _ = writeln!(text, "G1 X{x1:.4} Y0.0000 S{pass_power} F1000");
+            text.push_str("M5\n");
+        }
+    }
+    text.push_str("M5 ; tool off\nG0 X0 Y0 ; return to origin\n");
+
+    let preview = parse(&text).unwrap();
+    let full = preview.stats(None, 3000.0);
+    assert_eq!(full.max_pass, 2);
+
+    let pass1 = preview.stats(Some(1), 3000.0);
+    let pass2 = preview.stats(Some(2), 3000.0);
+    assert!(pass1.cut_length_mm > 0.0);
+    assert!((pass1.cut_length_mm - pass2.cut_length_mm).abs() < 1e-6);
+
+    let tl1 = preview.timeline(Some(1), 3000.0);
+    let tl2 = preview.timeline(Some(2), 3000.0);
+    // Pass 1 starts already at (0, 0) so its initial G0 is zero-length; pass 2 rapids back.
+    let cuts_in = |tl: &stencilcraft_gcode::preview::PreviewTimeline| {
+        tl.indices()
+            .iter()
+            .filter(|&&idx| preview.moves[idx].kind == MoveKind::Cut)
+            .count()
+    };
+    assert_eq!(cuts_in(&tl1), runs);
+    assert_eq!(cuts_in(&tl2), runs);
+    assert_eq!(tl1.len(), 2 * runs - 1);
+    assert_eq!(tl2.len(), 2 * runs);
+}
+
+#[test]
 fn timeline_sampling_handles_interpolation_bounds_and_non_finite_times() {
     let text = "\
 ; operation cut (cut)

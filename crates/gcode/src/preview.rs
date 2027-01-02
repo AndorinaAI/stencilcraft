@@ -1045,7 +1045,7 @@ fn quantize_coord(value: f64) -> i64 {
     }
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(PartialEq, Eq, Hash)]
 struct StrokeMoveKey {
     from_x: i64,
     from_y: i64,
@@ -1054,10 +1054,18 @@ struct StrokeMoveKey {
     is_cut: bool,
 }
 
+fn hash_stroke_sig(sig: &[StrokeMoveKey]) -> u64 {
+    use std::hash::{Hash as _, Hasher as _};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    sig.hash(&mut hasher);
+    hasher.finish()
+}
+
 /// Tag repeated `Writer::scan_line` strokes with 1-based pass numbers when the operation
 /// declares `passes > 1` without explicit `; pass N of M` comments. Signatures compare only
 /// feed-move geometry (`G1` cut or `G1 S0` overscan) and ignore nonzero power so ramped passes
-/// and varying leading `G0` origins still match.
+/// and varying leading `G0` origins still match. Candidate group sizes come from an index of
+/// matching signature hashes so rows with more than 256 runs are handled without quadratic scans.
 fn retag_repeated_scan_passes(
     moves: &mut [PreviewMove],
     strokes: &[std::ops::Range<usize>],
@@ -1089,6 +1097,14 @@ fn retag_repeated_scan_passes(
                 .collect()
         })
         .collect();
+    let hashes: Vec<u64> = sigs.iter().map(|sig| hash_stroke_sig(sig)).collect();
+    let mut positions_by_hash: std::collections::HashMap<u64, Vec<usize>> =
+        std::collections::HashMap::new();
+    for (idx, (sig, &hash)) in sigs.iter().zip(&hashes).enumerate() {
+        if !sig.is_empty() {
+            positions_by_hash.entry(hash).or_default().push(idx);
+        }
+    }
 
     let mut i = 0usize;
     while i < strokes.len() {
@@ -1096,10 +1112,26 @@ fn retag_repeated_scan_passes(
             i += 1;
             continue;
         }
-        let max_group = ((strokes.len() - i) / passes).min(256);
-        let matched = (1..=max_group).find(|&group| {
-            (1..passes).all(|p| (0..group).all(|k| sigs[i + k] == sigs[i + p * group + k]))
-        });
+        let mut matched = None;
+        if let Some(positions) = positions_by_hash.get(&hashes[i]) {
+            let start_slot = positions.partition_point(|&pos| pos <= i);
+            for &next_pos in &positions[start_slot..] {
+                let group = next_pos - i;
+                if i.saturating_add(group.saturating_mul(passes)) > strokes.len() {
+                    break;
+                }
+                let ok = (1..passes).all(|p| {
+                    (0..group).all(|k| {
+                        hashes[i + k] == hashes[i + p * group + k]
+                            && sigs[i + k] == sigs[i + p * group + k]
+                    })
+                });
+                if ok {
+                    matched = Some(group);
+                    break;
+                }
+            }
+        }
         if let Some(group) = matched {
             for p in 0..passes {
                 let pass_num = (p + 1) as u32;
