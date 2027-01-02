@@ -2230,7 +2230,7 @@ pub fn paint_gcode_preview(
     view: &View,
     paths: &[GcodePreviewPath],
 ) {
-    paint_gcode_preview_scaled(painter, view, paths, 1.0);
+    paint_gcode_preview_scaled(painter, view, paths, 1.0, None);
 }
 
 fn paint_gcode_preview_scaled(
@@ -2238,8 +2238,10 @@ fn paint_gcode_preview_scaled(
     view: &View,
     paths: &[GcodePreviewPath],
     alpha_scale: f32,
+    max_paths: Option<usize>,
 ) {
-    for path in paths {
+    let step = max_paths.map_or(1, |cap| paths.len().div_ceil(cap).max(1));
+    for path in paths.iter().step_by(step) {
         if path.points.len() < 2 {
             continue;
         }
@@ -2311,6 +2313,9 @@ pub struct GcodeSimulationOverlay {
 /// Upper bound on dashed travel segments painted per frame so dense rasters stay smooth.
 const MAX_PAINTED_TRAVEL_SEGMENTS: usize = 20_000;
 
+/// Upper bound on cut paths painted per simulation frame so dense rasters stay responsive.
+const MAX_PAINTED_SIM_PATHS: usize = 20_000;
+
 /// Paint dashed travel/rapid segments over the canvas. Uniformly subsamples when exceeding
 /// [`MAX_PAINTED_TRAVEL_SEGMENTS`] and skips non-finite or sub-pixel segments.
 pub fn paint_gcode_travel(
@@ -2351,9 +2356,21 @@ pub fn paint_gcode_simulation(
     overlay: &GcodeSimulationOverlay,
     palette: Palette,
 ) {
-    paint_gcode_preview_scaled(painter, view, &overlay.remaining_cuts, 0.22);
+    paint_gcode_preview_scaled(
+        painter,
+        view,
+        &overlay.remaining_cuts,
+        0.22,
+        Some(MAX_PAINTED_SIM_PATHS),
+    );
     paint_gcode_travel(painter, view, &overlay.travel_segments, palette.travel_line);
-    paint_gcode_preview(painter, view, &overlay.completed_cuts);
+    paint_gcode_preview_scaled(
+        painter,
+        view,
+        &overlay.completed_cuts,
+        1.0,
+        Some(MAX_PAINTED_SIM_PATHS),
+    );
     if let Some(head) = &overlay.head
         && head.pos.x.is_finite()
         && head.pos.y.is_finite()

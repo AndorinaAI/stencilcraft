@@ -450,7 +450,106 @@ G1 X10 Y0 F1000
 M5
 ";
     let preview = parse(text).unwrap();
-    assert!(preview.moves.iter().all(|m| m.operation == 2));
+    assert!(preview.moves.iter().all(|m| m.operation == Some(2)));
+}
+
+#[test]
+fn footer_return_travel_is_not_attributed_to_skipped_or_hidden_operation() {
+    use stencilcraft_gcode::preview::MoveKind;
+
+    let commented = "\
+; operation live_op (cut)
+G0 X10 Y0
+M3 S400
+G1 X30 Y10 F1000
+M5
+; operation hidden_op (cut)
+; operation hidden_op (operation hidden, skipped)
+M5 ; tool off
+G0 X0 Y0 ; return to origin
+";
+    let preview = parse(commented).unwrap();
+    let stats = preview.stats(None, 3000.0);
+    assert_eq!(stats.operations[1].move_count, 0);
+    assert_eq!(stats.operations[1].travel_length_mm, 0.0);
+    let return_mv = preview.moves.last().unwrap();
+    assert_eq!(return_mv.kind, MoveKind::Travel);
+    assert_eq!(return_mv.operation, None);
+    assert_eq!(return_mv.pass, 0);
+    assert!((return_mv.length_mm() - (30.0_f64.hypot(10.0))).abs() < 1e-6);
+    assert!(stats.travel_length_mm >= 10.0 + 30.0_f64.hypot(10.0) - 1e-6);
+
+    let bare = "\
+; operation live_op (cut)
+G0 X10 Y0
+M3 S400
+G1 X30 Y10 F1000
+M5
+; operation skipped_op (cut) skipped: no driver
+G0 X0 Y0
+";
+    let preview_bare = parse(bare).unwrap();
+    let stats_bare = preview_bare.stats(None, 3000.0);
+    assert_eq!(stats_bare.operations[1].move_count, 0);
+    assert_eq!(preview_bare.moves.last().unwrap().operation, None);
+}
+
+#[test]
+fn multipass_fill_export_tags_both_passes_for_filtering_and_stats() {
+    use stencilcraft_doc::{Document, Operation, OperationKind, Strategy, SweepSettings};
+    use stencilcraft_gcode::GcodeSettings;
+
+    let mut doc = Document::default();
+    let mut rect = kurbo::BezPath::new();
+    rect.move_to((0.0, 0.0));
+    rect.line_to((20.0, 0.0));
+    rect.line_to((20.0, 5.0));
+    rect.line_to((0.0, 5.0));
+    rect.close_path();
+    let id = doc.push_shape(0, rect).unwrap().id;
+    doc.operations.push(Operation {
+        id: 1,
+        name: "fill_2pass".to_string(),
+        kind: OperationKind::Engrave,
+        settings: stencilcraft_doc::OperationSettings {
+            strategy: Some(Strategy::Fill),
+            passes: 2,
+            power: 40.0,
+            speed_mm_per_min: 600.0,
+            fill: Some(SweepSettings {
+                line_interval_mm: 2.0,
+                ..SweepSettings::default()
+            }),
+            ..Default::default()
+        },
+        color: None,
+        visible: true,
+        locked: false,
+        members: vec![id],
+        icon: None,
+    });
+    let report = stencilcraft_gcode::export_report(
+        &doc,
+        &GcodeSettings {
+            ramp_power: true,
+            ..GcodeSettings::default()
+        },
+    )
+    .unwrap();
+    let preview =
+        stencilcraft_gcode::preview::parse_with_warnings(&report.text, &report.warnings).unwrap();
+    let full = preview.stats(None, 3000.0);
+    assert_eq!(full.max_pass, 2, "expected 2 passes in:\n{}", report.text);
+
+    let pass1 = preview.stats(Some(1), 3000.0);
+    let pass2 = preview.stats(Some(2), 3000.0);
+    assert!(pass1.cut_length_mm > 0.0);
+    assert!((pass1.cut_length_mm - pass2.cut_length_mm).abs() < 1e-6);
+
+    let tl1 = preview.timeline(Some(1), 3000.0);
+    let tl2 = preview.timeline(Some(2), 3000.0);
+    assert!(!tl1.is_empty());
+    assert_eq!(tl1.len(), tl2.len());
 }
 
 #[test]

@@ -37,8 +37,9 @@ pub enum MoveKind {
 /// One ordered segment emitted by the program, in millimetres.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PreviewMove {
-    /// Index into [`Preview::operations`].
-    pub operation: usize,
+    /// Index into [`Preview::operations`], or `None` for program-level travel (such as the
+    /// footer return to origin or rapids emitted after a skipped operation).
+    pub operation: Option<usize>,
     /// 1-based pass number within the operation.
     pub pass: u32,
     /// Whether this segment travels or cuts.
@@ -163,8 +164,8 @@ pub struct SimulationSample {
     pub active_move: usize,
     /// Index into [`PreviewTimeline::indices`].
     pub timeline_index: usize,
-    /// Index into [`Preview::operations`].
-    pub active_operation: usize,
+    /// Index into [`Preview::operations`], or `None` for program-level travel.
+    pub active_operation: Option<usize>,
     /// 1-based pass number of the active move.
     pub active_pass: u32,
     /// Whether the active move is cutting or travelling.
@@ -455,7 +456,7 @@ impl Preview {
             let len = mv.length_mm();
             let dt = mv.duration_s(rapid);
             move_count += 1;
-            let op_stats = operations.get_mut(mv.operation);
+            let op_stats = mv.operation.and_then(|idx| operations.get_mut(idx));
             if let Some(stats) = op_stats {
                 stats.move_count += 1;
                 stats.passes = stats.passes.max(mv.pass);
@@ -464,7 +465,7 @@ impl Preview {
                 MoveKind::Cut => {
                     cut_length_mm += len;
                     cut_time_s += dt;
-                    if let Some(stats) = operations.get_mut(mv.operation) {
+                    if let Some(stats) = mv.operation.and_then(|idx| operations.get_mut(idx)) {
                         stats.cut_length_mm += len;
                         stats.cut_time_s += dt;
                     }
@@ -489,7 +490,7 @@ impl Preview {
                 MoveKind::Travel => {
                     travel_length_mm += len;
                     travel_time_s += dt;
-                    if let Some(stats) = operations.get_mut(mv.operation) {
+                    if let Some(stats) = mv.operation.and_then(|idx| operations.get_mut(idx)) {
                         stats.travel_length_mm += len;
                         stats.travel_time_s += dt;
                     }
@@ -573,6 +574,9 @@ struct State {
     current: Option<usize>,
     current_pass: u32,
     pending_travel_start: Option<usize>,
+    saw_explicit_pass: bool,
+    op_stroke_start: Option<usize>,
+    op_strokes: Vec<std::ops::Range<usize>>,
     active_feed: Option<f64>,
     active_power: Option<u32>,
     position: PreviewPoint,
@@ -597,6 +601,9 @@ impl Default for State {
             current: None,
             current_pass: 1,
             pending_travel_start: None,
+            saw_explicit_pass: false,
+            op_stroke_start: None,
+            op_strokes: Vec::new(),
             active_feed: None,
             active_power: None,
             position: PreviewPoint::default(),
@@ -642,7 +649,7 @@ impl State {
                 };
                 if pair {
                     self.begin();
-                    self.moves.retain(|mv| mv.operation != index);
+                    self.moves.retain(|mv| mv.operation != Some(index));
                     let op = &mut self.operations[index];
                     op.paths.clear();
                     op.status = PreviewStatus::Skipped(reason);
@@ -678,6 +685,9 @@ impl State {
         self.wrote = false;
         self.current_pass = 1;
         self.pending_travel_start = None;
+        self.saw_explicit_pass = false;
+        self.op_stroke_start = None;
+        self.op_strokes.clear();
         self.active_power = None;
     }
 
@@ -690,8 +700,10 @@ impl State {
                 op.power = None;
                 op.feed = None;
                 op.passes = None;
-                self.moves.retain(|mv| mv.operation != index);
+                self.moves.retain(|mv| mv.operation != Some(index));
                 self.pending_travel_start = None;
+                self.op_stroke_start = None;
+                self.op_strokes.clear();
             }
         }
     }
@@ -703,6 +715,7 @@ impl State {
             return;
         }
         let passes = parts.next().and_then(|value| value.parse::<u32>().ok());
+        self.saw_explicit_pass = true;
         if let Some(pass) = pass {
             self.current_pass = pass.max(1);
             if let Some(start) = self.pending_travel_start
@@ -710,7 +723,7 @@ impl State {
                 && let Some(tail) = self.moves.get_mut(start..)
             {
                 for mv in tail {
-                    if mv.operation == op_idx {
+                    if mv.operation == Some(op_idx) {
                         mv.pass = self.current_pass;
                     }
                 }
@@ -778,15 +791,33 @@ impl State {
                         x: x.unwrap_or(self.position.x),
                         y: y.unwrap_or(self.position.y),
                     };
-                    if let Some(op_idx) = self.current
-                        && (next.x - self.position.x).hypot(next.y - self.position.y) > MIN_MOVE_MM
+                    let is_return_footer =
+                        comment.is_some_and(|c| c.eq_ignore_ascii_case("return to origin"));
+                    let op_target = if is_return_footer {
+                        None
+                    } else {
+                        self.current.filter(|&idx| {
+                            !matches!(self.operations[idx].status, PreviewStatus::Skipped(_))
+                        })
+                    };
+                    if (next.x - self.position.x).hypot(next.y - self.position.y) > MIN_MOVE_MM
+                        && (op_target.is_some() || !self.moves.is_empty())
                     {
-                        if self.pending_travel_start.is_none() {
-                            self.pending_travel_start = Some(self.moves.len());
-                        }
+                        let pass = if let Some(op_idx) = op_target {
+                            if self.pending_travel_start.is_none() {
+                                self.pending_travel_start = Some(self.moves.len());
+                            }
+                            if self.op_stroke_start.is_none() {
+                                self.op_stroke_start = Some(self.moves.len());
+                            }
+                            let _ = op_idx;
+                            self.current_pass
+                        } else {
+                            0
+                        };
                         self.moves.push(PreviewMove {
-                            operation: op_idx,
-                            pass: self.current_pass,
+                            operation: op_target,
+                            pass,
                             kind: MoveKind::Travel,
                             from: self.position,
                             to: next,
@@ -809,6 +840,11 @@ impl State {
                 5 => {
                     self.wrote |= self.finish_path();
                     self.pending_travel_start = None;
+                    if let Some(start) = self.op_stroke_start.take()
+                        && start < self.moves.len()
+                    {
+                        self.op_strokes.push(start..self.moves.len());
+                    }
                 }
                 _ => {}
             }
@@ -862,8 +898,11 @@ impl State {
             if dist > MIN_MOVE_MM
                 && let Some(op_idx) = self.current
             {
+                if self.op_stroke_start.is_none() {
+                    self.op_stroke_start = Some(self.moves.len());
+                }
                 self.moves.push(PreviewMove {
-                    operation: op_idx,
+                    operation: Some(op_idx),
                     pass: self.current_pass,
                     kind: MoveKind::Travel,
                     from: self.position,
@@ -882,8 +921,11 @@ impl State {
             if dist > MIN_MOVE_MM
                 && let Some(op_idx) = self.current
             {
+                if self.op_stroke_start.is_none() {
+                    self.op_stroke_start = Some(self.moves.len());
+                }
                 self.moves.push(PreviewMove {
-                    operation: op_idx,
+                    operation: Some(op_idx),
                     pass: self.current_pass,
                     kind: MoveKind::Cut,
                     from: self.position,
@@ -950,6 +992,21 @@ impl State {
         let Some(index) = self.current else {
             return;
         };
+        if let Some(start) = self.op_stroke_start.take()
+            && start < self.moves.len()
+        {
+            self.op_strokes.push(start..self.moves.len());
+        }
+        let declared_passes = self.operations[index].passes.unwrap_or(1);
+        if declared_passes > 1
+            && !self.saw_explicit_pass
+            && !self.op_strokes.is_empty()
+            && !matches!(self.operations[index].status, PreviewStatus::Skipped(_))
+        {
+            retag_repeated_scan_passes(&mut self.moves, &self.op_strokes, index, declared_passes);
+        }
+        self.op_strokes.clear();
+        self.op_stroke_start = None;
         let op = &mut self.operations[index];
         if wrote {
             op.status = PreviewStatus::Emitted;
@@ -976,6 +1033,90 @@ impl State {
             .find(|op| op.name == name && matches!(op.status, PreviewStatus::Empty(_)))
         {
             op.status = PreviewStatus::Empty(reason.trim().to_string());
+        }
+    }
+}
+
+fn quantize_coord(value: f64) -> i64 {
+    if value.is_finite() {
+        (value * 10_000.0).round() as i64
+    } else {
+        0
+    }
+}
+
+#[derive(PartialEq, Eq)]
+struct StrokeMoveKey {
+    from_x: i64,
+    from_y: i64,
+    to_x: i64,
+    to_y: i64,
+    is_cut: bool,
+}
+
+/// Tag repeated `Writer::scan_line` strokes with 1-based pass numbers when the operation
+/// declares `passes > 1` without explicit `; pass N of M` comments. Signatures compare only
+/// feed-move geometry (`G1` cut or `G1 S0` overscan) and ignore nonzero power so ramped passes
+/// and varying leading `G0` origins still match.
+fn retag_repeated_scan_passes(
+    moves: &mut [PreviewMove],
+    strokes: &[std::ops::Range<usize>],
+    op_idx: usize,
+    passes: u32,
+) {
+    let passes = passes as usize;
+    if passes < 2 || strokes.len() < passes {
+        return;
+    }
+    let sigs: Vec<Vec<StrokeMoveKey>> = strokes
+        .iter()
+        .map(|range| {
+            moves
+                .get(range.clone())
+                .into_iter()
+                .flatten()
+                .filter(|mv| {
+                    mv.operation == Some(op_idx)
+                        && (mv.kind == MoveKind::Cut || mv.power == Some(0))
+                })
+                .map(|mv| StrokeMoveKey {
+                    from_x: quantize_coord(mv.from.x),
+                    from_y: quantize_coord(mv.from.y),
+                    to_x: quantize_coord(mv.to.x),
+                    to_y: quantize_coord(mv.to.y),
+                    is_cut: mv.kind == MoveKind::Cut,
+                })
+                .collect()
+        })
+        .collect();
+
+    let mut i = 0usize;
+    while i < strokes.len() {
+        if sigs[i].is_empty() {
+            i += 1;
+            continue;
+        }
+        let max_group = ((strokes.len() - i) / passes).min(256);
+        let matched = (1..=max_group).find(|&group| {
+            (1..passes).all(|p| (0..group).all(|k| sigs[i + k] == sigs[i + p * group + k]))
+        });
+        if let Some(group) = matched {
+            for p in 0..passes {
+                let pass_num = (p + 1) as u32;
+                for k in 0..group {
+                    let range = strokes[i + p * group + k].clone();
+                    if let Some(slice) = moves.get_mut(range) {
+                        for mv in slice {
+                            if mv.operation == Some(op_idx) {
+                                mv.pass = pass_num;
+                            }
+                        }
+                    }
+                }
+            }
+            i += group * passes;
+        } else {
+            i += 1;
         }
     }
 }

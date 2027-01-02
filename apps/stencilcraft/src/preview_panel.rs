@@ -35,6 +35,12 @@ use crate::{StencilApp, i18n};
 /// Speed multiplier presets shown in the simulation controls.
 pub const SIMULATION_SPEEDS: [f64; 5] = [1.0, 2.0, 5.0, 10.0, 50.0];
 
+/// Upper bound on timeline moves sampled when building a live simulation overlay.
+pub const MAX_SIMULATION_MOVES: usize = 12_000;
+
+/// Exact 1:1 move radius kept around the active tool head during bounded sampling.
+const SIM_ACTIVE_WINDOW: usize = 64;
+
 /// Maximum delta time integrated per frame while playing so system pauses do not jump the head.
 const MAX_SIM_DT_S: f64 = 0.25;
 
@@ -956,16 +962,65 @@ pub fn build_simulation_overlay(
     let mut completed_cuts = Vec::new();
     let mut remaining_cuts = Vec::new();
     let mut travel_segments = Vec::new();
+    let indices = timeline.indices();
+    let timeline_len = indices.len();
 
-    for (tl_idx, &move_idx) in timeline.indices().iter().enumerate() {
+    let selected: Vec<usize> = if timeline_len <= MAX_SIMULATION_MOVES {
+        (0..timeline_len).collect()
+    } else {
+        let mut picked = Vec::with_capacity(MAX_SIMULATION_MOVES + 2 * SIM_ACTIVE_WINDOW + 4);
+        for bucket in 0..MAX_SIMULATION_MOVES {
+            let base = (bucket * timeline_len) / MAX_SIMULATION_MOVES;
+            let bucket_end =
+                (((bucket + 1) * timeline_len) / MAX_SIMULATION_MOVES).min(timeline_len);
+            let probe_end = (base + 4).min(bucket_end);
+            let mut saw_cut = false;
+            let mut saw_travel = !show_travel;
+            for tl_idx in base..probe_end {
+                let Some(mv) = indices.get(tl_idx).and_then(|&i| preview.moves.get(i)) else {
+                    continue;
+                };
+                match mv.kind {
+                    MoveKind::Cut if !saw_cut => {
+                        picked.push(tl_idx);
+                        saw_cut = true;
+                    }
+                    MoveKind::Travel if !saw_travel => {
+                        picked.push(tl_idx);
+                        saw_travel = true;
+                    }
+                    _ => {}
+                }
+                if saw_cut && saw_travel {
+                    break;
+                }
+            }
+        }
+        if let Some(active) = sample {
+            let start = active.timeline_index.saturating_sub(SIM_ACTIVE_WINDOW);
+            let end = active
+                .timeline_index
+                .saturating_add(SIM_ACTIVE_WINDOW)
+                .min(timeline_len - 1);
+            picked.extend(start..=end);
+        }
+        picked.sort_unstable();
+        picked.dedup();
+        picked
+    };
+
+    for tl_idx in selected {
+        let Some(&move_idx) = indices.get(tl_idx) else {
+            continue;
+        };
         let Some(mv) = preview.moves.get(move_idx) else {
             continue;
         };
         let from = stencilcraft_geom::Point::new(mv.from.x, mv.from.y);
         let to = stencilcraft_geom::Point::new(mv.to.x, mv.to.y);
-        let colour = op_colour_by_index
-            .get(mv.operation)
-            .copied()
+        let colour = mv
+            .operation
+            .and_then(|idx| op_colour_by_index.get(idx).copied())
             .unwrap_or(egui::Color32::WHITE);
         match sample {
             Some(active) if tl_idx == active.timeline_index => {
@@ -1006,9 +1061,9 @@ pub fn build_simulation_overlay(
     let head = sample.map(|active| stencilcraft_ui_egui::GcodeSimulationHead {
         pos: stencilcraft_geom::Point::new(active.head.x, active.head.y),
         cutting: active.active_kind == MoveKind::Cut,
-        colour: op_colour_by_index
-            .get(active.active_operation)
-            .copied()
+        colour: active
+            .active_operation
+            .and_then(|idx| op_colour_by_index.get(idx).copied())
             .unwrap_or(egui::Color32::WHITE),
     });
 
@@ -1225,10 +1280,16 @@ pub fn show_simulation_section(
                 }
 
                 if let Some(active) = current_sample {
-                    let op_name = preview
-                        .operations
-                        .get(active.active_operation)
-                        .map_or("?", |op| op.name.as_str());
+                    let return_label = i18n::t("Return");
+                    let op_name = active
+                        .active_operation
+                        .and_then(|idx| preview.operations.get(idx))
+                        .map_or(return_label.as_str(), |op| op.name.as_str());
+                    let detail = if active.active_pass > 0 {
+                        format!("{op_name} · {} {}", i18n::t("pass"), active.active_pass)
+                    } else {
+                        op_name.to_string()
+                    };
                     let (kind_label, kind_tone) = match active.active_kind {
                         MoveKind::Cut => (i18n::t("Cutting"), Tone::Accent),
                         MoveKind::Travel => (i18n::t("Travel"), Tone::Neutral),
@@ -1243,14 +1304,10 @@ pub fn show_simulation_section(
                                     .shape(BadgeShape::Tag)
                                     .variant(Variant::look(Emphasis::Soft, kind_tone))
                                     .show(ui);
-                                let _ = Text::new(format!(
-                                    "{op_name} · {} {}",
-                                    i18n::t("pass"),
-                                    active.active_pass,
-                                ))
-                                .role(TypeRole::Caption)
-                                .elide(Elide::End)
-                                .show(ui);
+                                let _ = Text::new(detail.clone())
+                                    .role(TypeRole::Caption)
+                                    .elide(Elide::End)
+                                    .show(ui);
                             });
                         let _ = Text::new(format!(
                             "{} / {} · {current_step}/{timeline_len}",
@@ -2485,5 +2542,68 @@ mod tests {
         sim.position_s = Some(0.8);
         let _ = sim.simulation_overlay(&doc, &parsed, &colours, 0.2);
         assert_eq!(sim.overlay_builds, 3, "scrubbing rebuilds cache");
+    }
+
+    #[test]
+    fn simulation_overlay_stays_bounded_on_dense_raster_without_aliasing() {
+        use stencilcraft_gcode::preview::{OperationPreview, PreviewMove, PreviewPoint};
+        let doc = laser_and_score();
+        let colours = vec![(1, egui::Color32::from_rgb(0xff, 0x00, 0x00))];
+        let mut moves = Vec::with_capacity(100_000);
+        for i in 0..50_000usize {
+            let y = i as f64 * 0.1;
+            moves.push(PreviewMove {
+                operation: Some(0),
+                pass: 1,
+                kind: MoveKind::Travel,
+                from: PreviewPoint { x: 0.0, y },
+                to: PreviewPoint { x: 2.0, y },
+                feed_mm_per_min: None,
+                power: None,
+            });
+            moves.push(PreviewMove {
+                operation: Some(0),
+                pass: 1,
+                kind: MoveKind::Cut,
+                from: PreviewPoint { x: 2.0, y },
+                to: PreviewPoint { x: 10.0, y },
+                feed_mm_per_min: Some(1000.0),
+                power: Some(500),
+            });
+        }
+        let parsed = Preview {
+            operations: vec![OperationPreview {
+                name: "raster".to_string(),
+                kind: "engrave".to_string(),
+                status: PreviewStatus::Emitted,
+                power: Some(500),
+                feed: Some(1000.0),
+                passes: Some(1),
+                paths: Vec::new(),
+            }],
+            moves,
+        };
+        let total = parsed
+            .timeline(None, DEFAULT_RAPID_MM_PER_MIN)
+            .total_time_s();
+        let mut sim = CutSimulationState {
+            position_s: Some(total * 0.5),
+            ..CutSimulationState::default()
+        };
+        let overlay = build_simulation_overlay(&doc, &parsed, &mut sim, &colours, 0.1);
+        let cap = MAX_SIMULATION_MOVES + 2 * SIM_ACTIVE_WINDOW + 4;
+        assert!(overlay.head.is_some());
+        assert!(!overlay.completed_cuts.is_empty());
+        assert!(!overlay.remaining_cuts.is_empty());
+        assert!(
+            overlay.completed_cuts.len() + overlay.remaining_cuts.len() <= cap,
+            "cut paths {} exceeded cap {cap}",
+            overlay.completed_cuts.len() + overlay.remaining_cuts.len()
+        );
+        assert!(
+            overlay.travel_segments.len() <= cap,
+            "travel segments {} exceeded cap {cap}",
+            overlay.travel_segments.len()
+        );
     }
 }
