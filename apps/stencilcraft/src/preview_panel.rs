@@ -1,24 +1,314 @@
 //! Live G-code preview: a cached parse of the text the desktop would export, a legend
 //! whose labels match the Operations row, and the overlay paths the canvas paints.
 
-use craft_theme::TypeRole;
-use craft_ui::buttons::Button;
+use craft_behavior::IconId;
+use craft_theme::variant::{Emphasis, Tone};
+use craft_theme::{ControlSize, TypeRole, Variant};
+use craft_ui::buttons::{Button, IconButton};
+use craft_ui::choice::{Checkbox, Segmented};
 use craft_ui::contract::{
-    Bind, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _,
+    Bind, Entry, Gap, LabelScheme, Pad, Props as _, SelectMode, Show as _, ShowCollection as _,
+    ShowContainer as _, Sizing,
 };
-use craft_ui::display::Text;
-use craft_ui::layout_components::Row;
+use craft_ui::display::{Badge, BadgeShape, Divider, Elide, Progress, Shade, Text};
+use craft_ui::form::{Field, FieldGroup, SliderField};
+use craft_ui::layout_components::{Row, Stack};
 use craft_ui::list::{List, ListRow};
+use craft_ui::notices::{Notice, NoticeLayout};
+use craft_ui::pickers::Select;
+use craft_ui::sections::{FooterEdge, Panel, Section};
+use craft_ui::style::SurfaceKind;
 use craft_ui::value_drag::Slider;
 use eframe::egui;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use std::sync::mpsc;
 use stencilcraft_doc::{Document, Operation};
-use stencilcraft_gcode::preview::{Preview, PreviewStatus};
+use stencilcraft_gcode::preview::{
+    DEFAULT_RAPID_MM_PER_MIN, MoveKind, OperationStats, Preview, PreviewStats, PreviewStatus,
+    PreviewTimeline,
+};
 use stencilcraft_gcode::{ExportWatch, GcodeReport, GcodeSettings};
 
 use crate::{StencilApp, i18n};
+
+/// Speed multiplier presets shown in the simulation controls.
+pub const SIMULATION_SPEEDS: [f64; 5] = [1.0, 2.0, 5.0, 10.0, 50.0];
+
+/// Maximum delta time integrated per frame while playing so system pauses do not jump the head.
+const MAX_SIM_DT_S: f64 = 0.25;
+
+static EMPTY_SIM_OVERLAY: stencilcraft_ui_egui::GcodeSimulationOverlay =
+    stencilcraft_ui_egui::GcodeSimulationOverlay {
+        completed_cuts: Vec::new(),
+        remaining_cuts: Vec::new(),
+        travel_segments: Vec::new(),
+        head: None,
+    };
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct SimOverlayKey {
+    position_bits: Option<u64>,
+    pass_filter: Option<u32>,
+    show_travel: bool,
+    rapid_bits: u64,
+    width_bits: u32,
+    colours: Vec<(u64, egui::Color32)>,
+}
+
+/// Self-contained playback, filter, and cache state for cut simulation.
+/// Stored inside [`GcodePreviewCache`] (never on `StencilApp`) so the future Make
+/// workspace can own and render it directly.
+#[derive(Clone, Debug)]
+pub struct CutSimulationState {
+    pub playing: bool,
+    /// `None` renders the complete static preview; `Some(t)` scrubs/plays at `t` seconds.
+    pub position_s: Option<f64>,
+    pub speed: f64,
+    pub show_travel: bool,
+    pub pass_filter: Option<u32>,
+    pub rapid_mm_per_min: f64,
+    last_tick: Option<f64>,
+    cached_key: Option<(Option<u32>, u64)>,
+    timeline: Option<PreviewTimeline>,
+    stats: Option<PreviewStats>,
+    cached_overlay: Option<(SimOverlayKey, stencilcraft_ui_egui::GcodeSimulationOverlay)>,
+    #[cfg(test)]
+    overlay_builds: u32,
+}
+
+impl Default for CutSimulationState {
+    fn default() -> Self {
+        Self {
+            playing: false,
+            position_s: None,
+            speed: 1.0,
+            show_travel: true,
+            pass_filter: None,
+            rapid_mm_per_min: DEFAULT_RAPID_MM_PER_MIN,
+            last_tick: None,
+            cached_key: None,
+            timeline: None,
+            stats: None,
+            cached_overlay: None,
+            #[cfg(test)]
+            overlay_builds: 0,
+        }
+    }
+}
+
+impl CutSimulationState {
+    /// Reset playback when a fresh preview lands, while keeping user preferences
+    /// (`show_travel`, `speed`, `rapid_mm_per_min`).
+    pub fn reset_for_new_preview(&mut self, max_pass: u32) {
+        self.playing = false;
+        self.position_s = None;
+        self.last_tick = None;
+        self.cached_key = None;
+        self.timeline = None;
+        self.stats = None;
+        self.cached_overlay = None;
+        if self.pass_filter.is_some_and(|p| p > max_pass || p == 0) {
+            self.pass_filter = None;
+        }
+    }
+
+    /// Return a cached simulation overlay, rebuilding only when playback time, pass filter,
+    /// travel visibility, rapid speed, stroke width, or operation colours changed.
+    pub fn simulation_overlay(
+        &mut self,
+        doc: &Document,
+        preview: &Preview,
+        colours: &[(u64, egui::Color32)],
+        width_mm: f32,
+    ) -> &stencilcraft_ui_egui::GcodeSimulationOverlay {
+        let rapid = if self.rapid_mm_per_min.is_finite() && self.rapid_mm_per_min > 0.0 {
+            self.rapid_mm_per_min
+        } else {
+            DEFAULT_RAPID_MM_PER_MIN
+        };
+        let key = SimOverlayKey {
+            position_bits: self.position_s.map(f64::to_bits),
+            pass_filter: self.pass_filter,
+            show_travel: self.show_travel,
+            rapid_bits: rapid.to_bits(),
+            width_bits: width_mm.to_bits(),
+            colours: colours.to_vec(),
+        };
+        if self
+            .cached_overlay
+            .as_ref()
+            .is_none_or(|(cached_key, _)| *cached_key != key)
+        {
+            let built = build_simulation_overlay(doc, preview, self, colours, width_mm);
+            #[cfg(test)]
+            {
+                self.overlay_builds += 1;
+            }
+            self.cached_overlay = Some((key, built));
+        }
+        match self.cached_overlay.as_ref() {
+            Some((_, overlay)) => overlay,
+            None => &EMPTY_SIM_OVERLAY,
+        }
+    }
+
+    fn cache_key(&self) -> (Option<u32>, u64) {
+        let rapid = if self.rapid_mm_per_min.is_finite() && self.rapid_mm_per_min > 0.0 {
+            self.rapid_mm_per_min
+        } else {
+            DEFAULT_RAPID_MM_PER_MIN
+        };
+        (self.pass_filter, rapid.to_bits())
+    }
+
+    /// Ensure cached timeline and stats match the current `pass_filter` and `rapid_mm_per_min`.
+    pub fn ensure_cached(&mut self, preview: &Preview) -> (&PreviewTimeline, &PreviewStats) {
+        let key = self.cache_key();
+        if self.cached_key != Some(key) || self.timeline.is_none() || self.stats.is_none() {
+            let timeline = preview.timeline(self.pass_filter, self.rapid_mm_per_min);
+            let stats = preview.stats(self.pass_filter, self.rapid_mm_per_min);
+            self.cached_key = Some(key);
+            self.timeline = Some(timeline);
+            self.stats = Some(stats);
+        }
+        // Both options are guaranteed populated immediately above; return safely without unwrap.
+        let tl = self
+            .timeline
+            .get_or_insert_with(|| preview.timeline(self.pass_filter, self.rapid_mm_per_min));
+        let st = self
+            .stats
+            .get_or_insert_with(|| preview.stats(self.pass_filter, self.rapid_mm_per_min));
+        (tl, st)
+    }
+
+    /// Whether the canvas should draw the simulation overlay instead of the full static preview.
+    pub fn is_scrubbing_or_filtered(&self) -> bool {
+        self.position_s.is_some() || self.pass_filter.is_some()
+    }
+
+    /// Advance playback by the elapsed time since the previous frame. Returns whether playback
+    /// is still active after this tick.
+    pub fn advance(&mut self, preview: &Preview, now: f64) -> bool {
+        if !self.playing {
+            return false;
+        }
+        if !now.is_finite() {
+            return self.playing;
+        }
+        let speed = if self.speed.is_finite() && self.speed > 0.0 {
+            self.speed
+        } else {
+            1.0
+        };
+        let dt = self
+            .last_tick
+            .map_or(0.0, |prev| (now - prev).clamp(0.0, MAX_SIM_DT_S));
+        self.last_tick = Some(now);
+        let (tl, _) = self.ensure_cached(preview);
+        let total = tl.total_time_s();
+        if total <= 0.0 {
+            self.position_s = Some(0.0);
+            self.playing = false;
+            return false;
+        }
+        let current = self.position_s.unwrap_or(0.0);
+        let next = (current + dt * speed).clamp(0.0, total);
+        self.position_s = Some(next);
+        if next >= total {
+            self.playing = false;
+            self.last_tick = None;
+        }
+        self.playing
+    }
+
+    /// Toggle playback, restarting from `0.0` when currently at the end or static preview.
+    pub fn play_or_pause(&mut self, preview: &Preview, now: f64) {
+        let total = self.ensure_cached(preview).0.total_time_s();
+        if self.playing {
+            self.playing = false;
+            self.last_tick = None;
+        } else if total > 0.0 {
+            if self.position_s.is_none_or(|t| t >= total) {
+                self.position_s = Some(0.0);
+            }
+            self.playing = true;
+            self.last_tick = now.is_finite().then_some(now);
+        }
+    }
+
+    /// Stop playback and move the head back to the start of the timeline.
+    pub fn reset(&mut self) {
+        self.playing = false;
+        self.position_s = Some(0.0);
+        self.last_tick = None;
+    }
+
+    /// Stop playback and return to the full static preview.
+    pub fn show_all(&mut self) {
+        self.playing = false;
+        self.position_s = None;
+        self.last_tick = None;
+    }
+
+    /// Pause playback and jump `delta` move endpoints forward or backward along the timeline.
+    pub fn step_by(&mut self, preview: &Preview, delta: isize) {
+        self.playing = false;
+        self.last_tick = None;
+        let current_pos = self.position_s;
+        let (tl, _) = self.ensure_cached(preview);
+        if tl.is_empty() {
+            return;
+        }
+        let total = tl.total_time_s();
+        let eps = 1e-9 * total.max(1.0);
+        let current_t = current_pos.unwrap_or(total).clamp(0.0, total);
+        let next_step = if delta > 0 {
+            let completed = tl.completed_steps(current_t);
+            completed.saturating_add(delta.unsigned_abs()).min(tl.len())
+        } else if delta < 0 {
+            let active_step = tl.step_at_time((current_t - eps).max(0.0));
+            active_step.saturating_sub(delta.unsigned_abs())
+        } else {
+            self.position_s = Some(current_t);
+            return;
+        };
+        self.position_s = Some(tl.time_at_step(next_step));
+    }
+
+    /// Change the active pass filter, keeping playback paused and resetting position cleanly.
+    pub fn set_pass_filter(&mut self, filter: Option<u32>) {
+        if self.pass_filter != filter {
+            self.pass_filter = filter;
+            self.playing = false;
+            self.last_tick = None;
+            self.position_s = filter.map(|_| 0.0);
+            self.cached_key = None;
+            self.timeline = None;
+            self.stats = None;
+            self.cached_overlay = None;
+        }
+    }
+}
+
+/// Format an estimated duration cleanly for UI labels (`0.0 s`, `12.4 s`, `1m 24s`, `1h 05m 12s`).
+pub fn format_duration(seconds: f64) -> String {
+    if !seconds.is_finite() || seconds <= 0.0 {
+        return "0.0 s".to_string();
+    }
+    if seconds < 60.0 {
+        return format!("{seconds:.1} s");
+    }
+    let total_s = seconds.round() as u64;
+    let hours = total_s / 3600;
+    let mins = (total_s % 3600) / 60;
+    let secs = total_s % 60;
+    if hours > 0 {
+        format!("{hours}h {mins:02}m {secs:02}s")
+    } else {
+        format!("{mins}m {secs:02}s")
+    }
+}
 
 /// How long a changed document waits before the preview is recomputed, in seconds.
 const DEBOUNCE_SECONDS: f64 = 0.15;
@@ -85,6 +375,8 @@ struct CachedOverlay {
     colours: Vec<(u64, egui::Color32)>,
     width_mm: f32,
     paths: Vec<stencilcraft_ui_egui::GcodePreviewPath>,
+    /// Cached rapid/travel segments for the full static preview.
+    travel: Vec<stencilcraft_ui_egui::GcodeTravelSegment>,
     /// Raster operations' burned bitmaps, one textured quad per placed image.
     rasters: Vec<stencilcraft_ui_egui::GcodeRasterQuad>,
     /// Keeps the uploaded bitmaps alive while the overlay refers to them.
@@ -169,7 +461,7 @@ impl GcodeLineIndex {
         let _ = List::new(i18n::t("G-code lines"))
             .id_salt("gcode-preview-rows")
             .select(SelectMode::None)
-            .max_rows(32)
+            .max_rows(20)
             .show_items(ui, self, &mut |row, _| {
                 let line = self.line(text, *row).unwrap_or_default();
                 ListRow::new(format!("{:>5}  {line}", row + 1))
@@ -203,6 +495,8 @@ pub struct GcodePreviewCache {
     job: Option<PreviewJob>,
     overlay: Option<CachedOverlay>,
     line_index: Option<GcodeLineIndex>,
+    full_stats: Option<PreviewStats>,
+    pub simulation: CutSimulationState,
     #[cfg(test)]
     computations: u32,
     #[cfg(test)]
@@ -235,6 +529,7 @@ impl GcodePreviewCache {
             self.key = Some(key);
             self.state = GcodePreviewState::Pending;
             self.overlay = None;
+            self.full_stats = None;
             self.pending_since = Some(now);
             return;
         }
@@ -271,16 +566,26 @@ impl GcodePreviewCache {
         self.job = None;
         self.pending_since = None;
         self.line_index = None;
+        self.full_stats = None;
         // The painted overlay was built while the job was still running (empty); the
         // landed program replaces it on the next frame.
         self.overlay = None;
         self.state = match outcome {
             JobOutcome::Ready { report, preview } => {
+                let max_pass = preview.moves.iter().map(|mv| mv.pass).max().unwrap_or(0);
+                self.simulation.reset_for_new_preview(max_pass);
+                self.full_stats = Some(preview.stats(None, DEFAULT_RAPID_MM_PER_MIN));
                 self.line_index = Some(GcodeLineIndex::build(&report.text));
                 GcodePreviewState::Ready { report, preview }
             }
-            JobOutcome::Error(error) => GcodePreviewState::Error(error),
-            JobOutcome::Cancelled => GcodePreviewState::Cancelled,
+            JobOutcome::Error(error) => {
+                self.simulation.reset_for_new_preview(0);
+                GcodePreviewState::Error(error)
+            }
+            JobOutcome::Cancelled => {
+                self.simulation.reset_for_new_preview(0);
+                GcodePreviewState::Cancelled
+            }
         };
     }
 
@@ -289,6 +594,7 @@ impl GcodePreviewCache {
         self.pending_since = None;
         self.overlay = None;
         self.line_index = None;
+        self.full_stats = None;
         #[cfg(test)]
         {
             self.computations += 1;
@@ -322,6 +628,7 @@ impl GcodePreviewCache {
         self.abandon();
         self.pending_since = None;
         self.line_index = None;
+        self.full_stats = None;
         self.state = GcodePreviewState::Cancelled;
     }
 
@@ -401,6 +708,14 @@ impl GcodePreviewCache {
         }
     }
 
+    /// Advance active simulation playback when the preview is ready.
+    pub fn advance_simulation(&mut self, now: f64) -> bool {
+        match &self.state {
+            GcodePreviewState::Ready { preview, .. } => self.simulation.advance(preview, now),
+            _ => false,
+        }
+    }
+
     /// The painted overlay, rebuilt only when the parsed preview, the operation colours or
     /// the line width changed. One `Vec` per emitted path lives here instead of one per frame.
     fn overlay(
@@ -412,6 +727,7 @@ impl GcodePreviewCache {
     ) -> (
         &[stencilcraft_ui_egui::GcodePreviewPath],
         &[stencilcraft_ui_egui::GcodeRasterQuad],
+        &[stencilcraft_ui_egui::GcodeTravelSegment],
     ) {
         if self
             .overlay
@@ -419,9 +735,11 @@ impl GcodePreviewCache {
             .is_none_or(|cached| cached.colours != colours || cached.width_mm != width_mm)
         {
             let mut paths = Vec::new();
+            let mut travel = Vec::new();
             let mut rasters = Vec::new();
             let mut textures = Vec::new();
             if let GcodePreviewState::Ready { preview, .. } = &self.state {
+                travel = build_travel_segments(preview, None);
                 for (op, parsed) in doc
                     .operations
                     .iter()
@@ -491,14 +809,21 @@ impl GcodePreviewCache {
                 colours: colours.to_vec(),
                 width_mm,
                 paths,
+                travel,
                 rasters,
                 _textures: textures,
             });
         }
         self.overlay
             .as_ref()
-            .map(|cached| (cached.paths.as_slice(), cached.rasters.as_slice()))
-            .unwrap_or((&[], &[]))
+            .map(|cached| {
+                (
+                    cached.paths.as_slice(),
+                    cached.rasters.as_slice(),
+                    cached.travel.as_slice(),
+                )
+            })
+            .unwrap_or((&[], &[], &[]))
     }
 
     /// The report text and its chunked line index, once a job is ready.
@@ -562,16 +887,525 @@ fn run_preview_job(
     }
 }
 
+/// Build all travel segments for `preview` (optionally filtered to a single pass).
+pub fn build_travel_segments(
+    preview: &Preview,
+    pass_filter: Option<u32>,
+) -> Vec<stencilcraft_ui_egui::GcodeTravelSegment> {
+    preview
+        .moves
+        .iter()
+        .filter(|mv| mv.kind == MoveKind::Travel && pass_filter.is_none_or(|p| mv.pass == p))
+        .map(|mv| stencilcraft_ui_egui::GcodeTravelSegment {
+            from: stencilcraft_geom::Point::new(mv.from.x, mv.from.y),
+            to: stencilcraft_geom::Point::new(mv.to.x, mv.to.y),
+        })
+        .collect()
+}
+
+fn push_cut_segment(
+    out: &mut Vec<stencilcraft_ui_egui::GcodePreviewPath>,
+    colour: egui::Color32,
+    width_mm: f32,
+    from: stencilcraft_geom::Point,
+    to: stencilcraft_geom::Point,
+) {
+    if let Some(last) = out.last_mut()
+        && last.colour == colour
+        && last
+            .points
+            .last()
+            .is_some_and(|p| (*p - from).hypot() <= 1e-6)
+    {
+        last.points.push(to);
+        return;
+    }
+    out.push(stencilcraft_ui_egui::GcodePreviewPath {
+        colour,
+        points: vec![from, to],
+        closed: false,
+        width_mm,
+    });
+}
+
+/// Build the live simulation overlay (completed cuts, remaining cuts, travel segments, and
+/// active head marker). Pure and independent of `StencilApp` for reuse in Make.
+pub fn build_simulation_overlay(
+    doc: &Document,
+    preview: &Preview,
+    sim: &mut CutSimulationState,
+    colours: &[(u64, egui::Color32)],
+    width_mm: f32,
+) -> stencilcraft_ui_egui::GcodeSimulationOverlay {
+    let op_colour_by_index: Vec<egui::Color32> = doc
+        .operations
+        .iter()
+        .filter(|op| !op.kind.is_guide())
+        .map(|op| {
+            colours
+                .iter()
+                .find(|(id, _)| *id == op.id)
+                .map(|(_, c)| *c)
+                .unwrap_or(egui::Color32::WHITE)
+        })
+        .collect();
+    let show_travel = sim.show_travel;
+    let position_s = sim.position_s;
+    let (timeline, _) = sim.ensure_cached(preview);
+    let sample = position_s.and_then(|t| timeline.sample_at_time(&preview.moves, t));
+    let mut completed_cuts = Vec::new();
+    let mut remaining_cuts = Vec::new();
+    let mut travel_segments = Vec::new();
+
+    for (tl_idx, &move_idx) in timeline.indices().iter().enumerate() {
+        let Some(mv) = preview.moves.get(move_idx) else {
+            continue;
+        };
+        let from = stencilcraft_geom::Point::new(mv.from.x, mv.from.y);
+        let to = stencilcraft_geom::Point::new(mv.to.x, mv.to.y);
+        let colour = op_colour_by_index
+            .get(mv.operation)
+            .copied()
+            .unwrap_or(egui::Color32::WHITE);
+        match sample {
+            Some(active) if tl_idx == active.timeline_index => {
+                let head = stencilcraft_geom::Point::new(active.head.x, active.head.y);
+                match mv.kind {
+                    MoveKind::Cut => {
+                        if active.move_fraction > 0.0 {
+                            push_cut_segment(&mut completed_cuts, colour, width_mm, from, head);
+                        }
+                        if active.move_fraction < 1.0 {
+                            push_cut_segment(&mut remaining_cuts, colour, width_mm, head, to);
+                        }
+                    }
+                    MoveKind::Travel if show_travel && active.move_fraction > 0.0 => {
+                        travel_segments
+                            .push(stencilcraft_ui_egui::GcodeTravelSegment { from, to: head });
+                    }
+                    MoveKind::Travel => {}
+                }
+            }
+            Some(active) if tl_idx > active.timeline_index => {
+                if mv.kind == MoveKind::Cut {
+                    push_cut_segment(&mut remaining_cuts, colour, width_mm, from, to);
+                }
+            }
+            _ => match mv.kind {
+                MoveKind::Cut => {
+                    push_cut_segment(&mut completed_cuts, colour, width_mm, from, to);
+                }
+                MoveKind::Travel if show_travel => {
+                    travel_segments.push(stencilcraft_ui_egui::GcodeTravelSegment { from, to });
+                }
+                MoveKind::Travel => {}
+            },
+        }
+    }
+
+    let head = sample.map(|active| stencilcraft_ui_egui::GcodeSimulationHead {
+        pos: stencilcraft_geom::Point::new(active.head.x, active.head.y),
+        cutting: active.active_kind == MoveKind::Cut,
+        colour: op_colour_by_index
+            .get(active.active_operation)
+            .copied()
+            .unwrap_or(egui::Color32::WHITE),
+    });
+
+    stencilcraft_ui_egui::GcodeSimulationOverlay {
+        completed_cuts,
+        remaining_cuts,
+        travel_segments,
+        head,
+    }
+}
+
+/// Self-contained simulation controls section, independent of `StencilApp` so the future
+/// Make workspace can embed it directly.
+pub fn show_simulation_section(
+    ui: &mut egui::Ui,
+    preview: &Preview,
+    sim: &mut CutSimulationState,
+    board_mm: Option<(f64, f64)>,
+    now: f64,
+) {
+    let position_s = sim.position_s;
+    let rapid = if sim.rapid_mm_per_min.is_finite() && sim.rapid_mm_per_min > 0.0 {
+        sim.rapid_mm_per_min
+    } else {
+        DEFAULT_RAPID_MM_PER_MIN
+    };
+    let (timeline, stats) = sim.ensure_cached(preview);
+    let total_time_s = timeline.total_time_s();
+    let timeline_len = timeline.len();
+    let cut_len = stats.cut_length_mm;
+    let travel_len = stats.travel_length_mm;
+    let cut_time_s = stats.cut_time_s;
+    let travel_time_s = stats.travel_time_s;
+    let max_pass = stats.max_pass;
+    let cut_extents = stats.cut_extents;
+    let current_sample = position_s.and_then(|t| timeline.sample_at_time(&preview.moves, t));
+    let current_step = position_s.map_or(timeline_len, |t| timeline.step_at_time(t));
+
+    let mut toggle_play = false;
+    let mut reset = false;
+    let mut show_all = false;
+    let mut step_delta: isize = 0;
+    let mut scrubbed: Option<f64> = None;
+    let mut next_speed = sim.speed;
+    let mut next_show_travel = sim.show_travel;
+    let mut next_pass_filter = sim.pass_filter;
+
+    let total_label = format_duration(cut_time_s + travel_time_s);
+    let cut_summary = format!("{} · {cut_len:.1} mm", format_duration(cut_time_s));
+    let travel_summary = format!("{} · {travel_len:.1} mm", format_duration(travel_time_s));
+    let extents_summary =
+        cut_extents.map(|e| format!("{:.1} × {:.1} mm", e.width_mm(), e.height_mm()));
+    let exceeds_bounds = cut_extents
+        .zip(board_mm)
+        .is_some_and(|(extents, (bw, bh))| extents.exceeds_bounds(bw, bh));
+
+    Stack::new().fill_width().gap(Gap::Row).show(ui, |ui, _| {
+        Stack::new()
+            .framed_surface(SurfaceKind::Sunken)
+            .pad(Pad::Regular)
+            .fill_width()
+            .gap(Gap::Tight)
+            .show(ui, |ui, _| {
+                Row::new()
+                    .fill_width()
+                    .gap(Gap::Tight)
+                    .center_line()
+                    .show(ui, |ui, _| {
+                        let _ = Text::new(i18n::t("Est. time"))
+                            .role(TypeRole::Label)
+                            .shade(Shade::Muted)
+                            .show(ui);
+                        let _ = Text::new(total_label.clone())
+                            .role(TypeRole::Title)
+                            .show(ui);
+                    });
+                Divider::horizontal().show(ui);
+                FieldGroup::new(i18n::t("Summary"))
+                    .labels(LabelScheme::Inspector)
+                    .gap(Gap::Tight)
+                    .show(ui, |ui, _| {
+                        Field::new(i18n::t("Cut"))
+                            .value(cut_summary.clone())
+                            .show(ui, |ui, _| {
+                                let _ = Text::new(cut_summary.clone())
+                                    .role(TypeRole::Caption)
+                                    .elide(Elide::End)
+                                    .show(ui);
+                            });
+                        Field::new(i18n::t("Travel"))
+                            .value(travel_summary.clone())
+                            .show(ui, |ui, _| {
+                                let _ = Text::new(travel_summary.clone())
+                                    .role(TypeRole::Caption)
+                                    .elide(Elide::End)
+                                    .show(ui);
+                            });
+                        if let Some(ext_text) = extents_summary.as_ref() {
+                            Field::new(i18n::t("Extents")).value(ext_text.clone()).show(
+                                ui,
+                                |ui, _| {
+                                    let _ = Text::new(ext_text.clone())
+                                        .role(TypeRole::Caption)
+                                        .elide(Elide::End)
+                                        .show(ui);
+                                },
+                            );
+                        }
+                    });
+                let _ = Text::new(i18n::fill(
+                    "Travel estimate assumes {rapid} mm/min rapid.",
+                    &[("rapid", &format!("{rapid:.0}"))],
+                ))
+                .role(TypeRole::Caption)
+                .shade(Shade::Muted)
+                .show(ui);
+            });
+
+        if exceeds_bounds {
+            let _ = Notice::new(
+                Tone::Warn,
+                i18n::t("Emitted cuts extend outside the design sheet."),
+            )
+            .layout(NoticeLayout::Card)
+            .sizing(Sizing::FillWidth)
+            .show(ui);
+        }
+
+        Section::new(i18n::t("Simulation"))
+            .id_salt("gcode-preview-simulation")
+            .initially_open(true)
+            .show(ui, |ui, _| {
+                let has_moves = timeline_len > 0;
+                let eps = 1e-9 * total_time_s.max(1.0);
+                let can_prev = has_moves && position_s.is_none_or(|t| t > eps);
+                let can_next = has_moves && position_s.is_some_and(|t| t + eps < total_time_s);
+                Row::new().gap(Gap::Tight).center_line().show(ui, |ui, _| {
+                    let (play_label, play_icon) = if sim.playing {
+                        ("Pause", "pause_filled")
+                    } else {
+                        ("Play", "play_filled")
+                    };
+                    if Button::new(i18n::t(play_label))
+                        .icon(IconId::new(play_icon))
+                        .variant(Variant::PRIMARY)
+                        .size(ControlSize::Sm)
+                        .enabled(has_moves)
+                        .show(ui)
+                        .clicked()
+                    {
+                        toggle_play = true;
+                    }
+                    if IconButton::new(IconId::new("reset"))
+                        .label(i18n::t("Reset"))
+                        .tooltip(i18n::t("Reset to start"))
+                        .size(ControlSize::Sm)
+                        .enabled(has_moves)
+                        .show(ui)
+                        .clicked()
+                    {
+                        reset = true;
+                    }
+                    if IconButton::new(IconId::new("step_back_filled"))
+                        .label(i18n::t("Prev"))
+                        .tooltip(i18n::t("Previous move"))
+                        .size(ControlSize::Sm)
+                        .enabled(can_prev)
+                        .show(ui)
+                        .clicked()
+                    {
+                        step_delta = -1;
+                    }
+                    if IconButton::new(IconId::new("step_forward_filled"))
+                        .label(i18n::t("Next"))
+                        .tooltip(i18n::t("Next move"))
+                        .size(ControlSize::Sm)
+                        .enabled(can_next)
+                        .show(ui)
+                        .clicked()
+                    {
+                        step_delta = 1;
+                    }
+                    if sim.position_s.is_some()
+                        && Button::new(i18n::t("All"))
+                            .variant(Variant::SECONDARY)
+                            .size(ControlSize::Sm)
+                            .tooltip(i18n::t("Show full program"))
+                            .show(ui)
+                            .clicked()
+                    {
+                        show_all = true;
+                    }
+                });
+
+                if total_time_s > 0.0 {
+                    let shown_t = sim
+                        .position_s
+                        .unwrap_or(total_time_s)
+                        .clamp(0.0, total_time_s);
+                    let step = (total_time_s / 500.0).max(0.001);
+                    let value_text = format!(
+                        "{} / {}",
+                        format_duration(shown_t),
+                        format_duration(total_time_s),
+                    );
+                    let edit = Slider::new(Bind::given(shown_t), 0.0..=total_time_s)
+                        .label(i18n::t("Progress"))
+                        .step(step)
+                        .value_text(value_text)
+                        .show(ui);
+                    if let Some(value) = edit.events.value() {
+                        scrubbed = Some(*value);
+                    }
+                }
+
+                if let Some(active) = current_sample {
+                    let op_name = preview
+                        .operations
+                        .get(active.active_operation)
+                        .map_or("?", |op| op.name.as_str());
+                    let (kind_label, kind_tone) = match active.active_kind {
+                        MoveKind::Cut => (i18n::t("Cutting"), Tone::Accent),
+                        MoveKind::Travel => (i18n::t("Travel"), Tone::Neutral),
+                    };
+                    Stack::new().fill_width().gap(Gap::Tight).show(ui, |ui, _| {
+                        Row::new()
+                            .fill_width()
+                            .gap(Gap::Tight)
+                            .center_line()
+                            .show(ui, |ui, _| {
+                                let _ = Badge::new(kind_label.clone())
+                                    .shape(BadgeShape::Tag)
+                                    .variant(Variant::look(Emphasis::Soft, kind_tone))
+                                    .show(ui);
+                                let _ = Text::new(format!(
+                                    "{op_name} · {} {}",
+                                    i18n::t("pass"),
+                                    active.active_pass,
+                                ))
+                                .role(TypeRole::Caption)
+                                .elide(Elide::End)
+                                .show(ui);
+                            });
+                        let _ = Text::new(format!(
+                            "{} / {} · {current_step}/{timeline_len}",
+                            format_duration(active.elapsed_s),
+                            format_duration(active.total_time_s),
+                        ))
+                        .role(TypeRole::Mono)
+                        .shade(Shade::Muted)
+                        .elide(Elide::End)
+                        .show(ui);
+                    });
+                } else if has_moves {
+                    Row::new()
+                        .fill_width()
+                        .gap(Gap::Tight)
+                        .center_line()
+                        .show(ui, |ui, _| {
+                            let _ = Badge::new(i18n::t("Full"))
+                                .shape(BadgeShape::Tag)
+                                .variant(Variant::look(Emphasis::Soft, Tone::Neutral))
+                                .show(ui);
+                            let _ = Text::new(format!(
+                                "{} ({timeline_len} moves)",
+                                i18n::t("Showing full program"),
+                            ))
+                            .role(TypeRole::Caption)
+                            .shade(Shade::Muted)
+                            .elide(Elide::End)
+                            .show(ui);
+                        });
+                }
+
+                let speed_entries: Vec<Entry<f64>> = SIMULATION_SPEEDS
+                    .iter()
+                    .map(|&s| Entry::new(s, format!("{s:.0}x")))
+                    .collect();
+                let mut pass_entries: Vec<Entry<Option<u32>>> = Vec::new();
+                if max_pass > 1 {
+                    pass_entries.push(Entry::new(None, i18n::t("All passes")));
+                    for pass in 1..=max_pass {
+                        pass_entries.push(Entry::new(
+                            Some(pass),
+                            i18n::fill("Pass {pass}", &[("pass", &pass.to_string())]),
+                        ));
+                    }
+                }
+
+                FieldGroup::new(i18n::t("Playback options"))
+                    .labels(LabelScheme::Inspector)
+                    .gap(Gap::Tight)
+                    .show(ui, |ui, _| {
+                        Field::new(i18n::t("Speed")).show(ui, |ui, _| {
+                            let _ = Segmented::new(
+                                i18n::t("Speed"),
+                                Bind::bound(&mut next_speed),
+                                &speed_entries,
+                            )
+                            .id_salt("gcode-sim-speed")
+                            .sizing(Sizing::FillWidth)
+                            .show(ui);
+                        });
+                        if max_pass > 1 {
+                            Field::new(i18n::t("Pass")).show(ui, |ui, _| {
+                                let edit = Select::new(
+                                    i18n::t("Pass"),
+                                    Bind::given(next_pass_filter),
+                                    &pass_entries,
+                                )
+                                .id_salt("gcode-sim-pass")
+                                .show(ui);
+                                if let Some(value) = edit.events.value() {
+                                    next_pass_filter = *value;
+                                }
+                            });
+                        }
+                    });
+
+                let _ = Checkbox::new(Bind::bound(&mut next_show_travel))
+                    .label(i18n::t("Show travel moves"))
+                    .id_salt("gcode-sim-show-travel")
+                    .show(ui);
+            });
+    });
+
+    sim.speed = next_speed;
+    sim.show_travel = next_show_travel;
+    if next_pass_filter != sim.pass_filter {
+        sim.set_pass_filter(next_pass_filter);
+    }
+    if toggle_play {
+        sim.play_or_pause(preview, now);
+    } else if reset {
+        sim.reset();
+    } else if show_all {
+        sim.show_all();
+    } else if step_delta != 0 {
+        sim.step_by(preview, step_delta);
+    } else if let Some(t) = scrubbed {
+        sim.playing = false;
+        sim.last_tick = None;
+        sim.position_s = Some(t);
+    }
+}
+
+/// Status category for styling legend badges without parsing translated strings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LegendStatus {
+    Emitted,
+    Empty,
+    Skipped,
+}
+
 /// One legend row: the document operation's name, the emission label, and the parsed result.
 #[derive(Clone, Debug)]
 pub struct GcodeLegendRow {
     pub name: String,
     pub label: String,
     pub status: String,
+    pub status_kind: LegendStatus,
     pub power: Option<u32>,
     pub feed: Option<f64>,
     pub passes: Option<u32>,
+    pub stats: Option<OperationStats>,
     pub colour: egui::Color32,
+}
+
+/// Pair each parsed operation with the document operation that produced it, in emission
+/// order, reusing precomputed per-operation stats.
+pub fn legend_rows_with_stats(
+    doc: &Document,
+    preview: &Preview,
+    op_stats: &[OperationStats],
+    colour: impl Fn(&Operation) -> egui::Color32,
+) -> Vec<GcodeLegendRow> {
+    doc.operations
+        .iter()
+        .filter(|op| !op.kind.is_guide())
+        .zip(&preview.operations)
+        .enumerate()
+        .map(|(index, (op, parsed))| GcodeLegendRow {
+            name: op.name.clone(),
+            label: crate::operations::emission_label(op.kind),
+            status: status_text(&parsed.status),
+            status_kind: match parsed.status {
+                PreviewStatus::Emitted => LegendStatus::Emitted,
+                PreviewStatus::Empty(_) => LegendStatus::Empty,
+                PreviewStatus::Skipped(_) => LegendStatus::Skipped,
+            },
+            power: parsed.power,
+            feed: parsed.feed,
+            passes: parsed.passes,
+            stats: op_stats.get(index).copied().filter(|s| s.move_count > 0),
+            colour: colour(op),
+        })
+        .collect()
 }
 
 /// Pair each parsed operation with the document operation that produced it, in emission
@@ -581,20 +1415,8 @@ pub fn legend_rows(
     preview: &Preview,
     colour: impl Fn(&Operation) -> egui::Color32,
 ) -> Vec<GcodeLegendRow> {
-    doc.operations
-        .iter()
-        .filter(|op| !op.kind.is_guide())
-        .zip(&preview.operations)
-        .map(|(op, parsed)| GcodeLegendRow {
-            name: op.name.clone(),
-            label: crate::operations::emission_label(op.kind),
-            status: status_text(&parsed.status),
-            power: parsed.power,
-            feed: parsed.feed,
-            passes: parsed.passes,
-            colour: colour(op),
-        })
-        .collect()
+    let op_stats = preview.stats(None, DEFAULT_RAPID_MM_PER_MIN).operations;
+    legend_rows_with_stats(doc, preview, &op_stats, colour)
 }
 
 /// How many moves the program contains (the line list's rows), counted without building
@@ -721,107 +1543,201 @@ impl StencilApp {
             craft_ui::runtime::frame::request_repaint_after(ui.ctx(), 0.050);
         }
         let mut dim = f64::from(self.prefs.gcode_preview_dim);
-        let label = i18n::t("Canvas dim");
-        Text::new(label.clone()).role(TypeRole::Label).show(ui);
+        let mut dim_before = self.preview_dim_before;
         let mut changed = false;
-        Row::new().wrap(true).show(ui, |ui, _| {
-            let edit = Slider::new(Bind::given(dim), 0.0..=0.7)
-                .label(label.clone())
-                .step(0.01)
-                .show(ui);
-            changed |= crate::apply_edit(&mut dim, &mut self.preview_dim_before, &edit.events);
-            changed |= crate::panels::number_enabled(
-                ui,
-                "preview-dim-value",
-                &label,
-                &mut dim,
-                0.0..=0.7,
-                "{n}",
-                true,
-            );
-        });
+        let mut cancel_requested = false;
+        let mut refresh_requested = false;
+
+        let _ = Panel::new(i18n::t("G-code Preview"))
+            .id_salt("stencilcraft-gcode-preview-panel")
+            .footer_edge(FooterEdge::Ruled)
+            .footer(|ui, _| {
+                let edit = SliderField::new(i18n::t("Canvas dim"), Bind::given(dim), 0.0..=0.7)
+                    .id_salt("preview-dim")
+                    .step(0.01)
+                    .show(ui);
+                changed |= crate::apply_edit(&mut dim, &mut dim_before, &edit.events);
+            })
+            .show(ui, |ui, _| match &self.gcode_preview_cache.state {
+                GcodePreviewState::Pending => {
+                    Stack::new().fill_width().gap(Gap::Tight).show(ui, |ui, _| {
+                        let _ = Progress::indeterminate()
+                            .label(i18n::t("Preview updating…"))
+                            .show(ui);
+                        let _ = Text::new(i18n::t("Preview updating…"))
+                            .role(TypeRole::Caption)
+                            .shade(Shade::Muted)
+                            .show(ui);
+                    });
+                }
+                GcodePreviewState::Running { .. } => {
+                    let elapsed = self.gcode_preview_cache.elapsed(now);
+                    let strokes = self.gcode_preview_cache.strokes();
+                    let stage = self.gcode_preview_cache.stage();
+                    let doing = if stage >= STAGE_PARSE {
+                        i18n::t("Reading the preview…")
+                    } else {
+                        i18n::t("Generating G-code…")
+                    };
+                    Stack::new().fill_width().gap(Gap::Tight).show(ui, |ui, _| {
+                        Row::new()
+                            .fill_width()
+                            .gap(Gap::Tight)
+                            .center_line()
+                            .show(ui, |ui, _| {
+                                let _ = Progress::indeterminate()
+                                    .label(i18n::t("Preview updating…"))
+                                    .show(ui);
+                                if Button::new(i18n::t("Cancel"))
+                                    .size(ControlSize::Sm)
+                                    .show(ui)
+                                    .clicked()
+                                {
+                                    cancel_requested = true;
+                                }
+                            });
+                        let _ = Text::new(format!("{doing} {strokes} strokes · {elapsed:.1} s"))
+                            .role(TypeRole::Caption)
+                            .shade(Shade::Muted)
+                            .show(ui);
+                    });
+                }
+                GcodePreviewState::Cancelled => {
+                    Stack::new().fill_width().gap(Gap::Row).show(ui, |ui, _| {
+                        let _ = Notice::new(Tone::Neutral, i18n::t("Preview cancelled"))
+                            .layout(NoticeLayout::Card)
+                            .sizing(Sizing::FillWidth)
+                            .show(ui);
+                        if Button::new(i18n::t("Refresh preview"))
+                            .icon(IconId::new("refresh"))
+                            .size(ControlSize::Sm)
+                            .show(ui)
+                            .clicked()
+                        {
+                            refresh_requested = true;
+                        }
+                    });
+                }
+                GcodePreviewState::Error(error) => {
+                    let _ = Notice::new(Tone::Bad, error.clone())
+                        .title(i18n::t("G-code preview error"))
+                        .layout(NoticeLayout::Card)
+                        .sizing(Sizing::FillWidth)
+                        .show(ui);
+                }
+                GcodePreviewState::Ready { report, preview } => {
+                    let op_colours: Vec<(u64, egui::Color32)> = self
+                        .engine
+                        .doc
+                        .operations
+                        .iter()
+                        .filter(|op| !op.kind.is_guide())
+                        .map(|op| (op.id, self.operation_colour(op)))
+                        .collect();
+                    let lookup = |op: &Operation| {
+                        op_colours
+                            .iter()
+                            .find(|(id, _)| *id == op.id)
+                            .map_or(egui::Color32::WHITE, |(_, c)| *c)
+                    };
+                    let rows = if let Some(stats) = &self.gcode_preview_cache.full_stats {
+                        legend_rows_with_stats(&self.engine.doc, preview, &stats.operations, lookup)
+                    } else {
+                        legend_rows(&self.engine.doc, preview, lookup)
+                    };
+                    let paths: usize = preview.operations.iter().map(|op| op.paths.len()).sum();
+                    let board = Some((
+                        self.engine.doc.board.width_mm,
+                        self.engine.doc.board.height_mm,
+                    ));
+                    show_simulation_section(
+                        ui,
+                        preview,
+                        &mut self.gcode_preview_cache.simulation,
+                        board,
+                        now,
+                    );
+                    #[cfg(not(test))]
+                    if self.gcode_preview_cache.simulation.playing {
+                        craft_ui::runtime::frame::request_repaint(ui.ctx());
+                    }
+
+                    let ops_summary = format!("{} · {paths} paths", rows.len());
+                    Section::new(i18n::t("Operations"))
+                        .id_salt("gcode-preview-operations")
+                        .initially_open(true)
+                        .controls(|ui, _| {
+                            let _ = Text::new(ops_summary.clone())
+                                .role(TypeRole::Caption)
+                                .shade(Shade::Muted)
+                                .show(ui);
+                        })
+                        .show(ui, |ui, _| {
+                            if paths == 0 {
+                                let _ = Text::new(i18n::t("No emitted paths."))
+                                    .role(TypeRole::Caption)
+                                    .shade(Shade::Muted)
+                                    .show(ui);
+                            }
+                            for (idx, row) in rows.iter().enumerate() {
+                                if idx > 0 {
+                                    Divider::horizontal().show(ui);
+                                }
+                                draw_legend_row(ui, row);
+                            }
+                        });
+
+                    if !report.warnings.is_empty() {
+                        let warn_count = report.warnings.len().min(u32::MAX as usize) as u32;
+                        Section::new(i18n::t("Warnings"))
+                            .id_salt("gcode-preview-warnings")
+                            .initially_open(true)
+                            .controls(|ui, _| {
+                                let _ = Badge::count(warn_count)
+                                    .variant(Variant::look(Emphasis::Soft, Tone::Warn))
+                                    .show(ui);
+                            })
+                            .show(ui, |ui, _| {
+                                if report.warnings.len() == 1 {
+                                    let _ = Notice::new(Tone::Warn, report.warnings[0].clone())
+                                        .layout(NoticeLayout::Card)
+                                        .sizing(Sizing::FillWidth)
+                                        .show(ui);
+                                } else {
+                                    let _ = Notice::new(Tone::Warn, i18n::t("Export warnings"))
+                                        .lines(report.warnings.iter().cloned())
+                                        .layout(NoticeLayout::Card)
+                                        .sizing(Sizing::FillWidth)
+                                        .show(ui);
+                                }
+                            });
+                    }
+
+                    if let Some(index) = &self.gcode_preview_cache.line_index
+                        && !index.is_empty()
+                    {
+                        let line_count = index.len().to_string();
+                        Section::new(i18n::t("G-code lines"))
+                            .id_salt("gcode-preview-lines")
+                            .initially_open(false)
+                            .controls(|ui, _| {
+                                let _ = Text::new(line_count.clone())
+                                    .role(TypeRole::Caption)
+                                    .shade(Shade::Muted)
+                                    .show(ui);
+                            })
+                            .show(ui, |ui, _| {
+                                index.show_lines(ui, &report.text);
+                            });
+                    }
+                }
+            });
+
+        self.preview_dim_before = dim_before;
         if changed {
             self.prefs.gcode_preview_dim = dim as f32;
             if self.preview_dim_before.is_none() {
                 self.save_prefs();
-            }
-        }
-        let mut cancel_requested = false;
-        let mut refresh_requested = false;
-        match self.gcode_preview_cache.state() {
-            GcodePreviewState::Pending => {
-                let _ = Text::new(i18n::t("Preview updating…"))
-                    .role(TypeRole::Label)
-                    .show(ui);
-            }
-            GcodePreviewState::Running { .. } => {
-                let elapsed = self.gcode_preview_cache.elapsed(now);
-                let strokes = self.gcode_preview_cache.strokes();
-                let stage = self.gcode_preview_cache.stage();
-                Row::new().show(ui, |ui, _| {
-                    craft_ui::display::Progress::indeterminate()
-                        .label(i18n::t("Preview updating…"))
-                        .show(ui);
-                    if Button::new(i18n::t("Cancel")).show(ui).clicked() {
-                        cancel_requested = true;
-                    }
-                });
-                let doing = if stage >= STAGE_PARSE {
-                    i18n::t("Reading the preview…")
-                } else {
-                    i18n::t("Generating G-code…")
-                };
-                let _ = Text::new(format!("{doing} {strokes} strokes · {elapsed:.1} s"))
-                    .role(TypeRole::Label)
-                    .show(ui);
-            }
-            GcodePreviewState::Cancelled => {
-                let _ = Text::new(i18n::t("Preview cancelled"))
-                    .role(TypeRole::Label)
-                    .show(ui);
-                if Button::new(i18n::t("Refresh preview")).show(ui).clicked() {
-                    refresh_requested = true;
-                }
-            }
-            GcodePreviewState::Error(error) => {
-                let _ = Text::new(i18n::t("G-code preview error"))
-                    .role(TypeRole::Label)
-                    .show(ui);
-                let _ = Text::new(error.clone()).show(ui);
-            }
-            GcodePreviewState::Ready { report, preview } => {
-                let rows = legend_rows(&self.engine.doc, preview, |op| self.operation_colour(op));
-                let paths: usize = preview.operations.iter().map(|op| op.paths.len()).sum();
-                let _ = Text::new(format!("{} operations · {paths} paths", rows.len()))
-                    .role(TypeRole::Label)
-                    .show(ui);
-                let hint = if paths == 0 {
-                    "No emitted paths."
-                } else {
-                    "The dimmed canvas marks the emitted cut paths."
-                };
-                let _ = Text::new(i18n::t(hint)).show(ui);
-                for row in &rows {
-                    draw_legend_row(ui, row);
-                }
-                if !report.warnings.is_empty() {
-                    let _ = Text::new(i18n::t("Warnings"))
-                        .role(TypeRole::Label)
-                        .show(ui);
-                    for warning in &report.warnings {
-                        let _ = Text::new(warning.clone()).show(ui);
-                    }
-                }
-                if let Some((text, index)) = self.gcode_preview_cache.lines()
-                    && !index.is_empty()
-                {
-                    craft_ui::sections::Section::new(i18n::t("G-code lines"))
-                        .id_salt("gcode-preview-lines")
-                        .initially_open(report.warnings.is_empty())
-                        .show(ui, |ui, _| {
-                            index.show_lines(ui, text);
-                        });
-                }
             }
         }
         if cancel_requested {
@@ -860,13 +1776,13 @@ impl StencilApp {
     pub(crate) fn refresh_gcode_preview_now(&mut self) {
         let instance = self.engine.instance_id();
         let revision = self.engine.revision();
-        let settings = GcodeSettings::default();
+        let settings = crate::desktop_gcode_settings();
         self.gcode_preview_cache
             .refresh_now(instance, revision, &settings, &self.engine.doc);
     }
 
-    /// The emitted paths and raster bitmaps, matched to their operation's colour, in
-    /// millimetres.
+    /// The emitted paths, raster bitmaps, and travel segments, matched to their operation's
+    /// colour, in millimetres.
     pub fn gcode_preview_overlay(
         &mut self,
         doc: &Document,
@@ -882,23 +1798,108 @@ impl StencilApp {
             .map(|op| (op.id, self.operation_colour(op)))
             .collect();
         let width_mm = preview_line_width_mm(doc.kerf.width_mm);
-        self.gcode_preview_cache
-            .overlay(doc, &colours, width_mm, ctx)
+        let (paths, rasters, _) = self
+            .gcode_preview_cache
+            .overlay(doc, &colours, width_mm, ctx);
+        (paths, rasters)
+    }
+
+    /// Return the static paths, raster bitmaps, and optional travel segments in one borrow.
+    pub(crate) fn gcode_preview_static_overlay(
+        &mut self,
+        doc: &Document,
+        ctx: &egui::Context,
+    ) -> (
+        &[stencilcraft_ui_egui::GcodePreviewPath],
+        &[stencilcraft_ui_egui::GcodeRasterQuad],
+        &[stencilcraft_ui_egui::GcodeTravelSegment],
+    ) {
+        let show_travel = self.gcode_preview_cache.simulation.show_travel;
+        let colours: Vec<(u64, egui::Color32)> = doc
+            .operations
+            .iter()
+            .filter(|op| !op.kind.is_guide())
+            .map(|op| (op.id, self.operation_colour(op)))
+            .collect();
+        let width_mm = preview_line_width_mm(doc.kerf.width_mm);
+        let (paths, rasters, travel) = self
+            .gcode_preview_cache
+            .overlay(doc, &colours, width_mm, ctx);
+        (paths, rasters, if show_travel { travel } else { &[] })
+    }
+
+    /// Return the live simulation overlay (cached across unchanged frames) when scrubbing,
+    /// playing, or filtering by pass.
+    pub(crate) fn gcode_preview_simulation_overlay(
+        &mut self,
+        doc: &Document,
+    ) -> Option<&stencilcraft_ui_egui::GcodeSimulationOverlay> {
+        if !self
+            .gcode_preview_cache
+            .simulation
+            .is_scrubbing_or_filtered()
+        {
+            return None;
+        }
+        let colours: Vec<(u64, egui::Color32)> = doc
+            .operations
+            .iter()
+            .filter(|op| !op.kind.is_guide())
+            .map(|op| (op.id, self.operation_colour(op)))
+            .collect();
+        let width_mm = preview_line_width_mm(doc.kerf.width_mm);
+        match &self.gcode_preview_cache.state {
+            GcodePreviewState::Ready { preview, .. } => Some(
+                self.gcode_preview_cache
+                    .simulation
+                    .simulation_overlay(doc, preview, &colours, width_mm),
+            ),
+            _ => None,
+        }
     }
 }
 
 fn draw_legend_row(ui: &mut egui::Ui, row: &GcodeLegendRow) {
-    Row::new().show(ui, |ui, _| {
-        crate::panels::colour_sample(ui, row.colour);
-        let _ = Text::new(format!("{} · {}", row.name, row.label))
-            .role(TypeRole::Label)
+    let status_tone = match row.status_kind {
+        LegendStatus::Emitted => Tone::Good,
+        LegendStatus::Empty => Tone::Neutral,
+        LegendStatus::Skipped => Tone::Warn,
+    };
+    Stack::new().fill_width().gap(Gap::Tight).show(ui, |ui, _| {
+        Row::new()
+            .fill_width()
+            .gap(Gap::Tight)
+            .center_line()
+            .show(ui, |ui, _| {
+                crate::panels::colour_sample(ui, row.colour);
+                let _ = Text::new(format!("{} · {}", row.name, row.label))
+                    .role(TypeRole::Label)
+                    .elide(Elide::End)
+                    .show(ui);
+                let _ = Badge::new(row.status.clone())
+                    .shape(BadgeShape::Tag)
+                    .variant(Variant::look(Emphasis::Soft, status_tone))
+                    .show(ui);
+            });
+        let settings = settings_text(row.power, row.feed, row.passes);
+        if !settings.is_empty() {
+            let _ = Text::new(settings)
+                .role(TypeRole::Caption)
+                .shade(Shade::Muted)
+                .show(ui);
+        }
+        if let Some(stats) = row.stats {
+            let _ = Text::new(format!(
+                "{:.1} mm {} · ~{}",
+                stats.cut_length_mm,
+                i18n::t("cut"),
+                format_duration(stats.total_time_s()),
+            ))
+            .role(TypeRole::Caption)
+            .shade(Shade::Muted)
             .show(ui);
+        }
     });
-    let _ = Text::new(row.status.clone()).show(ui);
-    let settings = settings_text(row.power, row.feed, row.passes);
-    if !settings.is_empty() {
-        let _ = Text::new(settings).show(ui);
-    }
 }
 
 fn settings_text(power: Option<u32>, feed: Option<f64>, passes: Option<u32>) -> String {
@@ -976,6 +1977,7 @@ mod tests {
                     paths: Vec::new(),
                 },
             ],
+            moves: Vec::new(),
         }
     }
 
@@ -1227,5 +2229,261 @@ mod tests {
             (0.0..0.2).contains(&preview_line_width_mm(0.0)),
             "an unset kerf falls back to a hairline below the default 0.2 mm fill step"
         );
+    }
+
+    #[test]
+    fn simulation_play_pause_advance_and_auto_stop_at_end() {
+        let parsed = stencilcraft_gcode::preview::parse(
+            "; operation cut (cut)\nG0 X10 Y0\nM3 S500\nG1 X20 Y0 F600\nM5\n",
+        )
+        .unwrap();
+        let mut sim = CutSimulationState::default();
+        assert!(!sim.playing);
+        assert_eq!(sim.position_s, None);
+
+        // Start playback from 0.0 s (total time = 0.2 travel + 1.0 cut = 1.2 s).
+        sim.play_or_pause(&parsed, 10.0);
+        assert!(sim.playing);
+        assert_eq!(sim.position_s, Some(0.0));
+
+        // Large dt is clamped to 0.25 s.
+        sim.speed = 2.0;
+        assert!(sim.advance(&parsed, 20.0));
+        assert!((sim.position_s.unwrap() - 0.5).abs() < 1e-9);
+
+        // Pause and resume preserves position.
+        sim.play_or_pause(&parsed, 20.1);
+        assert!(!sim.playing);
+        sim.play_or_pause(&parsed, 21.0);
+        assert!(sim.playing);
+        assert!((sim.position_s.unwrap() - 0.5).abs() < 1e-9);
+
+        // Advance past the end clamps and stops automatically.
+        sim.speed = 10.0;
+        assert!(!sim.advance(&parsed, 21.2));
+        assert!(!sim.playing);
+        assert!((sim.position_s.unwrap() - 1.2).abs() < 1e-9);
+    }
+
+    #[test]
+    fn simulation_step_forward_back_and_pass_filter_split_overlay() {
+        let doc = laser_and_score();
+        let parsed = stencilcraft_gcode::preview::parse(
+            "; operation cut (cut)\n\
+             ; 400 power, 2 passes\n\
+             G0 X0 Y0\n\
+             M3 S200 ; pass 1 of 2\n\
+             G1 X10 Y0 F600\n\
+             M5\n\
+             G0 X0 Y5\n\
+             M3 S400 ; pass 2 of 2\n\
+             G1 X10 Y5 F600\n\
+             M5\n",
+        )
+        .unwrap();
+        let mut sim = CutSimulationState::default();
+        let colours = vec![(1, egui::Color32::from_rgb(0xff, 0x00, 0x00))];
+
+        sim.step_by(&parsed, 0);
+        assert!(sim.position_s.is_some());
+        sim.set_pass_filter(Some(2));
+        sim.step_by(&parsed, 1);
+        let overlay = build_simulation_overlay(&doc, &parsed, &mut sim, &colours, 0.2);
+        assert!(overlay.head.is_some());
+        assert_eq!(overlay.remaining_cuts.len(), 1);
+        assert!(overlay.completed_cuts.is_empty());
+        assert_eq!(overlay.travel_segments.len(), 1);
+
+        sim.step_by(&parsed, 1);
+        let overlay_end = build_simulation_overlay(&doc, &parsed, &mut sim, &colours, 0.2);
+        assert_eq!(overlay_end.completed_cuts.len(), 1);
+        assert!(overlay_end.remaining_cuts.is_empty());
+    }
+
+    #[test]
+    fn simulation_state_resets_playback_on_document_edit_but_keeps_show_travel_and_speed() {
+        let mut sim = CutSimulationState {
+            playing: true,
+            position_s: Some(1.5),
+            speed: 10.0,
+            show_travel: false,
+            pass_filter: Some(3),
+            ..CutSimulationState::default()
+        };
+        sim.reset_for_new_preview(2);
+        assert!(!sim.playing);
+        assert_eq!(sim.position_s, None);
+        assert_eq!(sim.pass_filter, None);
+        assert!(!sim.show_travel);
+        assert_eq!(sim.speed, 10.0);
+    }
+
+    #[test]
+    fn simulation_panel_renders_stats_controls_and_extents_warning_with_craft_ui() {
+        use egui_kittest::{Harness, kittest::Queryable as _};
+        let parsed = stencilcraft_gcode::preview::parse(
+            "; operation cut (cut)\n\
+             ; 400 power, 2 passes\n\
+             G0 X10 Y0\n\
+             M3 S200 ; pass 1 of 2\n\
+             G1 X120 Y0 F600\n\
+             M5\n\
+             G0 X10 Y0\n\
+             M3 S400 ; pass 2 of 2\n\
+             G1 X120 Y0 F600\n\
+             M5\n",
+        )
+        .unwrap();
+        let sim = CutSimulationState::default();
+        let mut h = Harness::builder()
+            .with_size([360.0, 520.0])
+            .with_context_setup(|ctx| crate::framework::install_headless(ctx).unwrap())
+            .build_ui_state(
+                move |ui, sim: &mut CutSimulationState| {
+                    show_simulation_section(ui, &parsed, sim, Some((100.0, 100.0)), 1.0);
+                },
+                sim,
+            );
+        h.run_steps(4);
+        assert!(h.query_by_label_contains("Est. time").is_some());
+        assert!(
+            h.query_by_label_contains("Emitted cuts extend outside the design sheet.")
+                .is_some()
+        );
+        assert!(h.query_by_label_contains("Show travel moves").is_some());
+        assert!(
+            h.query_by_role_and_label(egui::accesskit::Role::Button, "Play")
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn gcode_preview_panel_scrolls_and_renders_cleanly_across_widths() {
+        use egui::accesskit::Role;
+        use egui_kittest::{Harness, kittest::Queryable as _};
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../examples/starter.stencilcraft"
+        );
+        let doc = stencilcraft_doc::load_from(path).expect("starter document");
+        let mut app = StencilApp::new(None);
+        app.engine.doc = doc;
+        app.refresh_gcode_preview_now();
+        app.gcode_preview_cache.settle();
+
+        for size in [[240.0, 360.0], [420.0, 600.0]] {
+            let mut h = Harness::builder()
+                .with_size(size)
+                .with_context_setup(|ctx| crate::framework::install_headless(ctx).unwrap())
+                .build_ui_state(|ui, app| app.gcode_preview_panel(ui), app);
+            h.run_steps(4);
+            assert!(
+                h.query_by_role_and_label(Role::Heading, "Simulation")
+                    .is_some()
+            );
+            assert!(
+                h.query_by_role_and_label(Role::Heading, "Operations")
+                    .is_some()
+            );
+            assert!(
+                h.query_by_role_and_label(Role::Heading, "G-code lines")
+                    .is_some()
+            );
+            assert!(
+                h.query_by_role_and_label(Role::Slider, "Canvas dim")
+                    .is_some()
+            );
+            assert!(
+                h.query_all_by_label_contains("Laser (Line)").count() >= 1,
+                "Laser (Line) row visible"
+            );
+            app = h.into_state();
+        }
+    }
+
+    #[test]
+    fn simulation_steps_direction_aware_across_mid_move_positions_and_keeps_next_enabled() {
+        use egui::accesskit::Role;
+        use egui_kittest::{Harness, kittest::NodeT as _, kittest::Queryable as _};
+        let parsed = stencilcraft_gcode::preview::parse(
+            "; operation cut (cut)\nG0 X10 Y0\nM3 S500\nG1 X20 Y0 F600\nM5\n",
+        )
+        .unwrap();
+        // Move 0: travel 0.2 s; Move 1: cut 1.0 s; total 1.2 s.
+        let mut sim = CutSimulationState {
+            position_s: Some(0.1),
+            ..CutSimulationState::default()
+        };
+        sim.step_by(&parsed, 1);
+        assert!(
+            (sim.position_s.unwrap() - 0.2).abs() < 1e-9,
+            "forward from 0.1 s should hit endpoint 0.2 s"
+        );
+        sim.position_s = Some(0.1);
+        sim.step_by(&parsed, -1);
+        assert!(
+            (sim.position_s.unwrap() - 0.0).abs() < 1e-9,
+            "backward from 0.1 s should return to 0.0 s"
+        );
+
+        sim.position_s = Some(0.7);
+        sim.step_by(&parsed, 1);
+        assert!(
+            (sim.position_s.unwrap() - 1.2).abs() < 1e-9,
+            "forward from 0.7 s should finish at 1.2 s"
+        );
+        sim.position_s = Some(0.7);
+        sim.step_by(&parsed, -1);
+        assert!(
+            (sim.position_s.unwrap() - 0.2).abs() < 1e-9,
+            "backward from 0.7 s should return to 0.2 s"
+        );
+
+        let mid_last = CutSimulationState {
+            position_s: Some(0.7),
+            ..CutSimulationState::default()
+        };
+        let mut h = Harness::builder()
+            .with_size([360.0, 520.0])
+            .with_context_setup(|ctx| crate::framework::install_headless(ctx).unwrap())
+            .build_ui_state(
+                move |ui, sim: &mut CutSimulationState| {
+                    show_simulation_section(ui, &parsed, sim, Some((100.0, 100.0)), 1.0);
+                },
+                mid_last,
+            );
+        h.run_steps(4);
+        let next = h.get_by_role_and_label(Role::Button, "Next");
+        assert!(
+            !next.accesskit_node().is_disabled(),
+            "Next stays enabled while mid-way through the last move"
+        );
+    }
+
+    #[test]
+    fn simulation_overlay_is_cached_until_state_changes() {
+        let doc = laser_and_score();
+        let parsed = stencilcraft_gcode::preview::parse(
+            "; operation cut (cut)\nG0 X10 Y0\nM3 S500\nG1 X20 Y0 F600\nM5\n",
+        )
+        .unwrap();
+        let colours = vec![(1, egui::Color32::from_rgb(0xff, 0x00, 0x00))];
+        let mut sim = CutSimulationState {
+            position_s: Some(0.5),
+            ..CutSimulationState::default()
+        };
+
+        let _ = sim.simulation_overlay(&doc, &parsed, &colours, 0.2);
+        assert_eq!(sim.overlay_builds, 1);
+        let _ = sim.simulation_overlay(&doc, &parsed, &colours, 0.2);
+        assert_eq!(sim.overlay_builds, 1, "unchanged frame reuses cache");
+
+        sim.show_travel = false;
+        let _ = sim.simulation_overlay(&doc, &parsed, &colours, 0.2);
+        assert_eq!(sim.overlay_builds, 2, "toggling travel rebuilds cache");
+
+        sim.position_s = Some(0.8);
+        let _ = sim.simulation_overlay(&doc, &parsed, &colours, 0.2);
+        assert_eq!(sim.overlay_builds, 3, "scrubbing rebuilds cache");
     }
 }

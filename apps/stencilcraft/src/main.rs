@@ -8347,12 +8347,17 @@ impl StencilApp {
             if gcode_preview_open {
                 let now = gesture.pointer.time;
                 self.refresh_gcode_preview(now);
+                let sim_playing = self.gcode_preview_cache.advance_simulation(now);
                 // The repaint tick paces a real window; a test harness has no wall clock
                 // and would spin its step budget while the worker thread finishes.
                 #[cfg(not(test))]
-                if self.gcode_preview_cache.is_pending() {
+                if sim_playing {
+                    craft_ui::runtime::frame::request_repaint(ui.ctx());
+                } else if self.gcode_preview_cache.is_pending() {
                     craft_ui::runtime::frame::request_repaint_after(ui.ctx(), 0.150);
                 }
+                #[cfg(test)]
+                let _ = sim_playing;
             }
             self.sync_image_textures(ui.ctx());
             let kerf_preview_doc = self
@@ -8477,9 +8482,26 @@ impl StencilApp {
                         )
                     });
                 }
-                let (overlay, rasters) = self.gcode_preview_overlay(&doc, ui.ctx());
-                stencilcraft_ui_egui::paint_gcode_rasters(&painter, &view, rasters);
-                stencilcraft_ui_egui::paint_gcode_preview(&painter, &view, overlay);
+                let palette = stencilcraft_ui_egui::Palette::for_theme(self.theme);
+                if let Some(sim_overlay) = self.gcode_preview_simulation_overlay(&doc) {
+                    stencilcraft_ui_egui::paint_gcode_simulation(
+                        &painter,
+                        &view,
+                        sim_overlay,
+                        palette,
+                    );
+                } else {
+                    let (overlay, rasters, travel) =
+                        self.gcode_preview_static_overlay(&doc, ui.ctx());
+                    stencilcraft_ui_egui::paint_gcode_rasters(&painter, &view, rasters);
+                    stencilcraft_ui_egui::paint_gcode_travel(
+                        &painter,
+                        &view,
+                        travel,
+                        palette.travel_line,
+                    );
+                    stencilcraft_ui_egui::paint_gcode_preview(&painter, &view, overlay);
+                }
             }
             // The picked images: an outline for each, so a multi-image pick is visible on the
             // canvas. The lead image also carries the drag in progress and the transform box.

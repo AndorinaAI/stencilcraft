@@ -324,4 +324,186 @@ fn a_skipped_header_still_names_its_operation_and_reason() {
         op.status,
         PreviewStatus::Skipped("raster has no image".to_string())
     );
+    assert!(preview.moves.is_empty());
+}
+
+#[test]
+fn timeline_keeps_travel_and_cut_order_with_inline_feed_and_power() {
+    use stencilcraft_gcode::preview::{DEFAULT_RAPID_MM_PER_MIN, MoveKind};
+
+    let text = "\
+; operation cut (cut)
+G0 X10 Y0
+M3 S450
+G1 X30 Y0 F600
+G1 X30 Y10
+M5
+";
+    let preview = parse(text).unwrap();
+    assert_eq!(preview.moves.len(), 3);
+    assert_eq!(preview.moves[0].kind, MoveKind::Travel);
+    assert_eq!(
+        (preview.moves[0].from.x, preview.moves[0].to.x),
+        (0.0, 10.0)
+    );
+    assert_eq!(preview.moves[0].feed_mm_per_min, None);
+
+    assert_eq!(preview.moves[1].kind, MoveKind::Cut);
+    assert_eq!(preview.moves[1].feed_mm_per_min, Some(600.0));
+    assert_eq!(preview.moves[1].power, Some(450));
+
+    assert_eq!(preview.moves[2].kind, MoveKind::Cut);
+    assert_eq!(preview.moves[2].feed_mm_per_min, Some(600.0));
+    assert_eq!(preview.moves[2].power, Some(450));
+
+    let stats = preview.stats(None, DEFAULT_RAPID_MM_PER_MIN);
+    assert!((stats.travel_length_mm - 10.0).abs() < 1e-9);
+    assert!((stats.cut_length_mm - 30.0).abs() < 1e-9);
+    // Travel: 10 / 3000 * 60 = 0.2 s; Cut: 30 / 600 * 60 = 3.0 s.
+    assert!((stats.travel_time_s - 0.2).abs() < 1e-9);
+    assert!((stats.cut_time_s - 3.0).abs() < 1e-9);
+    assert!((stats.total_time_s - 3.2).abs() < 1e-9);
+    let extents = stats.cut_extents.unwrap();
+    assert!((extents.min_x - 10.0).abs() < 1e-9);
+    assert!((extents.max_x - 30.0).abs() < 1e-9);
+    assert!((extents.max_y - 10.0).abs() < 1e-9);
+    assert!(!extents.exceeds_bounds(30.0, 10.0));
+    assert!(extents.exceeds_bounds(25.0, 10.0));
+}
+
+#[test]
+fn overscan_feed_moves_use_their_own_feed_as_travel() {
+    use stencilcraft_gcode::preview::MoveKind;
+
+    let text = "\
+; operation engrave (engrave)
+G0 X0 Y0
+M4 S500
+G1 X10 Y0 S0 F1200
+G1 X20 Y0 S500 F1200
+G1 X30 Y0 S0 F1200
+M5
+";
+    let preview = parse(text).unwrap();
+    assert_eq!(preview.moves.len(), 3);
+    assert_eq!(preview.moves[0].kind, MoveKind::Travel);
+    assert_eq!(preview.moves[0].feed_mm_per_min, Some(1200.0));
+    assert_eq!(preview.moves[0].power, Some(0));
+    assert_eq!(preview.moves[1].kind, MoveKind::Cut);
+    assert_eq!(preview.moves[2].kind, MoveKind::Travel);
+    // 20 mm travel at 1200 mm/min = 1.0 s (not 3000 mm/min rapid).
+    let stats = preview.stats(None, 3000.0);
+    assert!((stats.travel_time_s - 1.0).abs() < 1e-9);
+    assert!((stats.cut_time_s - 0.5).abs() < 1e-9);
+}
+
+#[test]
+fn multipass_tags_leading_rapid_with_its_pass_and_filters_cleanly() {
+    use stencilcraft_gcode::preview::MoveKind;
+
+    let pass = |n: u32, x0: f64| {
+        format!(
+            "G0 X{x0} Y0\nM3 S133 ; pass {n} of 3\nG1 X{} Y0 F1000\nM5\n",
+            x0 + 10.0
+        )
+    };
+    let text = format!(
+        "; operation cut (cut)\n; 400 power, 3 passes\n{}{}{}{}",
+        pass(1, 0.0),
+        pass(2, 0.0),
+        pass(3, 0.0),
+        pass(1, 20.0),
+    );
+    let preview = parse(&text).unwrap();
+    // Pass 1 of contour 2 has a leading rapid from (10,0) -> (20,0) tagged pass 1 (not 3).
+    let contour2_rapid = preview
+        .moves
+        .iter()
+        .find(|m| {
+            m.kind == MoveKind::Travel
+                && (m.from.x - 10.0).abs() < 1e-9
+                && (m.to.x - 20.0).abs() < 1e-9
+        })
+        .unwrap();
+    assert_eq!(contour2_rapid.pass, 1);
+
+    let pass2 = preview.timeline(Some(2), 3000.0);
+    assert!(!pass2.is_empty());
+    assert!(pass2.indices().iter().all(|&i| preview.moves[i].pass == 2));
+}
+
+#[test]
+fn hidden_and_paired_skipped_operations_emit_no_moves() {
+    let text = "\
+; operation hidden_op (cut)
+G0 X5 Y5
+M3 S200
+G1 X15 Y5 F1000
+M5
+; (operation hidden, skipped)
+; operation skip_op (cut)
+; operation skip_op (cut) skipped: no driver
+; operation live_op (cut)
+G0 X0 Y0
+M3 S300
+G1 X10 Y0 F1000
+M5
+";
+    let preview = parse(text).unwrap();
+    assert!(preview.moves.iter().all(|m| m.operation == 2));
+}
+
+#[test]
+fn timeline_sampling_handles_interpolation_bounds_and_non_finite_times() {
+    let text = "\
+; operation cut (cut)
+G0 X10 Y0
+M3 S500
+G1 X20 Y0 F600
+M5
+";
+    let preview = parse(text).unwrap();
+    let tl = preview.timeline(None, 3000.0);
+    // Move 0: travel 10 mm @ 3000 = 0.2 s; Move 1: cut 10 mm @ 600 = 1.0 s; total = 1.2 s.
+    assert_eq!(tl.len(), 2);
+    assert!((tl.total_time_s() - 1.2).abs() < 1e-9);
+
+    let start = tl.sample_at_time(&preview.moves, 0.0).unwrap();
+    assert!((start.head.x - 0.0).abs() < 1e-9);
+    assert_eq!(start.active_move, 0);
+
+    let mid_cut = tl.sample_at_time(&preview.moves, 0.7).unwrap();
+    assert_eq!(mid_cut.active_move, 1);
+    assert!((mid_cut.head.x - 15.0).abs() < 1e-9);
+    assert!((mid_cut.move_fraction - 0.5).abs() < 1e-9);
+
+    let end = tl.sample_at_time(&preview.moves, 99.0).unwrap();
+    assert!((end.head.x - 20.0).abs() < 1e-9);
+    assert!((end.elapsed_s - 1.2).abs() < 1e-9);
+
+    let nan = tl.sample_at_time(&preview.moves, f64::NAN).unwrap();
+    assert_eq!(nan.elapsed_s, 0.0);
+    let neg = tl.sample_at_time(&preview.moves, -5.0).unwrap();
+    assert_eq!(neg.elapsed_s, 0.0);
+
+    assert_eq!(tl.step_at_time(0.0), 0);
+    assert_eq!(tl.step_at_time(0.1), 1);
+    assert_eq!(tl.step_at_time(0.7), 2);
+    assert_eq!(tl.step_at_time(1.2), 2);
+    assert_eq!(tl.completed_steps(0.0), 0);
+    assert_eq!(tl.completed_steps(0.1), 0);
+    assert_eq!(tl.completed_steps(0.2), 1);
+    assert_eq!(tl.completed_steps(0.7), 1);
+    assert_eq!(tl.completed_steps(1.2), 2);
+    assert!((tl.time_at_step(0) - 0.0).abs() < 1e-9);
+    assert!((tl.time_at_step(1) - 0.2).abs() < 1e-9);
+    assert!((tl.time_at_step(2) - 1.2).abs() < 1e-9);
+}
+
+#[test]
+fn modal_feed_persists_across_operation_header() {
+    let preview = parse("F600\n; operation cut (cut)\nM3 S500\nG1 X10 Y0\nM5\n").unwrap();
+    assert_eq!(preview.moves.len(), 1);
+    assert_eq!(preview.moves[0].feed_mm_per_min, Some(600.0));
+    assert!((preview.moves[0].duration_s(3000.0) - 1.0).abs() < 1e-9);
 }

@@ -315,6 +315,10 @@ pub struct Palette {
     pub highlight: egui::Color32,
     /// Thin outline around the design page.
     pub page_border: egui::Color32,
+    /// Dashed rapid/travel lines in the G-code preview and simulation.
+    pub travel_line: egui::Color32,
+    /// Tool-head marker colour while travelling with the beam off.
+    pub sim_head_travel: egui::Color32,
 }
 
 impl Palette {
@@ -335,6 +339,8 @@ impl Palette {
                 selection: Tokens::SELECTION,
                 highlight: egui::Color32::from_rgb(0xf5, 0xa5, 0x24),
                 page_border: Tokens::PAGE_BORDER,
+                travel_line: egui::Color32::from_rgba_unmultiplied(0x52, 0xc4, 0xd3, 0xaa),
+                sim_head_travel: egui::Color32::from_rgb(0x52, 0xc4, 0xd3),
             },
             ColorTheme::Light => Self {
                 canvas_bg: egui::Color32::from_rgb(0xdf, 0xe3, 0xe9),
@@ -351,6 +357,8 @@ impl Palette {
                 selection: Tokens::SELECTION,
                 highlight: egui::Color32::from_rgb(0xb2, 0x6a, 0x00),
                 page_border: Tokens::PAGE_BORDER,
+                travel_line: egui::Color32::from_rgba_unmultiplied(0x0b, 0x7a, 0x8c, 0xaa),
+                sim_head_travel: egui::Color32::from_rgb(0x0b, 0x7a, 0x8c),
             },
         }
     }
@@ -2222,6 +2230,15 @@ pub fn paint_gcode_preview(
     view: &View,
     paths: &[GcodePreviewPath],
 ) {
+    paint_gcode_preview_scaled(painter, view, paths, 1.0);
+}
+
+fn paint_gcode_preview_scaled(
+    painter: &ContentPainterCx<'_>,
+    view: &View,
+    paths: &[GcodePreviewPath],
+    alpha_scale: f32,
+) {
     for path in paths {
         if path.points.len() < 2 {
             continue;
@@ -2229,6 +2246,11 @@ pub fn paint_gcode_preview(
         // The stroke is a physical width, never a screen constant: at high zoom a 0.2 mm
         // Fill step shows gaps instead of the solid mass a zoom-scaled stroke produces.
         let width = (path.width_mm * view.zoom).max(0.75);
+        let colour = if alpha_scale < 1.0 {
+            path.colour.linear_multiply(alpha_scale)
+        } else {
+            path.colour
+        };
         let screen: Vec<egui::Pos2> = path
             .points
             .iter()
@@ -2236,14 +2258,10 @@ pub fn paint_gcode_preview(
             .collect();
         let points = thin_screen_points(&screen, 0.6);
         if path.closed {
-            painter.data_shapes([egui::Shape::closed_line(points, (width, path.colour))]);
+            painter.data_shapes([egui::Shape::closed_line(points, (width, colour))]);
         } else {
             painter.with_draw(|draw| {
-                draw.stroke_path(
-                    points,
-                    DataWidth::points(width),
-                    DataColor::from(path.colour),
-                )
+                draw.stroke_path(points, DataWidth::points(width), DataColor::from(colour))
             });
         }
     }
@@ -2263,6 +2281,108 @@ pub struct GcodeRasterQuad {
 pub fn paint_gcode_rasters(painter: &ContentPainterCx<'_>, view: &View, quads: &[GcodeRasterQuad]) {
     for quad in quads {
         paint_texture_quad(painter, view, quad.corners, quad.texture);
+    }
+}
+
+/// One non-cutting rapid/travel segment in millimetres for the G-code preview or simulation.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GcodeTravelSegment {
+    pub from: stencilcraft_geom::Point,
+    pub to: stencilcraft_geom::Point,
+}
+
+/// Live tool-head marker state in millimetres.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GcodeSimulationHead {
+    pub pos: stencilcraft_geom::Point,
+    pub cutting: bool,
+    pub colour: egui::Color32,
+}
+
+/// Prebuilt simulation overlay consumed by any canvas (Design today, Make later).
+#[derive(Clone, Debug, Default)]
+pub struct GcodeSimulationOverlay {
+    pub completed_cuts: Vec<GcodePreviewPath>,
+    pub remaining_cuts: Vec<GcodePreviewPath>,
+    pub travel_segments: Vec<GcodeTravelSegment>,
+    pub head: Option<GcodeSimulationHead>,
+}
+
+/// Upper bound on dashed travel segments painted per frame so dense rasters stay smooth.
+const MAX_PAINTED_TRAVEL_SEGMENTS: usize = 20_000;
+
+/// Paint dashed travel/rapid segments over the canvas. Uniformly subsamples when exceeding
+/// [`MAX_PAINTED_TRAVEL_SEGMENTS`] and skips non-finite or sub-pixel segments.
+pub fn paint_gcode_travel(
+    painter: &ContentPainterCx<'_>,
+    view: &View,
+    segments: &[GcodeTravelSegment],
+    colour: egui::Color32,
+) {
+    if segments.is_empty() {
+        return;
+    }
+    let step = segments.len().div_ceil(MAX_PAINTED_TRAVEL_SEGMENTS).max(1);
+    let ink = DataColor::from(colour);
+    for seg in segments.iter().step_by(step) {
+        if !(seg.from.x.is_finite()
+            && seg.from.y.is_finite()
+            && seg.to.x.is_finite()
+            && seg.to.y.is_finite())
+        {
+            continue;
+        }
+        let a = view.world_to_screen(seg.from);
+        let b = view.world_to_screen(seg.to);
+        if a.distance(b) < 0.5 {
+            continue;
+        }
+        painter.with_draw(|draw| {
+            draw.dashed(&[a, b], Dashes::new(4.0, 4.0), DataWidth::points(1.0), ink)
+        });
+    }
+}
+
+/// Paint an active cut simulation: dimmed remaining cuts, optional dashed travel segments,
+/// bright completed cuts, and the live tool-head marker.
+pub fn paint_gcode_simulation(
+    painter: &ContentPainterCx<'_>,
+    view: &View,
+    overlay: &GcodeSimulationOverlay,
+    palette: Palette,
+) {
+    paint_gcode_preview_scaled(painter, view, &overlay.remaining_cuts, 0.22);
+    paint_gcode_travel(painter, view, &overlay.travel_segments, palette.travel_line);
+    paint_gcode_preview(painter, view, &overlay.completed_cuts);
+    if let Some(head) = &overlay.head
+        && head.pos.x.is_finite()
+        && head.pos.y.is_finite()
+    {
+        let center = view.world_to_screen(head.pos);
+        let ink = DataColor::from(if head.cutting {
+            head.colour
+        } else {
+            palette.sim_head_travel
+        });
+        let arm = 10.0;
+        painter.with_draw(|draw| {
+            draw.stroke_path(
+                vec![center - egui::vec2(arm, 0.0), center + egui::vec2(arm, 0.0)],
+                DataWidth::points(1.25),
+                ink,
+            );
+            draw.stroke_path(
+                vec![center - egui::vec2(0.0, arm), center + egui::vec2(0.0, arm)],
+                DataWidth::points(1.25),
+                ink,
+            );
+            draw.stroke(
+                &PaintShape::Circle(center, 7.0),
+                DataWidth::points(1.5),
+                ink,
+            );
+            draw.data_fill(&PaintShape::Circle(center, 3.0), ink);
+        });
     }
 }
 
@@ -3117,6 +3237,128 @@ mod tests {
             stroke_at(40.0, 0.1) < 0.2 * 40.0,
             "a hairline stays narrower than a 0.2 mm scan step"
         );
+    }
+
+    #[test]
+    fn gcode_travel_paints_dashed_segments_and_skips_zero_length() {
+        use super::{GcodeTravelSegment, paint_gcode_travel};
+        let palette = Palette::for_theme(ColorTheme::Dark);
+        let shapes = painted(|painter| {
+            paint_gcode_travel(
+                painter,
+                &View::default(),
+                &[
+                    GcodeTravelSegment {
+                        from: stencilcraft_geom::Point::new(0.0, 0.0),
+                        to: stencilcraft_geom::Point::new(20.0, 0.0),
+                    },
+                    GcodeTravelSegment {
+                        from: stencilcraft_geom::Point::new(5.0, 5.0),
+                        to: stencilcraft_geom::Point::new(5.0, 5.0),
+                    },
+                ],
+                palette.travel_line,
+            );
+        });
+        let dashes = shapes
+            .iter()
+            .filter(|shape| {
+                matches!(
+                    shape,
+                    egui::Shape::LineSegment { stroke, .. } if stroke.color == palette.travel_line
+                )
+            })
+            .count();
+        assert!(dashes > 1, "expected dashed travel line segments");
+    }
+
+    #[test]
+    fn gcode_travel_caps_painted_segments_with_ceiling_stride() {
+        use super::{GcodeTravelSegment, MAX_PAINTED_TRAVEL_SEGMENTS, paint_gcode_travel};
+        let palette = Palette::for_theme(ColorTheme::Dark);
+        let segments: Vec<GcodeTravelSegment> = (0..39_999)
+            .map(|i| GcodeTravelSegment {
+                from: stencilcraft_geom::Point::new(0.0, i as f64),
+                to: stencilcraft_geom::Point::new(1.0, i as f64),
+            })
+            .collect();
+        let shapes = painted(|painter| {
+            paint_gcode_travel(painter, &View::default(), &segments, palette.travel_line);
+        });
+        let painted_count = shapes
+            .iter()
+            .filter(|shape| {
+                matches!(
+                    shape,
+                    egui::Shape::LineSegment { stroke, .. } if stroke.color == palette.travel_line
+                )
+            })
+            .count();
+        assert!(
+            painted_count > 0 && painted_count <= MAX_PAINTED_TRAVEL_SEGMENTS,
+            "expected at most {MAX_PAINTED_TRAVEL_SEGMENTS} painted segments, got {painted_count}"
+        );
+    }
+
+    #[test]
+    fn gcode_simulation_paints_completed_remaining_travel_and_head() {
+        use super::{
+            GcodePreviewPath, GcodeSimulationHead, GcodeSimulationOverlay, GcodeTravelSegment,
+            paint_gcode_simulation,
+        };
+        let palette = Palette::for_theme(ColorTheme::Dark);
+        let cut_colour = egui::Color32::from_rgb(0xe8, 0x57, 0x3f);
+        let overlay = GcodeSimulationOverlay {
+            completed_cuts: vec![GcodePreviewPath {
+                colour: cut_colour,
+                points: vec![
+                    stencilcraft_geom::Point::new(0.0, 0.0),
+                    stencilcraft_geom::Point::new(10.0, 0.0),
+                ],
+                closed: false,
+                width_mm: 0.2,
+            }],
+            remaining_cuts: vec![GcodePreviewPath {
+                colour: cut_colour,
+                points: vec![
+                    stencilcraft_geom::Point::new(10.0, 0.0),
+                    stencilcraft_geom::Point::new(20.0, 0.0),
+                ],
+                closed: false,
+                width_mm: 0.2,
+            }],
+            travel_segments: vec![GcodeTravelSegment {
+                from: stencilcraft_geom::Point::new(0.0, 10.0),
+                to: stencilcraft_geom::Point::new(0.0, 0.0),
+            }],
+            head: Some(GcodeSimulationHead {
+                pos: stencilcraft_geom::Point::new(10.0, 0.0),
+                cutting: true,
+                colour: cut_colour,
+            }),
+        };
+        let shapes = painted(|painter| {
+            paint_gcode_simulation(painter, &View::default(), &overlay, palette);
+        });
+        let solid_completed = shapes.iter().any(|shape| {
+            matches!(
+                shape,
+                egui::Shape::Path(path) if path.stroke.color == egui::epaint::ColorMode::Solid(cut_colour)
+            )
+        });
+        let dimmed = cut_colour.linear_multiply(0.22);
+        let has_remaining = shapes.iter().any(|shape| {
+            matches!(
+                shape,
+                egui::Shape::Path(path) if path.stroke.color == egui::epaint::ColorMode::Solid(dimmed)
+            )
+        });
+        let has_head_circle = shapes
+            .iter()
+            .any(|shape| matches!(shape, egui::Shape::Circle(_)));
+        assert!(solid_completed, "completed cut rendered in full colour");
+        assert!(has_remaining, "remaining cut rendered dimmed");
+        assert!(has_head_circle, "tool head marker drawn");
     }
 
     #[test]

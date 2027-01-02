@@ -7,11 +7,308 @@
 //! ignored by design. Arcs, other units and relative moves are rejected
 //! explicitly instead of guessed at.
 
+/// Default rapid travel speed assumed when `G0` moves carry no feed rate (mm/min).
+pub const DEFAULT_RAPID_MM_PER_MIN: f64 = 3000.0;
+
+/// Default cutting feed rate assumed when a `G1` move appears without a prior `F` word (mm/min).
+pub const DEFAULT_CUT_FEED_MM_PER_MIN: f64 = 1000.0;
+
+const MIN_MOVE_MM: f64 = 1e-9;
+
 /// Parsed preview of one G-code program.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Preview {
     /// Operations in emission order.
     pub operations: Vec<OperationPreview>,
+    /// All non-zero-length moves in exact emission order (travel and cut), preserving
+    /// pass number, feed rate and power for animation, ordering, travel display and timing.
+    pub moves: Vec<PreviewMove>,
+}
+
+/// Whether a preview move travels with the tool off or cuts/burns.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MoveKind {
+    /// Rapid move (`G0`) or zero-power feed move (`G1 S0` overscan).
+    Travel,
+    /// Powered feed move (`G1` with non-zero power).
+    Cut,
+}
+
+/// One ordered segment emitted by the program, in millimetres.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PreviewMove {
+    /// Index into [`Preview::operations`].
+    pub operation: usize,
+    /// 1-based pass number within the operation.
+    pub pass: u32,
+    /// Whether this segment travels or cuts.
+    pub kind: MoveKind,
+    /// Segment start in millimetres.
+    pub from: PreviewPoint,
+    /// Segment end in millimetres.
+    pub to: PreviewPoint,
+    /// Effective feed rate in mm/min (`None` for bare `G0` rapids).
+    pub feed_mm_per_min: Option<f64>,
+    /// Effective `S` power, if known.
+    pub power: Option<u32>,
+}
+
+impl PreviewMove {
+    /// Euclidean segment length in millimetres, or `0.0` for non-finite coordinates.
+    pub fn length_mm(&self) -> f64 {
+        let len = (self.to.x - self.from.x).hypot(self.to.y - self.from.y);
+        if len.is_finite() { len } else { 0.0 }
+    }
+
+    /// Estimated duration of this move in seconds using `rapid_mm_per_min` for bare `G0` moves.
+    pub fn duration_s(&self, rapid_mm_per_min: f64) -> f64 {
+        let rapid = sanitize_positive(rapid_mm_per_min, DEFAULT_RAPID_MM_PER_MIN);
+        let feed = match self.kind {
+            MoveKind::Cut => self
+                .feed_mm_per_min
+                .filter(|f| f.is_finite() && *f > 0.0)
+                .unwrap_or(DEFAULT_CUT_FEED_MM_PER_MIN),
+            MoveKind::Travel => self
+                .feed_mm_per_min
+                .filter(|f| f.is_finite() && *f > 0.0)
+                .unwrap_or(rapid),
+        };
+        let seconds = self.length_mm() / feed * 60.0;
+        if seconds.is_finite() { seconds } else { 0.0 }
+    }
+}
+
+/// Axis-aligned bounds of emitted cut moves, in millimetres.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PreviewExtents {
+    pub min_x: f64,
+    pub min_y: f64,
+    pub max_x: f64,
+    pub max_y: f64,
+}
+
+impl PreviewExtents {
+    /// Width in millimetres.
+    pub fn width_mm(&self) -> f64 {
+        (self.max_x - self.min_x).max(0.0)
+    }
+
+    /// Height in millimetres.
+    pub fn height_mm(&self) -> f64 {
+        (self.max_y - self.min_y).max(0.0)
+    }
+
+    /// Whether the bounds extend outside `[0, width_mm] x [0, height_mm]`.
+    pub fn exceeds_bounds(&self, width_mm: f64, height_mm: f64) -> bool {
+        if !(width_mm.is_finite() && width_mm > 0.0 && height_mm.is_finite() && height_mm > 0.0) {
+            return false;
+        }
+        const EPS: f64 = 1e-6;
+        self.min_x < -EPS
+            || self.min_y < -EPS
+            || self.max_x > width_mm + EPS
+            || self.max_y > height_mm + EPS
+    }
+
+    fn include(&mut self, point: PreviewPoint) {
+        if !(point.x.is_finite() && point.y.is_finite()) {
+            return;
+        }
+        self.min_x = self.min_x.min(point.x);
+        self.min_y = self.min_y.min(point.y);
+        self.max_x = self.max_x.max(point.x);
+        self.max_y = self.max_y.max(point.y);
+    }
+}
+
+/// Per-operation distance and timing totals.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct OperationStats {
+    pub operation: usize,
+    pub cut_length_mm: f64,
+    pub travel_length_mm: f64,
+    pub cut_time_s: f64,
+    pub travel_time_s: f64,
+    pub passes: u32,
+    pub move_count: usize,
+}
+
+impl OperationStats {
+    /// Combined cut and travel duration in seconds.
+    pub fn total_time_s(&self) -> f64 {
+        self.cut_time_s + self.travel_time_s
+    }
+}
+
+/// Aggregate distance, timing, pass count and cut extents for a preview.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PreviewStats {
+    pub cut_length_mm: f64,
+    pub travel_length_mm: f64,
+    pub cut_time_s: f64,
+    pub travel_time_s: f64,
+    pub total_time_s: f64,
+    pub max_pass: u32,
+    pub move_count: usize,
+    pub cut_extents: Option<PreviewExtents>,
+    pub operations: Vec<OperationStats>,
+}
+
+/// Sampled tool-head state along a [`PreviewTimeline`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SimulationSample {
+    /// Interpolated head position in millimetres.
+    pub head: PreviewPoint,
+    /// Index into [`Preview::moves`].
+    pub active_move: usize,
+    /// Index into [`PreviewTimeline::indices`].
+    pub timeline_index: usize,
+    /// Index into [`Preview::operations`].
+    pub active_operation: usize,
+    /// 1-based pass number of the active move.
+    pub active_pass: u32,
+    /// Whether the active move is cutting or travelling.
+    pub active_kind: MoveKind,
+    /// Effective feed rate of the active move in mm/min, if any.
+    pub active_feed_mm_per_min: Option<f64>,
+    /// Effective power of the active move, if any.
+    pub active_power: Option<u32>,
+    /// Progress within the active move (`0.0..=1.0`).
+    pub move_fraction: f64,
+    /// Clamped elapsed time in seconds.
+    pub elapsed_s: f64,
+    /// Total duration of the timeline in seconds.
+    pub total_time_s: f64,
+}
+
+/// Cumulative-time index over a filtered subset of [`Preview::moves`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct PreviewTimeline {
+    indices: Vec<usize>,
+    cum_time_s: Vec<f64>,
+    total_time_s: f64,
+}
+
+impl PreviewTimeline {
+    /// Number of moves in this timeline.
+    pub fn len(&self) -> usize {
+        self.indices.len()
+    }
+
+    /// Whether this timeline contains no moves.
+    pub fn is_empty(&self) -> bool {
+        self.indices.is_empty()
+    }
+
+    /// Total estimated duration in seconds.
+    pub fn total_time_s(&self) -> f64 {
+        self.total_time_s
+    }
+
+    /// Ordered indices into [`Preview::moves`].
+    pub fn indices(&self) -> &[usize] {
+        &self.indices
+    }
+
+    /// Elapsed time at the end of `step` (0-based start at `0`, `len` at end).
+    pub fn time_at_step(&self, step: usize) -> f64 {
+        if step == 0 || self.cum_time_s.is_empty() {
+            return 0.0;
+        }
+        let idx = step.min(self.cum_time_s.len()) - 1;
+        self.cum_time_s[idx]
+    }
+
+    /// Number of moves whose end time is at or before `elapsed_s` (`0..=len`).
+    pub fn completed_steps(&self, elapsed_s: f64) -> usize {
+        if self.indices.is_empty() || !elapsed_s.is_finite() || elapsed_s <= 0.0 {
+            return 0;
+        }
+        let eps = 1e-9 * self.total_time_s.max(1.0);
+        if elapsed_s + eps >= self.total_time_s {
+            return self.indices.len();
+        }
+        self.cum_time_s.partition_point(|&t| t <= elapsed_s + eps)
+    }
+
+    /// 1-based step index reached at `elapsed_s` (`0` at start, `len` at or past end).
+    pub fn step_at_time(&self, elapsed_s: f64) -> usize {
+        if self.indices.is_empty() || !elapsed_s.is_finite() || elapsed_s <= 0.0 {
+            return 0;
+        }
+        if elapsed_s >= self.total_time_s {
+            return self.indices.len();
+        }
+        let idx = self.cum_time_s.partition_point(|&t| t < elapsed_s);
+        (idx + 1).min(self.indices.len())
+    }
+
+    /// Sample the tool head and active move at `elapsed_s` using binary search (`O(log N)`).
+    pub fn sample_at_time(
+        &self,
+        moves: &[PreviewMove],
+        elapsed_s: f64,
+    ) -> Option<SimulationSample> {
+        let len = self.indices.len();
+        if len == 0 {
+            return None;
+        }
+        let clamped = if elapsed_s.is_finite() {
+            elapsed_s.clamp(0.0, self.total_time_s)
+        } else {
+            0.0
+        };
+        let tl_idx = if clamped <= 0.0 {
+            0
+        } else if clamped >= self.total_time_s {
+            len - 1
+        } else {
+            self.cum_time_s
+                .partition_point(|&t| t < clamped)
+                .min(len - 1)
+        };
+        let move_idx = self.indices[tl_idx];
+        let mv = moves.get(move_idx)?;
+        let start_t = if tl_idx == 0 {
+            0.0
+        } else {
+            self.cum_time_s[tl_idx - 1]
+        };
+        let end_t = self.cum_time_s[tl_idx];
+        let seg_dt = end_t - start_t;
+        let fraction = if clamped <= start_t {
+            0.0
+        } else if clamped >= end_t || seg_dt <= 0.0 {
+            1.0
+        } else {
+            ((clamped - start_t) / seg_dt).clamp(0.0, 1.0)
+        };
+        let head = PreviewPoint {
+            x: mv.from.x + (mv.to.x - mv.from.x) * fraction,
+            y: mv.from.y + (mv.to.y - mv.from.y) * fraction,
+        };
+        Some(SimulationSample {
+            head,
+            active_move: move_idx,
+            timeline_index: tl_idx,
+            active_operation: mv.operation,
+            active_pass: mv.pass,
+            active_kind: mv.kind,
+            active_feed_mm_per_min: mv.feed_mm_per_min,
+            active_power: mv.power,
+            move_fraction: fraction,
+            elapsed_s: clamped,
+            total_time_s: self.total_time_s,
+        })
+    }
+}
+
+fn sanitize_positive(value: f64, fallback: f64) -> f64 {
+    if value.is_finite() && value > 0.0 {
+        value
+    } else {
+        fallback
+    }
 }
 
 /// One operation's emitted geometry and effective settings.
@@ -106,6 +403,111 @@ impl Preview {
             .map(OperationPreview::summary_line)
             .collect()
     }
+
+    /// Build a cumulative-time timeline over all moves (or only moves in `pass_filter`).
+    pub fn timeline(&self, pass_filter: Option<u32>, rapid_mm_per_min: f64) -> PreviewTimeline {
+        let rapid = sanitize_positive(rapid_mm_per_min, DEFAULT_RAPID_MM_PER_MIN);
+        let mut indices = Vec::new();
+        let mut cum_time_s = Vec::new();
+        let mut total = 0.0;
+        for (idx, mv) in self.moves.iter().enumerate() {
+            if let Some(target_pass) = pass_filter
+                && mv.pass != target_pass
+            {
+                continue;
+            }
+            let dt = mv.duration_s(rapid);
+            total += dt;
+            indices.push(idx);
+            cum_time_s.push(total);
+        }
+        PreviewTimeline {
+            indices,
+            cum_time_s,
+            total_time_s: total,
+        }
+    }
+
+    /// Compute aggregate and per-operation lengths, estimated times, pass count and cut extents.
+    pub fn stats(&self, pass_filter: Option<u32>, rapid_mm_per_min: f64) -> PreviewStats {
+        let rapid = sanitize_positive(rapid_mm_per_min, DEFAULT_RAPID_MM_PER_MIN);
+        let mut operations: Vec<OperationStats> = (0..self.operations.len())
+            .map(|operation| OperationStats {
+                operation,
+                ..OperationStats::default()
+            })
+            .collect();
+        let mut cut_length_mm = 0.0;
+        let mut travel_length_mm = 0.0;
+        let mut cut_time_s = 0.0;
+        let mut travel_time_s = 0.0;
+        let mut max_pass = 0u32;
+        let mut move_count = 0usize;
+        let mut cut_extents: Option<PreviewExtents> = None;
+
+        for mv in &self.moves {
+            max_pass = max_pass.max(mv.pass);
+            if let Some(target_pass) = pass_filter
+                && mv.pass != target_pass
+            {
+                continue;
+            }
+            let len = mv.length_mm();
+            let dt = mv.duration_s(rapid);
+            move_count += 1;
+            let op_stats = operations.get_mut(mv.operation);
+            if let Some(stats) = op_stats {
+                stats.move_count += 1;
+                stats.passes = stats.passes.max(mv.pass);
+            }
+            match mv.kind {
+                MoveKind::Cut => {
+                    cut_length_mm += len;
+                    cut_time_s += dt;
+                    if let Some(stats) = operations.get_mut(mv.operation) {
+                        stats.cut_length_mm += len;
+                        stats.cut_time_s += dt;
+                    }
+                    match &mut cut_extents {
+                        Some(extents) => {
+                            extents.include(mv.from);
+                            extents.include(mv.to);
+                        }
+                        None if mv.from.x.is_finite() && mv.from.y.is_finite() => {
+                            let mut extents = PreviewExtents {
+                                min_x: mv.from.x,
+                                min_y: mv.from.y,
+                                max_x: mv.from.x,
+                                max_y: mv.from.y,
+                            };
+                            extents.include(mv.to);
+                            cut_extents = Some(extents);
+                        }
+                        None => {}
+                    }
+                }
+                MoveKind::Travel => {
+                    travel_length_mm += len;
+                    travel_time_s += dt;
+                    if let Some(stats) = operations.get_mut(mv.operation) {
+                        stats.travel_length_mm += len;
+                        stats.travel_time_s += dt;
+                    }
+                }
+            }
+        }
+        PreviewStats {
+            cut_length_mm,
+            travel_length_mm,
+            cut_time_s,
+            travel_time_s,
+            total_time_s: cut_time_s + travel_time_s,
+            max_pass,
+            move_count,
+            cut_extents,
+            operations,
+        }
+    }
 }
 
 impl OperationPreview {
@@ -161,13 +563,18 @@ pub fn parse_with_warnings(text: &str, warnings: &[String]) -> Result<Preview, P
     }
     Ok(Preview {
         operations: state.operations,
+        moves: state.moves,
     })
 }
 
-#[derive(Default)]
 struct State {
     operations: Vec<OperationPreview>,
+    moves: Vec<PreviewMove>,
     current: Option<usize>,
+    current_pass: u32,
+    pending_travel_start: Option<usize>,
+    active_feed: Option<f64>,
+    active_power: Option<u32>,
     position: PreviewPoint,
     path: Option<Vec<PreviewPoint>>,
     /// Paths already kept, per operation, by position. The writer retraces a
@@ -180,6 +587,25 @@ struct State {
     ran: bool,
     /// Whether the current operation wrote a burn path of its own since its header.
     wrote: bool,
+}
+
+impl Default for State {
+    fn default() -> Self {
+        Self {
+            operations: Vec::new(),
+            moves: Vec::new(),
+            current: None,
+            current_pass: 1,
+            pending_travel_start: None,
+            active_feed: None,
+            active_power: None,
+            position: PreviewPoint::default(),
+            path: None,
+            seen: std::collections::HashSet::new(),
+            ran: false,
+            wrote: false,
+        }
+    }
 }
 
 impl State {
@@ -216,6 +642,7 @@ impl State {
                 };
                 if pair {
                     self.begin();
+                    self.moves.retain(|mv| mv.operation != index);
                     let op = &mut self.operations[index];
                     op.paths.clear();
                     op.status = PreviewStatus::Skipped(reason);
@@ -249,6 +676,9 @@ impl State {
     fn begin(&mut self) {
         self.ran = false;
         self.wrote = false;
+        self.current_pass = 1;
+        self.pending_travel_start = None;
+        self.active_power = None;
     }
 
     fn hidden(&mut self) {
@@ -260,17 +690,33 @@ impl State {
                 op.power = None;
                 op.feed = None;
                 op.passes = None;
+                self.moves.retain(|mv| mv.operation != index);
+                self.pending_travel_start = None;
             }
         }
     }
 
     fn pass_comment(&mut self, rest: &str) {
         let mut parts = rest.split_whitespace();
-        let _pass = parts.next().and_then(|value| value.parse::<u32>().ok());
+        let pass = parts.next().and_then(|value| value.parse::<u32>().ok());
         if parts.next() != Some("of") {
             return;
         }
-        if let Some(passes) = parts.next().and_then(|value| value.parse::<u32>().ok())
+        let passes = parts.next().and_then(|value| value.parse::<u32>().ok());
+        if let Some(pass) = pass {
+            self.current_pass = pass.max(1);
+            if let Some(start) = self.pending_travel_start
+                && let Some(op_idx) = self.current
+                && let Some(tail) = self.moves.get_mut(start..)
+            {
+                for mv in tail {
+                    if mv.operation == op_idx {
+                        mv.pass = self.current_pass;
+                    }
+                }
+            }
+        }
+        if let Some(passes) = passes
             && let Some(op) = self.current_op_mut()
         {
             op.passes = Some(passes);
@@ -316,15 +762,39 @@ impl State {
                 f = Some(parse_number(rest, line, token)?);
             }
         }
+        // Apply modal feed before handling `G1` so inline `F` values belong to that move.
+        if let Some(feed) = f {
+            self.active_feed = Some(feed);
+            if let Some(op) = self.current_op_mut() {
+                op.feed = Some(feed);
+            }
+        }
         if let Some(g) = g {
             match g {
                 0 => {
                     self.ran = true;
                     self.finish_path();
-                    self.position = PreviewPoint {
+                    let next = PreviewPoint {
                         x: x.unwrap_or(self.position.x),
                         y: y.unwrap_or(self.position.y),
                     };
+                    if let Some(op_idx) = self.current
+                        && (next.x - self.position.x).hypot(next.y - self.position.y) > MIN_MOVE_MM
+                    {
+                        if self.pending_travel_start.is_none() {
+                            self.pending_travel_start = Some(self.moves.len());
+                        }
+                        self.moves.push(PreviewMove {
+                            operation: op_idx,
+                            pass: self.current_pass,
+                            kind: MoveKind::Travel,
+                            from: self.position,
+                            to: next,
+                            feed_mm_per_min: None,
+                            power: None,
+                        });
+                    }
+                    self.position = next;
                 }
                 1 => {
                     self.ran = true;
@@ -338,28 +808,26 @@ impl State {
                 3 | 4 => self.beam(s, comment),
                 5 => {
                     self.wrote |= self.finish_path();
+                    self.pending_travel_start = None;
                 }
                 _ => {}
             }
         }
-        if let Some(power) = s
-            && let Some(op) = self.current_op_mut()
-        {
-            op.power = Some(power);
-        }
-        if let Some(feed) = f
-            && let Some(op) = self.current_op_mut()
-        {
-            op.feed = Some(feed);
+        if let Some(power) = s {
+            self.active_power = Some(power);
+            if let Some(op) = self.current_op_mut() {
+                op.power = Some(power);
+            }
         }
         Ok(())
     }
 
     fn beam(&mut self, power: Option<u32>, comment: Option<&str>) {
-        if let Some(power) = power
-            && let Some(op) = self.current_op_mut()
-        {
-            op.power = Some(power);
+        if let Some(power) = power {
+            self.active_power = Some(power);
+            if let Some(op) = self.current_op_mut() {
+                op.power = Some(power);
+            }
         }
         if let Some(rest) = comment.and_then(|value| value.strip_prefix("pass ")) {
             self.pass_comment(rest);
@@ -380,17 +848,50 @@ impl State {
             x: x.unwrap_or(self.position.x),
             y: y.unwrap_or(self.position.y),
         };
-        let effective = power.or_else(|| self.current_op().and_then(|op| op.power));
-        if effective == Some(0) {
+        let dist = (point.x - self.position.x).hypot(point.y - self.position.y);
+        let effective_power = power
+            .or(self.active_power)
+            .or_else(|| self.current_op().and_then(|op| op.power));
+        let effective_feed = self
+            .active_feed
+            .or_else(|| self.current_op().and_then(|op| op.feed));
+        if effective_power == Some(0) {
             // A feed move with S0 keeps the head moving with the laser off (an
             // overscan run); it is not a cut path. It still proves this operation ran.
             self.finish_path();
+            if dist > MIN_MOVE_MM
+                && let Some(op_idx) = self.current
+            {
+                self.moves.push(PreviewMove {
+                    operation: op_idx,
+                    pass: self.current_pass,
+                    kind: MoveKind::Travel,
+                    from: self.position,
+                    to: point,
+                    feed_mm_per_min: effective_feed,
+                    power: Some(0),
+                });
+            }
         } else {
+            self.pending_travel_start = None;
             let path = self.path.get_or_insert_with(|| vec![self.position]);
             path.push(point);
             // A burn path of its own: an Unchanged program repeats the previous paths
             // without new moves.
             self.wrote = true;
+            if dist > MIN_MOVE_MM
+                && let Some(op_idx) = self.current
+            {
+                self.moves.push(PreviewMove {
+                    operation: op_idx,
+                    pass: self.current_pass,
+                    kind: MoveKind::Cut,
+                    from: self.position,
+                    to: point,
+                    feed_mm_per_min: effective_feed,
+                    power: effective_power,
+                });
+            }
         }
         self.position = point;
         Ok(())
