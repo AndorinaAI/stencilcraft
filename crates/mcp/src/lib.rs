@@ -1264,6 +1264,11 @@ const ENGINE_TOOLS: &[(&str, &str, &str)] = &[
         "Simplify paths to fewer nodes within a tolerance. Args: ids, tolerance_mm.",
     ),
     (
+        "path_extract_regions",
+        "path.extract-regions",
+        "Extract minimal closed regions from open, compound, or intersecting paths. Args: ids?, point_mm?, close_gap_mm?, fill_color?, keep_original? (default true), assign_operation? (default true).",
+    ),
+    (
         "path_outline_stroke",
         "path.outline-stroke",
         "Convert stroked paths to filled cut contours. Args: ids, width_mm, join? (\"miter\", \"round\", \"bevel\"), cap? (\"butt\", \"round\", \"square\"), miter_limit?.",
@@ -3310,5 +3315,28 @@ mod tests {
             "<svg/>"
         );
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn mcp_path_extract_regions_creates_closed_shapes() {
+        let mut session = Session::new();
+        let mut fig8 = stencilcraft_geom::BezPath::new();
+        fig8.move_to((0.0, 0.0));
+        fig8.line_to((20.0, 20.0));
+        fig8.line_to((20.0, 0.0));
+        fig8.line_to((0.0, 20.0));
+        fig8.line_to((0.0, 0.0));
+        let src_id = session.engine.doc.push_shape(0, fig8).unwrap().id;
+        let extract = serde_json::json!({
+            "id": 1,
+            "method": "command.execute",
+            "params": {
+                "command": "path.extract-regions",
+                "params": {"ids": [src_id], "fill_color": "#4363d8", "keep_original": true}
+            }
+        });
+        let reply = session.handle_line(&extract.to_string()).unwrap().unwrap();
+        assert!(reply.contains("\"ok\":true"), "{reply}");
+        assert!(reply.contains("ShapesAdded"), "{reply}");
     }
 }

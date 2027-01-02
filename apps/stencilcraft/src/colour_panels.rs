@@ -54,6 +54,11 @@ impl StencilApp {
             self.status = "select shapes first".to_string();
             return;
         }
+        if target == ColourTarget::Fill
+            && let Some(ref hex) = colour
+        {
+            self.region_fill.fill_hex = hex.clone();
+        }
         let ids = self.selected_shapes.clone();
         let command = match colour {
             Some(hex) => ProductionCommand::SetProduction {
@@ -130,7 +135,14 @@ impl StencilApp {
 
     fn colour_panel(&mut self, ui: &mut egui::Ui, target: ColourTarget) {
         let any = !self.selected_shapes.is_empty();
-        let current = self.selection_colour(target);
+        let bucket_mode =
+            target == ColourTarget::Fill && self.active_tool == crate::ActiveTool::RegionFill;
+        let swatches_enabled = any || bucket_mode;
+        let current = if bucket_mode {
+            Some(self.region_fill.fill_hex.clone())
+        } else {
+            self.selection_colour(target)
+        };
         let mut picked: Option<Option<String>> = None;
         let mut hex = self.colour_hex_draft.clone();
         let (id, clear_label) = match target {
@@ -141,6 +153,8 @@ impl StencilApp {
             ColourTarget::Fill => "Fill Color",
             ColourTarget::Line => "Line Style",
         };
+        let mut open_region_fill = false;
+        let mut fill_all_regions = false;
         let _ = Panel::new(title)
             .id_salt(format!("stencilcraft-{id}-colour-panel"))
             .show(ui, |ui, _| {
@@ -153,7 +167,7 @@ impl StencilApp {
                             .id_salt(format!("{id}-swatch-{i}"))
                             .size(ControlSize::Sm)
                             .selected(current.as_deref() == Some(*colour))
-                            .enabled(any)
+                            .enabled(swatches_enabled)
                             .show(ui)
                             .clicked;
                         if clicked {
@@ -171,8 +185,18 @@ impl StencilApp {
                 {
                     picked = Some(Some(h));
                 }
-                if button(ui, clear_label, any) {
+                if button(ui, clear_label, any && !bucket_mode) {
                     picked = Some(None);
+                }
+                if target == ColourTarget::Fill {
+                    Row::new().wrap(true).show(ui, |ui, _| {
+                        if button(ui, "Region Fill Tool", true) {
+                            open_region_fill = true;
+                        }
+                        if button(ui, "Fill All Regions", true) {
+                            fill_all_regions = true;
+                        }
+                    });
                 }
                 if target == ColourTarget::Line {
                     self.stroke_width_control(ui);
@@ -211,7 +235,9 @@ impl StencilApp {
                 }
                 hint(
                     ui,
-                    if any {
+                    if bucket_mode {
+                        "Region Fill active: pick a colour for the next clicked region."
+                    } else if any {
                         "Colours label the design; what is cut depends on the line style."
                     } else {
                         "Select shapes to colour."
@@ -220,13 +246,25 @@ impl StencilApp {
             });
         self.colour_hex_draft = hex;
         if let Some(colour) = picked {
-            self.set_selection_colour(target, colour);
+            if bucket_mode {
+                if let Some(hex) = colour {
+                    self.region_fill.fill_hex = hex;
+                }
+            } else {
+                self.set_selection_colour(target, colour);
+            }
         }
         if let Some(style) = self.pending_style.take() {
             self.handle_menu_action(crate::TopMenuAction::SetStyle(style));
         }
         if std::mem::take(&mut self.pending_perforate) {
             self.perforate_selection();
+        }
+        if open_region_fill {
+            self.active_tool = crate::ActiveTool::RegionFill;
+        }
+        if fill_all_regions {
+            self.fill_all_enclosed_regions_action();
         }
     }
 
@@ -426,6 +464,50 @@ mod tests {
                 .and_then(|s| s.production.fill_color.clone()),
             None
         );
+    }
+
+    #[test]
+    fn fill_panel_in_region_fill_mode_updates_bucket_colour_without_recolouring_selection() {
+        use egui_kittest::{Harness, kittest::Queryable as _};
+        let mut app = StencilApp::new(None);
+        app.run_command(Command::ShapeAddRect {
+            x: 0.0,
+            y: 0.0,
+            width: 20.0,
+            height: 20.0,
+        });
+        let id = app.engine.doc.shapes().map(|s| s.id).next().expect("rect");
+        app.set_selection([id]);
+        app.set_selection_colour(ColourTarget::Fill, Some("#e6194b".into()));
+        app.active_tool = crate::ActiveTool::RegionFill;
+        app.region_fill.fill_hex = "#e6194b".into();
+
+        // Selected shape must keep its fill when picking a new bucket colour.
+        let mut h = Harness::builder()
+            .with_size([650.0, 700.0])
+            .with_context_setup(|ctx| {
+                crate::framework::install_headless(ctx).expect("install runtime");
+            })
+            .build_ui_state(|ui, app: &mut StencilApp| app.fill_colour_panel(ui), app);
+        settle(&mut h);
+        h.get_by_label("#3cb44b").click();
+        settle(&mut h);
+        assert_eq!(h.state().region_fill.fill_hex, "#3cb44b");
+        assert_eq!(
+            h.state()
+                .engine
+                .doc
+                .get_shape(id)
+                .and_then(|s| s.production.fill_color.as_deref()),
+            Some("#e6194b")
+        );
+
+        // Even with nothing selected, picking a swatch updates the bucket colour.
+        h.state_mut().set_selection(Vec::<u64>::new());
+        settle(&mut h);
+        h.get_by_label("#f58231").click();
+        settle(&mut h);
+        assert_eq!(h.state().region_fill.fill_hex, "#f58231");
     }
 }
 

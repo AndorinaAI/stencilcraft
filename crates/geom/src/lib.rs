@@ -9,6 +9,12 @@ pub use kurbo::{
     Affine, BezPath, Circle, CubicBez, Ellipse, Line, ParamCurve, Point, QuadBez, Rect, Shape, Vec2,
 };
 
+pub mod regions;
+pub use regions::{
+    DEFAULT_MERGE_TOL_MM, ExtractedRegion, MAX_EXTRACTED_REGIONS, MAX_REGION_INTERSECTIONS,
+    MAX_REGION_SEGMENTS, RegionOptions, extract_enclosed_regions, region_at_point,
+};
+
 #[derive(Debug, thiserror::Error)]
 #[error("geometry: {0}")]
 pub struct GeomError(String);

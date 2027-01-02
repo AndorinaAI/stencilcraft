@@ -1075,6 +1075,13 @@ pub fn paint_document(
             // stands in for unassigned shapes. The stored artwork fill is painted
             // separately below, so an assigned shape keeps its own fill in normal view.
             let unassigned = doc.operation_of_shape(shape.id).is_none();
+            let fill_only = unassigned
+                && shape.production.send == Some(stencilcraft_doc::SendAssign::Ignore)
+                && shape.production.fill_color.is_some()
+                && shape.production.line_color.is_none();
+            let skip_outline = fill_only
+                && !options.outline_view
+                && !selection.selected_shapes.contains(&shape.id);
             if unassigned
                 && !options.kerf_preview
                 && let Some(line) = shape
@@ -1096,6 +1103,9 @@ pub fn paint_document(
                 .map(|(_, pl)| pl.points.iter().map(|p| view.world_to_screen(*p)).collect())
                 .collect();
                 painter.data_shapes([egui::Shape::mesh(even_odd_fill(&polygons, clip, fill))]);
+            }
+            if skip_outline {
+                continue;
             }
             // A zero width keeps the operation's width: the line is still cut, and Print & Cut
             // prints it as the default hairline.
@@ -2197,6 +2207,30 @@ pub fn paint_preview_paths(
     }
 }
 
+/// Paint a translucent filled preview region (`path` in millimetres) with its outline
+/// using the same even-odd triangulation as artwork fills.
+pub fn paint_preview_fill(
+    painter: &ContentPainterCx<'_>,
+    view: &View,
+    clip: egui::Rect,
+    path: &kurbo::BezPath,
+    fill: egui::Color32,
+    stroke: Option<egui::Color32>,
+) {
+    let polygons: Vec<Vec<egui::Pos2>> =
+        stencilcraft_geom::path_to_polylines(path, stencilcraft_geom::DEFAULT_FLATTEN_STEPS)
+            .into_iter()
+            .filter(|pl| pl.closed && pl.points.len() >= 3)
+            .map(|pl| pl.points.iter().map(|p| view.world_to_screen(*p)).collect())
+            .collect();
+    if !polygons.is_empty() {
+        painter.data_shapes([egui::Shape::mesh(even_odd_fill(&polygons, clip, fill))]);
+    }
+    if let Some(stroke) = stroke {
+        paint_preview_paths(painter, view, std::slice::from_ref(path), stroke);
+    }
+}
+
 /// One emitted operation path for the G-code preview overlay, in millimetres.
 #[derive(Clone, Debug)]
 pub struct GcodePreviewPath {
@@ -2493,6 +2527,76 @@ mod fill_tests {
             None,
             "kerf preview suppresses fills"
         );
+    }
+
+    #[test]
+    fn fill_only_region_suppresses_outline_in_normal_view_but_shows_when_selected_or_outline_view()
+    {
+        use stencilcraft_testkit::simple_square;
+        let mut doc = simple_square();
+        let id = doc.shapes[0].id;
+        doc.operations.clear();
+        doc.shapes[0].production.fill_color = Some("#4363d8".to_string());
+        doc.shapes[0].production.line_color = None;
+        doc.shapes[0].production.send = Some(stencilcraft_doc::SendAssign::Ignore);
+
+        let view = View::default();
+        let clip = egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(200.0, 200.0));
+        let count_paths = |outline_view: bool, selected: &[u64]| -> (usize, usize) {
+            let ctx = egui::Context::default();
+            ctx.begin_pass(egui::RawInput::default());
+            let env = craft_ui::runtime::env::Env::of_root(&ctx);
+            let cx = ContentPainterCx::new(
+                ctx.layer_painter(egui::LayerId::background()),
+                &env,
+                craft_ui::style::Ink::OnPanel,
+            );
+            paint_document(
+                &cx,
+                clip,
+                &doc,
+                &view,
+                CanvasLayers {
+                    backdrop: None,
+                    image_textures: &std::collections::HashMap::new(),
+                    kerf_source: None,
+                },
+                CanvasOptions {
+                    outline_view,
+                    show_grid: false,
+                    kerf_preview: false,
+                    cut_border: false,
+                    ..CanvasOptions::default()
+                },
+                &SelectionState {
+                    selected_shapes: selected.to_vec(),
+                    ..SelectionState::default()
+                },
+            );
+            let mut out = ctx.end_pass();
+            out.textures_delta.clear();
+            let meshes = out
+                .shapes
+                .iter()
+                .filter(|s| matches!(s.shape, egui::Shape::Mesh(_)))
+                .count();
+            let paths = out
+                .shapes
+                .iter()
+                .filter(|s| matches!(s.shape, egui::Shape::Path(_)))
+                .count();
+            (meshes, paths)
+        };
+        let (normal_meshes, normal_paths) = count_paths(false, &[]);
+        assert!(normal_meshes >= 1);
+        assert_eq!(
+            normal_paths, 0,
+            "fill-only hides its outline in normal view"
+        );
+        let (_, selected_paths) = count_paths(false, &[id]);
+        assert!(selected_paths >= 1, "selected fill-only shows its outline");
+        let (_, outline_paths) = count_paths(true, &[]);
+        assert!(outline_paths >= 1, "outline view shows fill-only outline");
     }
 }
 
@@ -3710,5 +3814,29 @@ mod tests {
             icon: None,
         });
         assert!(count_overlay_dashes(&multi_op, true) > 4);
+    }
+
+    #[test]
+    fn preview_fill_paints_mesh_and_outline() {
+        let mut square = kurbo::BezPath::new();
+        square.move_to((0.0, 0.0));
+        square.line_to((20.0, 0.0));
+        square.line_to((20.0, 20.0));
+        square.line_to((0.0, 20.0));
+        square.close_path();
+        let clip = egui::Rect::from_min_max(egui::pos2(-50.0, -50.0), egui::pos2(100.0, 100.0));
+        let fill = egui::Color32::from_rgba_unmultiplied(0x43, 0x63, 0xd8, 90);
+        let stroke = egui::Color32::from_rgb(0x43, 0x63, 0xd8);
+        let shapes = painted(|painter| {
+            super::paint_preview_fill(painter, &View::default(), clip, &square, fill, Some(stroke));
+        });
+        assert!(shapes.iter().any(|s| matches!(s, egui::Shape::Mesh(_))));
+        assert!(shapes.iter().any(|s| matches!(s, egui::Shape::Path(_))));
+
+        let fill_only = painted(|painter| {
+            super::paint_preview_fill(painter, &View::default(), clip, &square, fill, None);
+        });
+        assert!(fill_only.iter().any(|s| matches!(s, egui::Shape::Mesh(_))));
+        assert!(!fill_only.iter().any(|s| matches!(s, egui::Shape::Path(_))));
     }
 }

@@ -276,7 +276,9 @@ fn cut_program(
             .members
             .iter()
             .filter_map(|id| doc.get_shape(*id))
-            .filter(|s| !s.hidden)
+            .filter(|s| {
+                !s.hidden && s.production.send != Some(stencilcraft_doc::SendAssign::Ignore)
+            })
         {
             for line in stencilcraft_geom::path_to_polylines(
                 &shape.path,
@@ -1259,5 +1261,63 @@ mod tests {
         assert_eq!(sent["bytes"].as_u64(), Some(received.len() as u64));
         assert_eq!(sent["not_sent"], serde_json::json!(["force", "speed"]));
         Ok(())
+    }
+
+    #[test]
+    fn cut_program_skips_send_ignore_shapes() {
+        let mut engine = crate::Engine::new(stencilcraft_doc::Document::default());
+        let crate::Effect::ShapeAdded { id: keep_id } = engine
+            .run(crate::Command::ShapeAddRect {
+                x: 0.0,
+                y: 0.0,
+                width: 10.0,
+                height: 10.0,
+            })
+            .unwrap()
+        else {
+            panic!("expected keep rect");
+        };
+        let crate::Effect::ShapeAdded { id: ignore_id } = engine
+            .run(crate::Command::ShapeAddRect {
+                x: 30.0,
+                y: 0.0,
+                width: 10.0,
+                height: 10.0,
+            })
+            .unwrap()
+        else {
+            panic!("expected ignore rect");
+        };
+        engine
+            .doc
+            .get_shape_mut(ignore_id)
+            .expect("ignore shape")
+            .production
+            .send = Some(stencilcraft_doc::SendAssign::Ignore);
+        assert!(engine.doc.get_shape(keep_id).is_some());
+
+        let command: HardwareCommand = serde_json::from_value(serde_json::json!({
+            "command": "hardware.cut",
+            "params": {
+                "model": "generic-hpgl",
+                "location": "tcp://127.0.0.1:9100",
+                "mat": "none",
+                "force": 10,
+                "speed": 5,
+                "send": false
+            }
+        }))
+        .unwrap();
+        let (_, job_with_ignored, _) = cut_program(&engine.doc, &command).unwrap();
+        engine.doc.shapes.retain(|s| s.id != ignore_id);
+        for layer in &mut engine.doc.layers {
+            layer.members.retain(|&id| id != ignore_id);
+        }
+        let (_, job_without_ignored, _) = cut_program(&engine.doc, &command).unwrap();
+        assert_eq!(job_with_ignored.operations[0].paths.len(), 1);
+        assert_eq!(
+            job_with_ignored.operations[0].paths,
+            job_without_ignored.operations[0].paths
+        );
     }
 }

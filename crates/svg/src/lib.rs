@@ -276,10 +276,18 @@ pub fn export_artwork(doc: &Document) -> Result<String, SvgError> {
                 .and_then(|s| craft_svg::color::parse_color(s).ok())
                 .map_or_else(|| fallback.to_owned(), |c| c.to_css())
         };
+        let fill_only = doc.operation_of_shape(shape.id).is_none()
+            && production.send == Some(stencilcraft_doc::SendAssign::Ignore)
+            && production.fill_color.is_some()
+            && production.line_color.is_none();
+        let stroke_fallback = if fill_only { "none" } else { "#000000" };
         let attributes = vec![
             SvgAttribute::text("fill", paint(production.fill_color.as_deref(), "none")),
             SvgAttribute::text("fill-rule", "evenodd"),
-            SvgAttribute::text("stroke", paint(production.line_color.as_deref(), "#000000")),
+            SvgAttribute::text(
+                "stroke",
+                paint(production.line_color.as_deref(), stroke_fallback),
+            ),
             artwork_width_attribute(production.stroke_width_mm.unwrap_or(0.25)),
         ];
         let chain = stencilcraft_doc::canvas::group_chain_in(&parents, GroupChild::Shape(shape.id));
@@ -1199,6 +1207,41 @@ mod print_tests {
             !plain.contains("fill:#ff0000"),
             "plain export stays outlines"
         );
+    }
+
+    #[test]
+    fn artwork_svg_exports_fill_only_region_with_stroke_none() {
+        let mut doc = Document::default();
+        let mut path = BezPath::new();
+        path.move_to((0.0, 0.0));
+        path.line_to((20.0, 0.0));
+        path.line_to((20.0, 20.0));
+        path.line_to((0.0, 20.0));
+        path.close_path();
+        let id = doc.push_shape(0, path).expect("shape").id;
+        if let Some(shape) = doc.get_shape_mut(id) {
+            shape.production.fill_color = Some("#4363d8".into());
+            shape.production.line_color = None;
+            shape.production.send = Some(stencilcraft_doc::SendAssign::Ignore);
+        }
+        let svg = export_artwork(&doc).expect("artwork svg");
+        assert!(svg.contains("fill=\"#4363d8\""), "{svg}");
+        assert!(svg.contains("stroke=\"none\""), "{svg}");
+
+        // Assigning an operation keeps the stroke visible, matching the canvas.
+        doc.operations.push(Operation {
+            id: 1,
+            name: "cut".to_string(),
+            kind: OperationKind::Cut,
+            settings: OperationSettings::default(),
+            color: None,
+            visible: true,
+            locked: false,
+            members: vec![id],
+            icon: None,
+        });
+        let assigned_svg = export_artwork(&doc).expect("assigned artwork svg");
+        assert!(!assigned_svg.contains("stroke=\"none\""), "{assigned_svg}");
     }
 }
 

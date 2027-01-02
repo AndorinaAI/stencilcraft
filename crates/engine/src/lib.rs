@@ -463,6 +463,22 @@ pub enum Command {
         #[serde(default)]
         col_gutter_mm: f64,
     },
+    /// Extract minimal closed regions formed by open, compound, or intersecting paths.
+    #[serde(rename = "path.extract-regions")]
+    PathExtractRegions {
+        #[serde(default)]
+        ids: Vec<u64>,
+        #[serde(default)]
+        point_mm: Option<[f64; 2]>,
+        #[serde(default)]
+        close_gap_mm: f64,
+        #[serde(default)]
+        fill_color: Option<String>,
+        #[serde(default = "default_true")]
+        keep_original: bool,
+        #[serde(default = "default_true")]
+        assign_operation: bool,
+    },
     /// Add corner crop/trim marks around the union bounding box of `ids` (or all visible shapes
     /// when `ids` is empty) (`Object › Create Trim Marks`).
     #[serde(rename = "shapes.create-trim-marks")]
@@ -1135,6 +1151,7 @@ impl Engine {
                 | Command::PathAverageAndJoin { .. }
                 | Command::PathCleanUp { .. }
                 | Command::PathSplitIntoGrid { .. }
+                | Command::PathExtractRegions { .. }
                 | Command::ShapesCreateTrimMarks { .. }
                 | Command::PathClose { .. }
                 | Command::PathAverageNodes { .. }
@@ -2151,6 +2168,21 @@ impl Engine {
                 row_gutter_mm,
                 col_gutter_mm,
             } => self.split_into_grid(&ids, rows, columns, row_gutter_mm, col_gutter_mm),
+            Command::PathExtractRegions {
+                ids,
+                point_mm,
+                close_gap_mm,
+                fill_color,
+                keep_original,
+                assign_operation,
+            } => self.extract_regions(
+                &ids,
+                point_mm,
+                close_gap_mm,
+                fill_color,
+                keep_original,
+                assign_operation,
+            ),
             Command::ShapesCreateTrimMarks {
                 ids,
                 length_mm,
@@ -2796,6 +2828,192 @@ impl Engine {
             added.extend(created_for_shape);
         }
         Ok(Effect::ShapesAdded { ids: added })
+    }
+
+    /// `path.extract-regions`: extract atomic enclosed regions from open, compound, or
+    /// intersecting shapes as real closed shapes (one undo step).
+    fn extract_regions(
+        &mut self,
+        ids: &[u64],
+        point_mm: Option<[f64; 2]>,
+        close_gap_mm: f64,
+        fill_color: Option<String>,
+        keep_original: bool,
+        assign_operation: bool,
+    ) -> Result<Effect, EngineError> {
+        const NAME: &str = "path.extract-regions";
+        if !close_gap_mm.is_finite() || !(0.0..=500.0).contains(&close_gap_mm) {
+            return Err(EngineError::Invalid(format!(
+                "{NAME}: close_gap_mm must be finite and between 0 and 500"
+            )));
+        }
+        let normalized_fill = match fill_color {
+            Some(raw) => {
+                let trimmed = raw.trim();
+                let digits = trimmed.strip_prefix('#').unwrap_or(trimmed);
+                if digits.len() != 6 || !digits.chars().all(|c| c.is_ascii_hexdigit()) {
+                    return Err(EngineError::Invalid(format!(
+                        "{NAME}: fill_color must be a #rrggbb hex colour"
+                    )));
+                }
+                Some(format!("#{}", digits.to_ascii_lowercase()))
+            }
+            None => None,
+        };
+        let point = match point_mm {
+            Some([x, y]) => {
+                if !(x.is_finite() && y.is_finite()) {
+                    return Err(EngineError::Invalid(format!(
+                        "{NAME}: point_mm must contain finite coordinates"
+                    )));
+                }
+                Some(stencilcraft_geom::Point::new(x, y))
+            }
+            None => None,
+        };
+
+        let source_ids: Vec<u64> = if !ids.is_empty() {
+            let unique = unique_ids(ids, NAME)?;
+            for &id in &unique {
+                if self.doc.get_shape(id).is_none() {
+                    return Err(EngineError::Invalid(format!(
+                        "{NAME}: no shape has id {id}"
+                    )));
+                }
+            }
+            unique
+        } else {
+            self.doc
+                .shapes()
+                .filter(|shape| {
+                    !shape.hidden
+                        && !self.doc.shape_locked(shape.id)
+                        && self
+                            .doc
+                            .layer_of_shape(shape.id)
+                            .is_none_or(|idx| self.doc.layers.get(idx).is_some_and(|l| l.visible))
+                        && shape.production.send != Some(stencilcraft_doc::SendAssign::Ignore)
+                        && !self
+                            .doc
+                            .operation_of_shape(shape.id)
+                            .is_some_and(|op| op.kind.is_guide())
+                })
+                .map(|shape| shape.id)
+                .collect()
+        };
+
+        if source_ids.is_empty() {
+            return Err(EngineError::Invalid(format!(
+                "{NAME}: no eligible source shapes"
+            )));
+        }
+        if !keep_original {
+            for &id in &source_ids {
+                if self.doc.get_shape(id).is_some_and(|s| s.text.is_some()) {
+                    return Err(EngineError::Invalid(format!(
+                        "{NAME}: shape {id} is live text; keep_original must be true or convert it to outlines first"
+                    )));
+                }
+            }
+        }
+
+        let paths: Vec<BezPath> = source_ids
+            .iter()
+            .filter_map(|&id| self.doc.get_shape(id).map(|s| s.path.clone()))
+            .collect();
+        let path_refs: Vec<&BezPath> = paths.iter().collect();
+        let options = stencilcraft_geom::RegionOptions {
+            close_gap_mm,
+            ..stencilcraft_geom::RegionOptions::default()
+        };
+        let regions = match point {
+            Some(pt) => stencilcraft_geom::region_at_point(&path_refs, pt, options)
+                .map_err(invalid(NAME))?
+                .into_iter()
+                .collect::<Vec<_>>(),
+            None => stencilcraft_geom::extract_enclosed_regions(&path_refs, options)
+                .map_err(invalid(NAME))?,
+        };
+        if regions.is_empty() {
+            return Err(EngineError::Invalid(format!(
+                "{NAME}: no enclosed region found"
+            )));
+        }
+
+        let first_id = source_ids[0];
+        let layer_index = self
+            .doc
+            .layers
+            .iter()
+            .position(|l| l.members.contains(&first_id))
+            .unwrap_or(0);
+        let op_ids: Vec<u64> = self
+            .doc
+            .operations
+            .iter()
+            .filter(|op| !op.locked && !op.kind.is_guide() && op.members.contains(&first_id))
+            .map(|op| op.id)
+            .collect();
+
+        let any_source_filled = source_ids.iter().any(|&id| {
+            self.doc
+                .get_shape(id)
+                .is_some_and(|s| s.production.fill_color.is_some())
+        });
+        let mut created = Vec::with_capacity(regions.len());
+        for region in &regions {
+            let new_id = self.doc.push_shape(layer_index, region.to_bez_path())?.id;
+            if let Some(shape) = self.doc.get_shape_mut(new_id) {
+                shape.production.fill_color = normalized_fill.clone();
+                if !assign_operation {
+                    shape.production.send = Some(stencilcraft_doc::SendAssign::Ignore);
+                }
+            }
+            created.push(new_id);
+        }
+        if assign_operation {
+            if op_ids.is_empty() {
+                let cut_op_id = document::ensure_operation(
+                    &mut self.doc,
+                    stencilcraft_doc::OperationKind::Cut,
+                    stencilcraft_doc::OperationSettings::default(),
+                );
+                document::op_add_members(&mut self.doc, cut_op_id, &created);
+            } else {
+                for op_id in op_ids {
+                    document::op_add_members(&mut self.doc, op_id, &created);
+                }
+            }
+        } else if keep_original
+            && !any_source_filled
+            && let Some(layer) = self.doc.layers.get_mut(layer_index)
+            && let Some(src_pos) = layer.members.iter().position(|&m| m == first_id)
+        {
+            layer.members.retain(|id| !created.contains(id));
+            for (offset, &new_id) in created.iter().enumerate() {
+                layer.members.insert(src_pos + offset, new_id);
+            }
+        }
+        if point.is_none() && created.len() > 1 {
+            let group_id = self.doc.next_group_id();
+            let children = created
+                .iter()
+                .copied()
+                .map(stencilcraft_doc::GroupChild::Shape)
+                .collect();
+            self.doc.groups.push(stencilcraft_doc::Group {
+                id: group_id,
+                name: "Enclosed Regions".to_string(),
+                children,
+            });
+        }
+        if !keep_original {
+            for old_id in source_ids {
+                self.remove_shape_references(old_id);
+            }
+        }
+        self.doc.validate().map_err(invalid(NAME))?;
+        Ok(Effect::ShapesAdded { ids: created })
     }
 
     /// `shapes.create-trim-marks`: add eight corner crop lines around the union bounds of `ids`
@@ -4754,6 +4972,11 @@ fn edit_targets(command: &Command) -> Vec<u64> {
         Command::TextReplaceAll(params) => params.ids.clone(),
         Command::TextSmartPunctuation(params) => params.ids.clone(),
         Command::Production(c) => c.targets(),
+        Command::PathExtractRegions {
+            ids,
+            keep_original: false,
+            ..
+        } => ids.clone(),
         _ => Vec::new(),
     }
 }
@@ -8435,6 +8658,362 @@ mod tests {
         assert!(engine.undo());
         assert!(engine.doc.get_shape(id).is_some());
         assert!(engine.doc.get_shape(cells[0]).is_none());
+    }
+
+    #[test]
+    fn extract_regions_creates_closed_shapes_groups_and_undoes_in_one_step() {
+        let mut engine = Engine::default();
+        let mut fig8 = BezPath::new();
+        fig8.move_to((0.0, 0.0));
+        fig8.line_to((20.0, 20.0));
+        fig8.line_to((20.0, 0.0));
+        fig8.line_to((0.0, 20.0));
+        fig8.line_to((0.0, 0.0));
+        let src_id = engine.doc.push_shape(0, fig8).unwrap().id;
+        engine.doc.validate().unwrap();
+
+        let Effect::ShapesAdded { ids: added } = engine
+            .run(Command::PathExtractRegions {
+                ids: vec![src_id],
+                point_mm: None,
+                close_gap_mm: 0.0,
+                fill_color: Some("#4363D8".to_string()),
+                keep_original: true,
+                assign_operation: true,
+            })
+            .unwrap()
+        else {
+            panic!("expected ShapesAdded");
+        };
+        assert_eq!(added.len(), 2);
+        assert!(engine.doc.get_shape(src_id).is_some());
+        assert_eq!(engine.doc.groups.len(), 1);
+        assert_eq!(
+            engine
+                .doc
+                .get_shape(added[0])
+                .unwrap()
+                .production
+                .fill_color
+                .as_deref(),
+            Some("#4363d8")
+        );
+        engine.doc.validate().unwrap();
+
+        assert!(engine.undo());
+        assert!(engine.doc.get_shape(src_id).is_some());
+        assert!(engine.doc.get_shape(added[0]).is_none());
+        assert!(engine.doc.groups.is_empty());
+
+        // Single-point extraction creates one shape.
+        let Effect::ShapesAdded { ids: single } = engine
+            .run(Command::PathExtractRegions {
+                ids: vec![src_id],
+                point_mm: Some([3.0, 10.0]),
+                close_gap_mm: 0.0,
+                fill_color: Some("#e6194b".to_string()),
+                keep_original: true,
+                assign_operation: true,
+            })
+            .unwrap()
+        else {
+            panic!("expected ShapesAdded");
+        };
+        assert_eq!(single.len(), 1);
+        assert_eq!(engine.doc.groups.len(), 0);
+        assert_eq!(
+            engine
+                .doc
+                .get_shape(single[0])
+                .unwrap()
+                .production
+                .fill_color
+                .as_deref(),
+            Some("#e6194b")
+        );
+
+        // Open path without loops fails without adding an undo entry.
+        let mut open = BezPath::new();
+        open.move_to((50.0, 50.0));
+        open.line_to((70.0, 50.0));
+        let open_id = engine.doc.push_shape(0, open).unwrap().id;
+        assert!(
+            engine
+                .run(Command::PathExtractRegions {
+                    ids: vec![open_id],
+                    point_mm: None,
+                    close_gap_mm: 0.0,
+                    fill_color: None,
+                    keep_original: true,
+                    assign_operation: true,
+                })
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn extract_regions_replace_refuses_locked_shape() {
+        let mut engine = Engine::default();
+        let mut fig8 = BezPath::new();
+        fig8.move_to((0.0, 0.0));
+        fig8.line_to((20.0, 20.0));
+        fig8.line_to((20.0, 0.0));
+        fig8.line_to((0.0, 20.0));
+        fig8.line_to((0.0, 0.0));
+        let src_id = engine.doc.push_shape(0, fig8).unwrap().id;
+        engine
+            .run(Command::ShapesSetLocked {
+                ids: vec![src_id],
+                locked: true,
+            })
+            .unwrap();
+        assert!(
+            engine
+                .run(Command::PathExtractRegions {
+                    ids: vec![src_id],
+                    point_mm: None,
+                    close_gap_mm: 0.0,
+                    fill_color: None,
+                    keep_original: false,
+                    assign_operation: true,
+                })
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn extract_regions_fill_only_skips_operations_sets_send_ignore_and_places_behind_source() {
+        let mut engine = Engine::default();
+        let radius = 20.0;
+        let segments = 20;
+        let mut arc = BezPath::new();
+        for i in 0..=segments {
+            let angle = std::f64::consts::PI * (i as f64) / (segments as f64);
+            let pt = (radius * angle.cos(), radius * angle.sin());
+            if i == 0 {
+                arc.move_to(pt);
+            } else {
+                arc.line_to(pt);
+            }
+        }
+        // Close with a 2 mm chord gap so close_gap_mm can bridge it while the arc stays open.
+        arc.line_to((-19.0, 0.0));
+        arc.line_to((18.0, 0.0));
+        let Effect::ShapeAdded { id: src_id } = engine
+            .run(Command::ShapeAddPath {
+                path: arc,
+                style: stencilcraft_doc::CutStyle::Cut,
+            })
+            .unwrap()
+        else {
+            panic!("expected ShapeAdded");
+        };
+        let cut_op_id = engine.doc.operation_of_shape(src_id).expect("cut op").id;
+
+        let Effect::ShapesAdded { ids: added } = engine
+            .run(Command::PathExtractRegions {
+                ids: Vec::new(),
+                point_mm: Some([0.0, 10.0]),
+                close_gap_mm: 3.0,
+                fill_color: Some("#4363d8".to_string()),
+                keep_original: true,
+                assign_operation: false,
+            })
+            .unwrap()
+        else {
+            panic!("expected ShapesAdded");
+        };
+        assert_eq!(added.len(), 1);
+        let fill_id = added[0];
+        let fill_shape = engine.doc.get_shape(fill_id).expect("fill shape");
+        assert_eq!(
+            fill_shape.production.send,
+            Some(stencilcraft_doc::SendAssign::Ignore)
+        );
+        assert_eq!(fill_shape.production.fill_color.as_deref(), Some("#4363d8"));
+        assert!(engine.doc.operation_of_shape(fill_id).is_none());
+        let cut_op = engine
+            .doc
+            .operations
+            .iter()
+            .find(|op| op.id == cut_op_id)
+            .expect("cut op still present");
+        assert_eq!(cut_op.members, vec![src_id]);
+        let members = &engine.doc.layers[0].members;
+        let fill_pos = members.iter().position(|&id| id == fill_id).unwrap();
+        let src_pos = members.iter().position(|&id| id == src_id).unwrap();
+        assert!(
+            fill_pos < src_pos,
+            "fill shape should sit behind the source stroke"
+        );
+        engine.doc.validate().unwrap();
+    }
+
+    #[test]
+    fn extract_regions_ignores_hidden_layers_and_guards_live_text_on_empty_ids() {
+        let mut engine = Engine::default();
+        engine
+            .run(Command::ShapeAddRect {
+                x: 0.0,
+                y: 0.0,
+                width: 40.0,
+                height: 40.0,
+            })
+            .unwrap();
+        engine
+            .run(Command::LayerAdd {
+                name: "Hidden".to_string(),
+                operation: None,
+            })
+            .unwrap();
+        let hidden_rect_id = engine
+            .doc
+            .push_shape(1, {
+                let mut p = BezPath::new();
+                p.move_to((10.0, 10.0));
+                p.line_to((30.0, 10.0));
+                p.line_to((30.0, 30.0));
+                p.line_to((10.0, 30.0));
+                p.close_path();
+                p
+            })
+            .unwrap()
+            .id;
+        assert!(engine.doc.get_shape(hidden_rect_id).is_some());
+        engine
+            .run(Command::LayerSetVisible {
+                index: 1,
+                visible: false,
+            })
+            .unwrap();
+
+        // Hidden inner square must not carve a hole out of the visible outer square.
+        let Effect::ShapesAdded { ids } = engine
+            .run(Command::PathExtractRegions {
+                ids: Vec::new(),
+                point_mm: Some([5.0, 5.0]),
+                close_gap_mm: 0.0,
+                fill_color: Some("#4363d8".to_string()),
+                keep_original: true,
+                assign_operation: false,
+            })
+            .unwrap()
+        else {
+            panic!("expected ShapesAdded");
+        };
+        let contours = engine
+            .doc
+            .get_shape(ids[0])
+            .unwrap()
+            .path
+            .elements()
+            .iter()
+            .filter(|el| matches!(el, kurbo::PathEl::MoveTo(_)))
+            .count();
+        assert_eq!(contours, 1, "hidden layer square must not create a hole");
+
+        // Adding live text on the visible layer rejects keep_original=false even when ids is empty.
+        let mut t = BezPath::new();
+        t.move_to((60.0, 0.0));
+        t.line_to((70.0, 0.0));
+        let text_id = engine.doc.push_shape(0, t).unwrap().id;
+        engine.doc.get_shape_mut(text_id).unwrap().text =
+            Some(Box::new(stencilcraft_doc::TextSpec {
+                text: "Hi".to_string(),
+                font: stencilcraft_doc::FontSpec {
+                    family: "sans-serif".to_string(),
+                    style: "Regular".to_string(),
+                    file: None,
+                },
+                size: 12.0,
+                x: 60.0,
+                y: 0.0,
+                alignment: stencilcraft_doc::TextAlign::Left,
+                letter_spacing: 0.0,
+                line_spacing: 100.0,
+                kerning: true,
+                vertical: false,
+                weld: false,
+                flow: stencilcraft_doc::TextFlow::Straight,
+                letters: Vec::new(),
+                transform: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+                wrap_width_mm: None,
+                underline: false,
+            }));
+        let before_count = engine.doc.shape_count();
+        assert!(
+            engine
+                .run(Command::PathExtractRegions {
+                    ids: Vec::new(),
+                    point_mm: None,
+                    close_gap_mm: 0.0,
+                    fill_color: None,
+                    keep_original: false,
+                    assign_operation: true,
+                })
+                .is_err()
+        );
+        assert_eq!(engine.doc.shape_count(), before_count);
+    }
+
+    #[test]
+    fn extract_regions_assigns_cut_op_when_unassigned_and_places_fill_above_filled_source() {
+        let mut engine = Engine::default();
+        let mut sq = BezPath::new();
+        sq.move_to((0.0, 0.0));
+        sq.line_to((20.0, 0.0));
+        sq.line_to((20.0, 20.0));
+        sq.line_to((0.0, 20.0));
+        sq.close_path();
+        let src_id = engine.doc.push_shape(0, sq).unwrap().id;
+        assert!(engine.doc.operation_of_shape(src_id).is_none());
+
+        // assign_operation=true on an unassigned source creates/uses a Cut operation.
+        let Effect::ShapesAdded { ids: cut_ids } = engine
+            .run(Command::PathExtractRegions {
+                ids: vec![src_id],
+                point_mm: Some([10.0, 10.0]),
+                close_gap_mm: 0.0,
+                fill_color: None,
+                keep_original: true,
+                assign_operation: true,
+            })
+            .unwrap()
+        else {
+            panic!("expected cut region");
+        };
+        assert_eq!(
+            engine.doc.operation_of_shape(cut_ids[0]).map(|op| op.kind),
+            Some(stencilcraft_doc::OperationKind::Cut)
+        );
+
+        // Opaque-filled source keeps the new bucket fill above it so it stays visible.
+        engine
+            .doc
+            .get_shape_mut(src_id)
+            .unwrap()
+            .production
+            .fill_color = Some("#ff0000".to_string());
+        let Effect::ShapesAdded { ids: fill_ids } = engine
+            .run(Command::PathExtractRegions {
+                ids: vec![src_id],
+                point_mm: Some([10.0, 10.0]),
+                close_gap_mm: 0.0,
+                fill_color: Some("#00ff00".to_string()),
+                keep_original: true,
+                assign_operation: false,
+            })
+            .unwrap()
+        else {
+            panic!("expected fill region");
+        };
+        let members = &engine.doc.layers[0].members;
+        let src_pos = members.iter().position(|&id| id == src_id).unwrap();
+        let fill_pos = members.iter().position(|&id| id == fill_ids[0]).unwrap();
+        assert!(
+            fill_pos > src_pos,
+            "new fill should sit above an already-filled source"
+        );
     }
 
     #[test]

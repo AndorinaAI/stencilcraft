@@ -95,6 +95,7 @@ mod profile;
 mod profile_popovers;
 mod profile_root;
 mod profiles_panel;
+mod region_fill;
 mod selection_menu;
 use bulk::{PendingBulk, SimilarBy};
 mod rows;
@@ -872,6 +873,8 @@ pub enum ActiveTool {
     Zoom,
     /// Measure: drag a line to read its length and angle.
     Measure,
+    /// Region Fill: click an enclosed area (even in open/intersecting paths) to fill it.
+    RegionFill,
 }
 
 impl ActiveTool {
@@ -902,6 +905,7 @@ impl ActiveTool {
             Self::Hand => "stencilcraft.tool.hand",
             Self::Zoom => "stencilcraft.tool.zoom",
             Self::Measure => "stencilcraft.tool.measure",
+            Self::RegionFill => "stencilcraft.tool.region-fill",
         }
     }
 
@@ -931,6 +935,7 @@ impl ActiveTool {
             "stencilcraft.tool.hand" => Some(Self::Hand),
             "stencilcraft.tool.zoom" => Some(Self::Zoom),
             "stencilcraft.tool.measure" => Some(Self::Measure),
+            "stencilcraft.tool.region-fill" => Some(Self::RegionFill),
             _ => None,
         }
     }
@@ -966,6 +971,7 @@ impl ActiveTool {
             Self::Hand => "hand",
             Self::Zoom => "zoom_in",
             Self::Measure => "ruler",
+            Self::RegionFill => "paint_bucket",
         }
     }
 
@@ -995,6 +1001,7 @@ impl ActiveTool {
             Self::Hand => "Hand",
             Self::Zoom => "Zoom",
             Self::Measure => "Measure",
+            Self::RegionFill => "Region Fill",
         }
     }
 
@@ -1081,6 +1088,7 @@ pub(crate) const TOOL_GROUPS: &[(u32, &[ToolSpec])] = &[
         ],
     ),
     (10, &[(ActiveTool::Measure, "Measure", None)]),
+    (11, &[(ActiveTool::RegionFill, "Region Fill", Some("B"))]),
 ];
 
 fn build_tool_slots() -> Vec<ToolSlot<ActiveTool>> {
@@ -1271,6 +1279,8 @@ pub enum TopMenuAction {
     CreateTrimMarks,
     /// Object › Path › Split Into Grid…: open the Split Into Grid dialog.
     OpenSplitIntoGrid,
+    /// Object › Path › Extract Enclosed Regions: create closed shapes for enclosed areas.
+    ExtractEnclosedRegions,
     /// Type › Smart Punctuation…: open the Smart Punctuation dialog.
     OpenSmartPunctuation,
     /// File › Show in Folder: reveal the active document in the OS file manager.
@@ -2208,6 +2218,7 @@ pub struct StencilApp {
     pub home: home::HomeState,
     /// The Measure tool's line (millimetres), shown until the next measurement.
     pub measure_line: Option<(stencilcraft_geom::Point, stencilcraft_geom::Point)>,
+    pub region_fill: region_fill::RegionFillState,
     /// File › Print's preview, while open.
     pub print_preview: Option<print_preview::PrintPreview>,
     /// File › Print was chosen; the next frame (which has the context) shows the preview.
@@ -2879,6 +2890,7 @@ impl StencilApp {
             erase_colour: erase_colour::EraseColourState::default(),
             home: home::HomeState::default(),
             measure_line: None,
+            region_fill: region_fill::RegionFillState::default(),
             spelling: None,
             find_replace: find_replace::FindReplaceState::default(),
             #[cfg(not(target_arch = "wasm32"))]
@@ -5459,6 +5471,8 @@ impl StencilApp {
             self.active_tool = ActiveTool::Hand;
         } else if take_shortcut(ctx, Mods::NONE, Key::Z) {
             self.active_tool = ActiveTool::Zoom;
+        } else if take_shortcut(ctx, Mods::NONE, Key::B) {
+            self.active_tool = ActiveTool::RegionFill;
         }
     }
 
@@ -6462,6 +6476,7 @@ impl StencilApp {
             TopMenuAction::ResetWorkspace => self.reset_workspace(),
             TopMenuAction::CreateTrimMarks => self.create_trim_marks(),
             TopMenuAction::OpenSplitIntoGrid => self.split_grid.open = true,
+            TopMenuAction::ExtractEnclosedRegions => self.extract_enclosed_regions_action(),
             TopMenuAction::OpenSmartPunctuation => self.smart_punctuation.open = true,
             TopMenuAction::ShowInFolder => self.show_in_folder(),
             TopMenuAction::FileInfo => self.file_info_open = true,
@@ -6625,6 +6640,11 @@ impl StencilApp {
         let mut eraser_round = self.panels.eraser_round;
         let mut eraser_size = self.panels.eraser_size_mm;
         let mut freehand_auto_close = self.panels.freehand_auto_close;
+        let mut region_fill_gap = self.region_fill.close_gap_mm;
+        let mut region_fill_cut_outline = self.region_fill.cut_outline;
+        let region_fill_hex = self.region_fill.fill_hex.clone();
+        let mut open_fill_panel = false;
+        let mut run_fill_all_regions = false;
         let mut shape_options = (
             self.panels.polygon_sides,
             self.panels.star_points,
@@ -6742,6 +6762,45 @@ impl StencilApp {
                                 0.1..=500.0,
                                 "{n} mm",
                             );
+                            true
+                        }
+                        ActiveTool::RegionFill => {
+                            if let Some(c) =
+                                stencilcraft_ui_egui::parse_hex_colour(&region_fill_hex)
+                            {
+                                panels::colour_sample(ui, c);
+                            }
+                            if Button::new(i18n::t("Fill Color…"))
+                                .id_salt("opt-region-fill-color")
+                                .size(ControlSize::Sm)
+                                .show(ui)
+                                .clicked()
+                            {
+                                open_fill_panel = true;
+                            }
+                            field(
+                                ui,
+                                "opt-region-fill-gap",
+                                "Gap",
+                                &mut region_fill_gap,
+                                0.0..=500.0,
+                                "{n} mm",
+                            );
+                            let _ = ToggleButton::new(
+                                i18n::t("Cut Outline"),
+                                Bind::bound(&mut region_fill_cut_outline),
+                            )
+                            .id_salt("opt-region-fill-cut-outline")
+                            .size(ControlSize::Sm)
+                            .show(ui);
+                            if Button::new(i18n::t("Fill All"))
+                                .id_salt("opt-region-fill-all")
+                                .size(ControlSize::Sm)
+                                .show(ui)
+                                .clicked()
+                            {
+                                run_fill_all_regions = true;
+                            }
                             true
                         }
                         _ => false,
@@ -6917,6 +6976,14 @@ impl StencilApp {
         self.panels.eraser_round = eraser_round;
         self.panels.eraser_size_mm = eraser_size;
         self.panels.freehand_auto_close = freehand_auto_close;
+        self.region_fill.close_gap_mm = region_fill_gap;
+        self.region_fill.cut_outline = region_fill_cut_outline;
+        if open_fill_panel {
+            self.show_panel(WorkspacePanel::FillColor);
+        }
+        if run_fill_all_regions {
+            self.fill_all_enclosed_regions_action();
+        }
         if let Some(by) = similar {
             self.select_similar(by);
         }
@@ -9259,6 +9326,11 @@ impl StencilApp {
             self.measure_canvas(&gesture, &painter);
         }
 
+        // Region Fill: hover highlights the minimal enclosed face; click extracts and fills it.
+        if self.active_tool == ActiveTool::RegionFill && !tool_blocked {
+            self.region_fill_canvas(ui, &gesture, &painter, clip);
+        }
+
         // Knife: drag the cut line across the selection (Shift snaps to 45°).
         if self.active_tool == ActiveTool::Knife && !tool_blocked {
             let mods = DragMods::from(gesture.pointer.mods);
@@ -9474,6 +9546,7 @@ impl StencilApp {
                     | ActiveTool::Eraser
                     | ActiveTool::Zoom
                     | ActiveTool::Measure
+                    | ActiveTool::RegionFill
             )
         {
             if gesture.started

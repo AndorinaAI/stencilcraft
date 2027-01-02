@@ -783,6 +783,7 @@ fn object(app: &StencilApp) -> Vec<MenuEntry<A>> {
                 edit("Add Anchor Points", E::AddAnchorPoints, any),
                 edit("Delete Points", E::DeleteNodes, nodes),
                 when("Split Into Grid…", A::OpenSplitIntoGrid, any),
+                when("Extract Enclosed Regions", A::ExtractEnclosedRegions, any),
                 edit("Clean Up", E::CleanUp, true),
                 SEP,
                 edit("Break at Point", E::Break, nodes),
